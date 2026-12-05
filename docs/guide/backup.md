@@ -99,7 +99,7 @@ Commands such as `mailrules accounts add` and `mailrules accounts test` read sto
 
 ## When a key service holds the keys (hosted version)
 
-A build can have a module keep the key that wraps the data keys in a key service, such as a cloud KMS with keys in hardware security modules, instead of the master key. The hosted version does. Its key never leaves the service, so a backup of the database opens nothing without access to that service's key: back up the database, and keep the key service's key from being deleted (a KMS destroys a key only after a waiting period you set). The master key is not generated in such a build.
+A build can have a module keep the key that wraps the data keys in a key service, such as a cloud KMS, instead of the master key. The hosted version does. Its key never leaves the service, so a backup of the database opens nothing without access to that service's key: back up the database, and keep the key service's key from being deleted (a KMS destroys a key only after a waiting period you set). The master key is not generated in such a build.
 
 Moving an install that used the master key to a key service:
 
@@ -109,5 +109,14 @@ Moving an install that used the master key to a key service:
 4. Once a start has said it can be retired, unset `MAILRULES_MASTER_KEY` and `MAILRULES_MASTER_KEY_FILE` and remove `master.key` from the data directory.
 
 Without the master key, while something still needs it, MailRules does not start and says how many data keys, secrets and copies only it opens. Set the key and start again. If it is gone for good, `MAILRULES_NEW_MASTER_KEY=true` lets MailRules start for once without it: what only it opened stays unreadable and is entered again, as in [If the master key is lost](#if-the-master-key-is-lost).
+
+Moving from one key of the key service to another (for example to a key with another protection level) works the same way, and needs no master key:
+
+1. Set the module to wrap under the new key and to keep unwrapping the earlier one, and start. How the earlier key is named is the module's own setting.
+2. At that start, MailRules wraps each data key again under the new key and reseals the removed mailboxes' copies under it. Passwords and keys stay as they are.
+3. When nothing is left under the earlier key, the start logs `nothing in the database is under an earlier key of the key service any more: that key can be retired`. Until then every start logs `an earlier key of the key service is still needed`, with how many data keys and removed mailboxes' copies are still under it.
+4. Once a start has said it can be retired, remove the earlier key from the module's settings. Only then disable or destroy it in the key service.
+
+A module that is told only the new key opens nothing the earlier key wrapped: the stored passwords and keys of those accounts do not open until the earlier key is named again. Nothing is deleted meanwhile.
 
 Commands such as `mailrules accounts` need the build's module too, with the same settings as the daemon.

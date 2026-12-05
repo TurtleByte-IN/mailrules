@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"sync/atomic"
@@ -13,21 +14,34 @@ import (
 )
 
 // kms is a module's key service: a key of its own, under its own id, that can stop
-// answering.
+// answering. id is the key it wraps under (kmsKey when empty); earlier is a key it held
+// before and still unwraps.
 type kms struct {
-	down    atomic.Bool
-	unwraps atomic.Int32
+	id, earlier string
+	down        atomic.Bool
+	unwraps     atomic.Int32
 }
 
 const kmsKey = "projects/p/locations/global/keyRings/mailrules/cryptoKeys/tenant-keys"
 
-func (k *kms) KeyID() string { return kmsKey }
+func (k *kms) KeyID() string {
+	if k.id == "" {
+		return kmsKey
+	}
+	return k.id
+}
+
+// kmsMaterial is the key the key service holds under id.
+func kmsMaterial(id string) crypto.MasterKey {
+	sum := sha256.Sum256([]byte(id))
+	return crypto.MasterKey(sum[:])
+}
 
 func (k *kms) Wrap(ctx context.Context, tenantID int64, key []byte) ([]byte, error) {
 	if k.down.Load() {
 		return nil, errors.New("kms: unavailable")
 	}
-	return testKey(42).Wrap(ctx, tenantID, key)
+	return kmsMaterial(k.KeyID()).Wrap(ctx, tenantID, key)
 }
 
 func (k *kms) Unwrap(ctx context.Context, tenantID int64, keyID string, wrapped []byte) ([]byte, error) {
@@ -35,10 +49,10 @@ func (k *kms) Unwrap(ctx context.Context, tenantID int64, keyID string, wrapped 
 	if k.down.Load() {
 		return nil, errors.New("kms: unavailable")
 	}
-	if keyID != kmsKey {
+	if keyID != k.KeyID() && (k.earlier == "" || keyID != k.earlier) {
 		return nil, ext.ErrWrongKey
 	}
-	return testKey(42).Unwrap(ctx, tenantID, crypto.MasterKeyID, wrapped)
+	return kmsMaterial(keyID).Unwrap(ctx, tenantID, crypto.MasterKeyID, wrapped)
 }
 
 // start is what serve does with the keys: open them, then bring the database under them.
@@ -136,6 +150,69 @@ func TestStartWithAKeyServiceNeedsTheMasterKeyUntilMoved(t *testing.T) {
 	if _, _, err := start(t, dir, st, k, nil); err != nil {
 		t.Fatalf("the next start: %v", err)
 	}
+}
+
+// A key service that moves from one of its keys to another: a start rewraps each tenant key
+// under the new one while the module still unwraps the earlier key, with no master key
+// set. After that start the earlier key is not needed.
+func TestStartMovesToAnotherKeyOfTheKeyService(t *testing.T) {
+	dir, st := installDir(t, true)
+	if _, _, err := start(t, dir, st, &kms{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(crypto.MasterKeyFile(dir)); err != nil {
+		t.Fatal(err)
+	}
+	const next = kmsKey + "-software"
+	underEarlier := func(keyed *store.Store) int {
+		t.Helper()
+		uses, err := keyed.EarlierKeyUses(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uses.Total()
+	}
+	opens := func(name string, keyed *store.Store) {
+		t.Helper()
+		if pw, err := keyed.AccountSecret(t.Context(), 1); err != nil || pw != "app password" {
+			t.Fatalf("%s: %q, %v", name, pw, err)
+		}
+	}
+
+	// A module told only the new key opens nothing the earlier one wrapped, and drops nothing.
+	keyed, _, err := start(t, dir, st, &kms{id: next}, nil)
+	if err != nil {
+		t.Fatalf("start without the earlier key: %v", err)
+	}
+	if n := underEarlier(keyed); n != 1 {
+		t.Fatalf("without the earlier key, %d tenant keys under it; want 1", n)
+	}
+	if _, err := keyed.AccountSecret(t.Context(), 1); err == nil {
+		t.Fatal("the password opened without the key that wraps its tenant's key")
+	}
+
+	// The key service down at that start: nothing moves, the start goes on, the next moves it.
+	moving := &kms{id: next, earlier: kmsKey}
+	moving.down.Store(true)
+	if keyed, _, err = start(t, dir, st, moving, nil); err != nil {
+		t.Fatalf("start with the key service down: %v", err)
+	}
+	if n := underEarlier(keyed); n != 1 {
+		t.Fatalf("with the key service down, %d tenant keys under the earlier key; want 1", n)
+	}
+	moving.down.Store(false)
+	if keyed, _, err = start(t, dir, st, moving, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := underEarlier(keyed); n != 0 {
+		t.Fatalf("after the move, %d tenant keys under the earlier key", n)
+	}
+	opens("after the move", keyed)
+
+	if keyed, _, err = start(t, dir, st, &kms{id: next}, nil); err != nil {
+		t.Fatal(err)
+	}
+	opens("without the earlier key, after the move", keyed)
 }
 
 func TestOpenKeysRefusesTwoModules(t *testing.T) {

@@ -393,6 +393,102 @@ func TestMoveWaitsForTheKeyService(t *testing.T) {
 	}
 }
 
+// nextKMS is the key service after its operator moved it to another key: it wraps under
+// nextKMSKey, and still unwraps what earlier wrapped while earlier is set.
+type nextKMS struct {
+	key     crypto.MasterKey
+	earlier *fakeKMS
+}
+
+const nextKMSKey = fakeKMSKey + "-next"
+
+func (n *nextKMS) KeyID() string { return nextKMSKey }
+
+func (n *nextKMS) Wrap(ctx context.Context, tenantID int64, key []byte) ([]byte, error) {
+	return n.key.Wrap(ctx, tenantID, key)
+}
+
+func (n *nextKMS) Unwrap(ctx context.Context, tenantID int64, keyID string, wrapped []byte) ([]byte, error) {
+	switch {
+	case keyID == nextKMSKey:
+		return n.key.Unwrap(ctx, tenantID, crypto.MasterKeyID, wrapped)
+	case n.earlier != nil:
+		return n.earlier.Unwrap(ctx, tenantID, keyID, wrapped)
+	}
+	return nil, crypto.ErrDecrypt
+}
+
+// Moving a key service from one of its keys to another, with no master key: each tenant key
+// is rewrapped once and the removed mailboxes' copies are resealed while the provider still
+// unwraps the earlier key; after that everything opens with the new key alone. A provider
+// that does not hold the earlier key moves nothing and loses nothing.
+func TestMoveFromOneKeyOfTheKeyServiceToAnother(t *testing.T) {
+	w := forgetWorld(t)
+	ctx := t.Context()
+	if _, err := w.db.ExecContext(ctx, `UPDATE accounts SET oauth = TRUE, module = TRUE, preset = 'gmail' WHERE id = ?`, w.soloBox); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.s.DeleteAccount(ctx, w.soloBox, fNow); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := w.s.WaitingRemovedMailboxes(ctx, 1<<40, 10)
+	if err != nil || len(removed) != 1 {
+		t.Fatalf("removed = %+v, %v", removed, err)
+	}
+	f := newFakeKMS()
+	first := w.s.WithKeyring(ringFor(f, crypto.MasterKey(testMaster), newClock()))
+	if _, err := first.RewrapTenantKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.UpgradeSecrets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	under := func(p crypto.KeyProvider) *Store { return w.s.WithKeys(crypto.WithMasterKey(p, nil)) }
+	opens := func(name string, s *Store) {
+		t.Helper()
+		secretIs(t, s, ctx, w.otherBox, "pw-other")
+		if sec, err := s.RemovedMailboxSecret(ctx, removed[0].ID); err != nil || sec != "pw-solo" {
+			t.Fatalf("%s: removed mailbox's secret = %q, %v", name, sec, err)
+		}
+	}
+	key := crypto.MasterKey(bytes.Repeat([]byte{43}, 32))
+	all := EarlierKeyUses{TenantKeys: 4, RemovedMailboxes: 1}
+
+	alone := under(&nextKMS{key: key})
+	if n, err := alone.RewrapTenantKeys(ctx); err != nil || n != 0 {
+		t.Fatalf("without the earlier key: rewrapped %d, %v", n, err)
+	}
+	if n, err := alone.UpgradeSecrets(ctx); err != nil || n != 0 {
+		t.Fatalf("without the earlier key: resealed %d, %v", n, err)
+	}
+	if uses, err := alone.EarlierKeyUses(ctx); err != nil || uses != all {
+		t.Fatalf("without the earlier key: %+v, %v; want %+v", uses, err, all)
+	}
+
+	ns := under(&nextKMS{key: key, earlier: f})
+	opens("before the move", ns)
+	if n, err := ns.RewrapTenantKeys(ctx); err != nil || n != 4 {
+		t.Fatalf("rewrapped %d, %v; want 4", n, err)
+	}
+	if n, err := ns.RewrapTenantKeys(ctx); err != nil || n != 0 {
+		t.Fatalf("a second run rewrapped %d, %v", n, err)
+	}
+	if n, err := ns.UpgradeSecrets(ctx); err != nil || n != 1 {
+		t.Fatalf("resealed %d, %v; want 1 (the removed mailbox's copy)", n, err)
+	}
+	if n, err := ns.UpgradeSecrets(ctx); err != nil || n != 0 {
+		t.Fatalf("a second upgrade resealed %d, %v", n, err)
+	}
+	if uses, err := ns.EarlierKeyUses(ctx); err != nil || uses.Total() != 0 {
+		t.Fatalf("after: %+v, %v; want nothing", uses, err)
+	}
+	opens("after the move", ns)
+	opens("without the earlier key", under(&nextKMS{key: key}))
+	if _, err := w.s.WithKeyring(ringFor(f, nil, newClock())).AccountSecret(ctx, w.otherBox); !errors.Is(err, crypto.ErrDecrypt) {
+		t.Fatalf("the earlier key alone: %v, want ErrDecrypt", err)
+	}
+}
+
 func waitUntil(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
