@@ -161,8 +161,11 @@ type Module struct {
 	// reseals the removed mailboxes' copies under it, each once; the master key
 	// (MAILRULES_MASTER_KEY or MAILRULES_MASTER_KEY_FILE) must stay set until a start logs
 	// that nothing needs it any more. A tenant key it wrapped never falls back to the master
-	// key. An unwrapped key is kept in memory for MAILRULES_TENANT_KEY_CACHE, then asked for
-	// again; requests that need the same key at once share one call.
+	// key. A provider that moves to another key (a new KeyID) is treated the same way: while
+	// it still unwraps the earlier key, a start moves what that key wrapped under the new
+	// one, and logs when nothing is under the earlier key any more. An unwrapped key is kept
+	// in memory for MAILRULES_TENANT_KEY_CACHE, then asked for again; requests that need the
+	// same key at once share one call.
 	Keys KeyProvider
 	// Errors, when set, is handed every error `serve` logs (level error, recovered panics
 	// included), from its start to its end, to send to an error tracker. It sees exactly
@@ -221,8 +224,8 @@ type KeyProvider interface {
 	// it beside each wrapped key and hands it back to Unwrap: for a cloud KMS, the key's
 	// resource name, whose versions the service picks and records in each ciphertext
 	// itself. It must not change while the key does not: keys stored under another KeyID
-	// are rewrapped at the next start. Not empty, at most 255 bytes, and not "master",
-	// which is the master key's.
+	// are rewrapped at the next start, which needs Unwrap to still open that KeyID. Not
+	// empty, at most 255 bytes, and not "master", which is the master key's.
 	KeyID() string
 	// Wrap encrypts key for tenantID, binding tenantID into the ciphertext (a KMS's
 	// additional authenticated data), so it unwraps for that tenant only. Tenant 0 is a

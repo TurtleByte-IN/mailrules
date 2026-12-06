@@ -303,13 +303,15 @@ func (s *Store) replaceTenantKey(ctx context.Context, tenantID int64) (bool, err
 
 // RewrapTenantKeys wraps again, under the store's key provider, every tenant key wrapped
 // under another KEK (tenants.kek_id): what moving an install from the master key to a
-// module's key service (ext.Module.Keys) does, once per tenant. The secrets stay as they
-// are, since they are sealed under the tenant's key, which does not change. Each tenant is
-// one compare-and-set, so a second run, or two daemons at once, rewrap nothing twice.
-// A tenant key that does not unwrap (crypto.ErrDecrypt: the master key is not the one it
-// was wrapped under, or is gone) is left as it is; MasterKeyUses still counts it. A provider
-// that cannot answer stops it with crypto.ErrKeyUnavailable: what is left is rewrapped at
-// the next run. It returns how many it rewrapped.
+// module's key service (ext.Module.Keys) does, and what moving a key service from one of
+// its keys to another does, once per tenant. The secrets stay as they are, since they are
+// sealed under the tenant's key, which does not change. Each tenant is one compare-and-set,
+// so a second run, or two daemons at once, rewrap nothing twice. A tenant key that does not
+// unwrap (crypto.ErrDecrypt: the master key is not the one it was wrapped under, or is
+// gone, or the provider no longer holds the key it is under) is left as it is;
+// MasterKeyUses and EarlierKeyUses still count it. A provider that cannot answer stops it
+// with crypto.ErrKeyUnavailable: what is left is rewrapped at the next run. It returns how
+// many it rewrapped.
 func (s *Store) RewrapTenantKeys(ctx context.Context) (int, error) {
 	if s.keys == nil {
 		return 0, ErrNoKeys
@@ -355,6 +357,64 @@ func (s *Store) rewrapTenantKey(ctx context.Context, tenantID int64) (bool, erro
 	}
 	changed, err := res.RowsAffected()
 	return changed == 1, err
+}
+
+// EarlierKeyUses counts what sits under a key the key service held before its current one:
+// tenant keys (tenants.kek_id) and removed mailboxes' envelope-3 copies whose KEK is
+// neither the provider's KeyID nor the master key. RewrapTenantKeys and UpgradeSecrets move
+// them while the provider still unwraps that key; it can be retired once both are 0.
+type EarlierKeyUses struct {
+	TenantKeys, RemovedMailboxes int
+}
+
+// Total is everything that still needs an earlier key of the key service.
+func (u EarlierKeyUses) Total() int { return u.TenantKeys + u.RemovedMailboxes }
+
+// EarlierKeyUses counts, over every tenant, what still needs an earlier key of the key
+// service. It asks the provider for nothing but its KeyID.
+func (s *Store) EarlierKeyUses(ctx context.Context) (EarlierKeyUses, error) {
+	var u EarlierKeyUses
+	if s.keys == nil {
+		return u, ErrNoKeys
+	}
+	current := s.keys.p.KeyID()
+	earlier := func(kekID string) bool {
+		return kekID != "" && kekID != current && kekID != crypto.MasterKeyID
+	}
+	tenants, err := s.Tenants(ctx)
+	if err != nil {
+		return u, fmt.Errorf("count earlier key uses: %w", err)
+	}
+	for _, t := range tenants {
+		wrapped, kekID, err := readTenantKey(WithTenant(ctx, t), s.db, t)
+		if err != nil {
+			return u, fmt.Errorf("count earlier key uses: %w", err)
+		}
+		if wrapped != nil && earlier(kekID) {
+			u.TenantKeys++
+		}
+	}
+	err = s.eachTenant(ctx, tenantsRemoved, func(ctx context.Context, _ int64) error {
+		rs, err := s.db.QueryContext(ctx, `SELECT dek_enc FROM removed_mailboxes`)
+		if err != nil {
+			return err
+		}
+		for rs.Next() {
+			var dekEnc []byte
+			if err := rs.Scan(&dekEnc); err != nil {
+				_ = rs.Close()
+				return err
+			}
+			if earlier(crypto.KEKID(dekEnc)) {
+				u.RemovedMailboxes++
+			}
+		}
+		return errors.Join(rs.Err(), rs.Close())
+	})
+	if err != nil {
+		return u, fmt.Errorf("count earlier key uses: %w", err)
+	}
+	return u, nil
 }
 
 // MasterKeyUses counts what only the master key opens: tenant keys wrapped under it

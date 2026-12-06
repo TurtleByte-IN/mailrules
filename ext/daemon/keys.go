@@ -52,17 +52,20 @@ func openKeys(ctx context.Context, cfg *config.Config, st *store.Store, modules 
 var ErrMasterKeyStillNeeded = errors.New("master key still needed")
 
 // upgradeKeys brings what the database holds under the store's key provider, once, at
-// start: with a module that holds the keys, each tenant key the master key wrapped is
-// rewrapped under the module's provider (store.RewrapTenantKeys); then every secret still
-// sealed under the master key itself is resealed (store.UpgradeSecrets). Both are done at
-// start rather than when a tenant's key is next used, so that one start says whether the
-// master key can be retired, instead of waiting on tenants that may never sign in again.
-// A key service that cannot be reached leaves the rest for the next start: what the master
-// key wrapped still opens with it meanwhile. With a module, it then logs whether the
-// master key is still needed, and refuses to start without it while something needs it,
+// start: with a module that holds the keys, each tenant key wrapped under another key (the
+// master key, or a key the key service held before its current one) is rewrapped under the
+// module's provider (store.RewrapTenantKeys); then every secret still sealed under the
+// master key itself, and every removed mailbox's copy under another key, is resealed
+// (store.UpgradeSecrets). Both are done at start rather than when a tenant's key is next
+// used, so that one start says whether the master key, or the earlier key, can be retired,
+// instead of waiting on tenants that may never sign in again. A key service that cannot be
+// reached leaves the rest for the next start: what another key wrapped still opens with it
+// meanwhile. With a module, it then logs whether the earlier key and the master key are
+// still needed, and refuses to start without the master key while something needs it,
 // unless cfg.NewMasterKey says to go on with that unreadable.
 func upgradeKeys(ctx context.Context, cfg *config.Config, st *store.Store, k keys) error {
 	module := k.module
+	var earlier store.EarlierKeyUses
 	if module {
 		if !k.master {
 			uses, err := st.MasterKeyUses(ctx)
@@ -82,7 +85,10 @@ See docs/guide/security.md`, ErrMasterKeyStillNeeded, describeUses(uses))
 				slog.Warn("started without the master key because MAILRULES_NEW_MASTER_KEY is set; what only it opened cannot be read until it is entered again",
 					"tenant_keys", uses.TenantKeys, "secrets", uses.Secrets, "removed_mailboxes", uses.RemovedMailboxes)
 			}
-			return nil
+		}
+		var err error
+		if earlier, err = st.EarlierKeyUses(ctx); err != nil {
+			return err
 		}
 		n, err := st.RewrapTenantKeys(ctx)
 		if n > 0 {
@@ -92,7 +98,7 @@ See docs/guide/security.md`, ErrMasterKeyStillNeeded, describeUses(uses))
 			return err
 		}
 		if err != nil {
-			slog.Warn("the key service cannot be reached; the remaining tenant keys stay under the master key until the next start", "error", err.Error())
+			slog.Warn("the key service cannot be reached; the remaining tenant keys stay under the key that wraps them until the next start", "error", err.Error())
 		}
 	}
 	upgraded, err := st.UpgradeSecrets(ctx)
@@ -101,11 +107,26 @@ See docs/guide/security.md`, ErrMasterKeyStillNeeded, describeUses(uses))
 	}
 	switch {
 	case module && errors.Is(err, crypto.ErrKeyUnavailable):
-		slog.Warn("the key service cannot be reached; the remaining secrets stay under the master key until the next start", "error", err.Error())
+		slog.Warn("the key service cannot be reached; the remaining secrets stay under the key that seals them until the next start", "error", err.Error())
 	case err != nil:
 		return err
 	}
 	if !module {
+		return nil
+	}
+	if earlier.Total() > 0 {
+		left, err := st.EarlierKeyUses(ctx)
+		if err != nil {
+			return err
+		}
+		if left.Total() == 0 {
+			slog.Info("nothing in the database is under an earlier key of the key service any more: that key can be retired")
+		} else {
+			slog.Warn("an earlier key of the key service is still needed: keep it, and the module's setting that names it, until a start says it can be retired",
+				"tenant_keys", left.TenantKeys, "removed_mailboxes", left.RemovedMailboxes)
+		}
+	}
+	if !k.master {
 		return nil
 	}
 	uses, err := st.MasterKeyUses(ctx)

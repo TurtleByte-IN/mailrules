@@ -208,31 +208,31 @@ func (s *Store) checkTenant(ctx context.Context, tenantID int64) (SecretsCheck, 
 // UpgradeSecrets reseals every secret still sealed under the master key itself (envelope
 // 1, before tenant keys) under its tenant's key, and every removed mailbox's copy under the
 // store's key-encryption key (envelope 3): those of envelope 1 and those sealed under
-// another KEK (the master key, before a module's key service took over), tenant by tenant,
-// each in one transaction. It returns how many it resealed; a second run reseals none. The
-// daemon runs it at start, after the key check; until it has, envelope 1 still opens
-// wherever a secret is read. A secret the master key does not open is left as it is
-// (CheckSecrets counts it). Without the master key there is nothing it could open, and it
-// does nothing.
+// another KEK (the master key, before a module's key service took over, or a key the key
+// service held before its current one), tenant by tenant, each in one transaction. It
+// returns how many it resealed; a second run reseals none. The daemon runs it at start,
+// after the key check; until it has, envelope 1 still opens wherever a secret is read. A
+// secret no key the store has opens is left as it is (CheckSecrets counts it). Without the
+// master key no envelope 1 opens, and only the removed mailboxes' copies under another key
+// of the provider are resealed.
 func (s *Store) UpgradeSecrets(ctx context.Context) (int, error) {
 	if s.keys == nil {
 		return 0, ErrNoKeys
 	}
 	legacy := s.legacy()
-	if legacy == nil {
-		return 0, nil // nothing could have been sealed under this provider before
-	}
-	tenants, err := s.Tenants(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("upgrade stored secrets: %w", err)
-	}
 	n := 0
-	for _, t := range tenants {
-		m, err := s.upgradeTenant(WithTenant(ctx, t), t, legacy)
+	if legacy != nil {
+		tenants, err := s.Tenants(ctx)
 		if err != nil {
-			return n, fmt.Errorf("upgrade the secrets of tenant %d: %w", t, err)
+			return 0, fmt.Errorf("upgrade stored secrets: %w", err)
 		}
-		n += m
+		for _, t := range tenants {
+			m, err := s.upgradeTenant(WithTenant(ctx, t), t, legacy)
+			if err != nil {
+				return n, fmt.Errorf("upgrade the secrets of tenant %d: %w", t, err)
+			}
+			n += m
+		}
 	}
 	m, err := s.upgradeRemoved(ctx, legacy)
 	if err != nil {
