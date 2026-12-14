@@ -225,15 +225,26 @@ func (h host) UsageChanged(ctx context.Context) {
 // errIdentity is an Identity a module passed with a field missing.
 var errIdentity = errors.New("sign in: identity needs a provider, subject, email and tenant")
 
-// SignIn finds or makes the identity's user and starts the browser's session (ext.Host).
+// SignIn finds or makes the identity's user and starts the browser's session (ext.Host). It
+// takes the visitor's source out of the browser (takeSource) whoever signed in, and tells
+// the modules of a person it made a user for (ext.Module.SignedUp).
 func (h host) SignIn(w http.ResponseWriter, r *http.Request, id ext.Identity) (int64, error) {
 	in := store.Identity{Provider: id.Provider, Subject: id.Subject, Email: strings.TrimSpace(id.Email), Tenant: id.Tenant}
 	if in.Provider == "" || in.Subject == "" || in.Email == "" || in.Tenant == "" {
 		return 0, errIdentity
 	}
-	u, err := h.s.store.SignInIdentity(r.Context(), in, h.s.now().Unix(), h.s.seatLimit())
+	made, err := h.s.store.SignIn(r.Context(), in, h.s.now().Unix(), h.s.seatLimit())
 	if err != nil {
 		return 0, err
+	}
+	u := made.User
+	src := h.s.takeSource(w, r)
+	if made.NewUser {
+		for i := range h.s.Modules {
+			if told := h.s.Modules[i].SignedUp; told != nil {
+				told(r.Context(), ext.SignUp{UserID: u.ID, TenantID: u.TenantID, NewTenant: made.NewTenant, Source: src})
+			}
+		}
 	}
 	if err := h.s.startSession(w, r, u.ID); err != nil {
 		return 0, fmt.Errorf("sign in: start session: %w", err)
