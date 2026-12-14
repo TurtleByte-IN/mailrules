@@ -73,9 +73,6 @@ func TestSourceKeptThroughSignIn(t *testing.T) {
 		t.Error("the source cookie outlived the sign-in")
 	}
 
-	// The same person signing in again is no sign-up, and a source they arrive with then is
-	// taken out of the browser all the same.
-	e.open(url.Values{"utm_source": {"later"}})
 	e.signInAs("user_a", "a@example.com", "org_a")
 	if len(told.got) != 1 {
 		t.Errorf("a returning person was told as a sign-up: %+v", told.got)

@@ -103,15 +103,12 @@ func decodeSource(value string) ext.Source {
 	return src
 }
 
-// keepSource puts the source on the URL of a page of the app (not of a file) in the
-// visitor's source cookie, replacing one already there, then serves the page. In a build
-// where no module is told of sign-ups it is next itself.
 func (s *server) keepSource(next http.Handler) http.Handler {
 	if !s.wantsSource() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.RawQuery != "" && path.Ext(r.URL.Path) == "" {
+		if r.Method == http.MethodGet && r.URL.RawQuery != "" && path.Ext(r.URL.Path) == "" && !hasSession(r) {
 			if src := sourceOf(r.URL.Query()); src != nil {
 				s.setSourceCookie(w, encodeSource(src), ext.SourceHours*3600)
 			}
@@ -137,4 +134,10 @@ func (s *server) takeSource(w http.ResponseWriter, r *http.Request) ext.Source {
 	}
 	s.setSourceCookie(w, "", -1)
 	return decodeSource(c.Value)
+}
+
+// hasSession reports whether the request carries a session cookie, valid or not.
+func hasSession(r *http.Request) bool {
+	c, err := r.Cookie(sessionCookie)
+	return err == nil && c.Value != ""
 }
