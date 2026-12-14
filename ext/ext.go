@@ -13,7 +13,8 @@
 // filed, with a question it may ask in Activity (Module.Moves),
 // the plans the build sells: what each tenant may use and pays for (Module.Billing), the
 // invitations and member removals of a team at the sign-in service and its company sign-in
-// setup (Module.Team), the key
+// setup (Module.Team), the three setup-help emails a new account's owner gets in its first
+// days (Module.SetupHelp), the key
 // service that holds the key every tenant's data key is wrapped under (Module.Keys),
 // every error the daemon logs, for an error tracker (Module.Errors), and every new person a
 // sign-in made a user for, with the source they arrived with (Module.SignedUp).
@@ -153,6 +154,13 @@ type Module struct {
 	// SignIn. At most one module of a build sets it. With Team.AdminPortal it also offers
 	// company sign-in (see Team).
 	Team *Team
+	// SetupHelp, when set, has the daemon email the owner of every new tenant three times
+	// in its first days, to help them finish setting up (see SetupHelp). The daemon writes
+	// and sends the emails itself, through its mail server (MAILRULES_SMTP_*), as it does
+	// the trial reminder; the module only asks for them. Without it none is sent: the free
+	// self-host build never sends them. It needs a module with SignIn and one with Billing
+	// in the build. At most one module of a build sets it.
+	SetupHelp *SetupHelp
 	// Keys, when set, holds the key-encryption key in place of the master key (see
 	// KeyProvider): every tenant's data key, which seals its mailbox passwords, tokens,
 	// model keys and notification addresses, is wrapped and unwrapped by it. Without it the
@@ -639,6 +647,34 @@ type PlanState struct {
 	// tenant that never had it; cleared if it comes back. Time the grace by this, never by
 	// PeriodEnd, which moves at every renewal.
 	CompanySignInEnds time.Time
+}
+
+// SetupHelp asks the daemon for the setup-help emails (Module.SetupHelp): three short
+// emails to the person who made a tenant by signing in (Host.SignIn), while they are one of
+// its owners, and never to the people who join it afterwards, whatever role they get. The
+// days count from the tenant's creation.
+//
+//  1. As the account is made (within a minute or so): connect a mailbox and pick starter
+//     rules. Not sent when a mailbox is connected already.
+//  2. On day 3: connect a mailbox, to a tenant that has none; or look at Activity and
+//     switch dry-run off, to one whose dry-run is still on. Not sent to a tenant with a
+//     mailbox and dry-run off.
+//  3. On day 7: what the trial includes (TrialDays, and the mailboxes and AI-sorted emails
+//     of Billing.Plans[PlanTrial].Limits, "the same as" Personal or Pro when one allows the
+//     same) and a link to PricingURL. Only while the tenant is in its trial.
+//
+// The tenant's state is read when an email is due, so a step done by then is not written
+// about. A tenant whose trial or plan has ended gets none, nor does an owner who was
+// forgotten (Host.ForgetIdentity) or deleted their account. An email is taken in the
+// database before it is sent, so two daemons on one database send it once and a restart
+// never repeats it; one whose day passed more than two days ago is skipped, so the tenants
+// that exist when a build first sets SetupHelp get only the emails still ahead of them.
+// The emails name no mailbox, address or email, and the links into the app lead to
+// MAILRULES_PUBLIC_URL.
+type SetupHelp struct {
+	// PricingURL is the page of plans and prices the third email links to, such as
+	// https://mailrules.app/pricing: an https URL.
+	PricingURL string
 }
 
 // Who is the signed-in person a request is for (Host.Who).
