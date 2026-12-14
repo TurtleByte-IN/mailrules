@@ -403,6 +403,19 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 			worker.PlanEnd{Store: st, Stop: supervisors.Stop, Start: watcher.Start, Hub: hub, Sender: sender, PublicURL: cfg.PublicURL}.Run(ctx)
 		}()
 	}
+	// A hosted build that asks for them (ext.Module.SetupHelp) emails the owner of a new
+	// tenant three times in its first days, through the same mail server, which a build
+	// that sells plans has (api.CheckModules, checkPlanMail): now, and then every minute.
+	// The free build has no module, and sends none.
+	if h := setupHelp(modules); h != nil {
+		helping := make(chan struct{})
+		defer func() { stopAll(); <-helping }()
+		go func() {
+			defer close(helping)
+			worker.SetupHelp{Store: st, Sender: sum.Sender, PublicURL: cfg.PublicURL, PricingURL: h.PricingURL,
+				Trial: trialTerms(modules), DryRunDefault: cfg.DryRun}.Run(ctx)
+		}()
+	}
 
 	handler := api.NewHandler(api.Options{
 		Store: st, SecureCookies: cfg.SecureCookies(), TrustedProxies: proxies, Hub: hub, Exec: exec, Settings: sett,

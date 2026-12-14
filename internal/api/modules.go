@@ -318,7 +318,7 @@ func (s *server) signIn() *ext.Module {
 // cannot serve (checkBilling), and more than one module with Billing; and a Keys the daemon
 // cannot use (KeyModule). The daemon calls it before it serves anything.
 func CheckModules(mode string, modules []ext.Module) error {
-	var signIn, mailboxes, notifiers, drafters, movers, billers, teams []string
+	var signIn, mailboxes, notifiers, drafters, movers, billers, teams, helpers []string
 	built := buildFeatures(modules)
 	forms := map[string]string{} // provider: the module whose form connects it
 	for _, m := range modules {
@@ -424,6 +424,12 @@ func CheckModules(mode string, modules []ext.Module) error {
 			}
 			teams = append(teams, m.Name)
 		}
+		if h := m.SetupHelp; h != nil {
+			if u, err := url.Parse(h.PricingURL); err != nil || u.Scheme != "https" || u.Host == "" {
+				return fmt.Errorf("module %s: SetupHelp PricingURL %q must be an https URL", m.Name, h.PricingURL)
+			}
+			helpers = append(helpers, m.Name)
+		}
 	}
 	if len(signIn) > 1 {
 		return fmt.Errorf("more than one module signs people in: %s", strings.Join(signIn, ", "))
@@ -445,6 +451,12 @@ func CheckModules(mode string, modules []ext.Module) error {
 	}
 	if len(teams) > 1 {
 		return fmt.Errorf("more than one module invites people to a team: %s", strings.Join(teams, ", "))
+	}
+	if len(helpers) > 1 {
+		return fmt.Errorf("more than one module asks for the setup-help emails: %s", strings.Join(helpers, ", "))
+	}
+	if len(helpers) == 1 && (len(signIn) == 0 || len(billers) == 0) {
+		return fmt.Errorf("module %s: SetupHelp needs a module that signs people in and one that sells plans, and this build lacks one", helpers[0])
 	}
 	if len(teams) == 1 && len(signIn) == 0 {
 		return fmt.Errorf("module %s: Team needs a module that signs people in, and this build has none", teams[0])
