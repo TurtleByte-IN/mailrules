@@ -73,6 +73,19 @@ func TestSourceKeptThroughSignIn(t *testing.T) {
 		t.Error("the source cookie outlived the sign-in")
 	}
 
+	// A signed-in person who opens a link with a source gets no cookie: it would never be used.
+	if r := e.open(url.Values{"utm_source": {"signed in"}}); r.setCookies[sourceCookie] != nil {
+		t.Error("a signed-in person's source was kept")
+	}
+
+	// The same person signing in again, after signing out, is no sign-up, and a source they
+	// arrive with then is taken out of the browser all the same.
+	if r := e.do(http.MethodPost, "/api/auth/logout", ""); r.status != http.StatusNoContent {
+		t.Fatalf("logout = %d", r.status)
+	}
+	if r := e.open(url.Values{"utm_source": {"later"}}); r.setCookies[sourceCookie] == nil {
+		t.Fatal("a signed-out person's source was not kept")
+	}
 	e.signInAs("user_a", "a@example.com", "org_a")
 	if len(told.got) != 1 {
 		t.Errorf("a returning person was told as a sign-up: %+v", told.got)

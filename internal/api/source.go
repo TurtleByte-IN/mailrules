@@ -103,6 +103,12 @@ func decodeSource(value string) ext.Source {
 	return src
 }
 
+// keepSource puts the source on the URL of a page of the app (not of a file) in the
+// visitor's source cookie, replacing one already there, then serves the page. A request
+// that carries a session cookie sets none: a signed-in person's source is never used, so it
+// is not kept (the cookie is not checked: one that has run out counts too, and that person
+// is no new visitor either). In a build where no module is told of sign-ups it is next
+// itself.
 func (s *server) keepSource(next http.Handler) http.Handler {
 	if !s.wantsSource() {
 		return next

@@ -188,6 +188,9 @@ type Module struct {
 	// (see SignUp, Source): a hosted build counts its sign-ups by channel with it. In a build
 	// where a module sets it, the daemon keeps the source of a visitor who opens the app
 	// with one on the URL (the Source names, nothing else) in a first-party cookie of its
+	// own, mailrules_source (HttpOnly, SameSite=Lax, SourceHours long; a later URL with a
+	// source replaces it; a request that carries a session cookie, so a signed-in person,
+	// sets none), reads it at Host.SignIn and deletes it there whoever signed in:
 	// it is stored nowhere else, and never against the account. Without it, as on
 	// self-host, the daemon keeps no source and sets no such cookie. Every module that sets
 	// it is told, in the build's order, once per new user, after the user is stored and
