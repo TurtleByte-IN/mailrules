@@ -14,8 +14,9 @@
 // the plans the build sells: what each tenant may use and pays for (Module.Billing), the
 // invitations and member removals of a team at the sign-in service and its company sign-in
 // setup (Module.Team), the key
-// service that holds the key every tenant's data key is wrapped under (Module.Keys), and
-// every error the daemon logs, for an error tracker (Module.Errors).
+// service that holds the key every tenant's data key is wrapped under (Module.Keys),
+// every error the daemon logs, for an error tracker (Module.Errors), and every new person a
+// sign-in made a user for, with the source they arrived with (Module.SignedUp).
 // ext/daemon runs the daemon with the modules a build compiles in.
 //
 // This package is a contract. What it exports is all a module may use of the daemon: the
@@ -30,7 +31,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/internal/composer"
@@ -180,6 +183,97 @@ type Module struct {
 	// must not log at error level itself (log a failure to send at warn): what it logs at
 	// error comes back to it.
 	Errors func(ctx context.Context, e ErrorEvent)
+	// SignedUp, when set, is told of every person a sign-in made a user for (Host.SignIn,
+	// their first), with whether it made their tenant too and the source they arrived with
+	// (see SignUp, Source): a hosted build counts its sign-ups by channel with it. In a build
+	// where a module sets it, the daemon keeps the source of a visitor who opens the app
+	// with one on the URL (the Source names, nothing else) in a first-party cookie of its
+	// own, mailrules_source (HttpOnly, SameSite=Lax, SourceHours long; a later URL with a
+	// source replaces it; a request that carries a session cookie, so a signed-in person,
+	// sets none), reads it at Host.SignIn and deletes it there whoever signed in:
+	// it is stored nowhere else, and never against the account. Without it, as on
+	// self-host, the daemon keeps no source and sets no such cookie. Every module that sets
+	// it is told, in the build's order, once per new user, after the user is stored and
+	// before Host.SignIn returns, with the request's ctx: it holds the sign-in up, so hand
+	// slow work (a call to another server) to a goroutine with a context of its own. One
+	// whose session then fails to start was still told, and is not told again.
+	SignedUp func(ctx context.Context, s SignUp)
+}
+
+// SignUp is a sign-in that made a user (Module.SignedUp).
+type SignUp struct {
+	UserID   int64
+	TenantID int64
+	// NewTenant: the sign-in made the tenant too, so the person is its owner and, in a
+	// build that sells plans, its trial starts now. False for a person joining a tenant that
+	// exists (an invitation, or the sign-in service let them into its organisation).
+	NewTenant bool
+	// Source is where the person came from; empty when they arrived with none. Do not
+	// change it.
+	Source Source
+}
+
+// The names of a Source, the only ones the daemon keeps.
+const (
+	SourceUTMSource   = "utm_source"
+	SourceUTMMedium   = "utm_medium"
+	SourceUTMCampaign = "utm_campaign"
+	SourceUTMContent  = "utm_content"
+	SourceUTMTerm     = "utm_term"
+	// SourceRef is the hostname of the website the visitor came from, sent when the link
+	// had none of the five above.
+	SourceRef = "ref"
+)
+
+// SourceNames are the names a Source may hold, in a fixed order.
+func SourceNames() []string {
+	return []string{SourceUTMSource, SourceUTMMedium, SourceUTMCampaign, SourceUTMContent, SourceUTMTerm, SourceRef}
+}
+
+const (
+	// SourceValueMax is how many characters of a Source value are kept; a longer one is cut.
+	SourceValueMax = 100
+	// SourceHours is how long the daemon keeps a visitor's source while they have not
+	// signed in.
+	SourceHours = 24
+)
+
+// Source is where a new person came from, as the query of the URL they first opened the app
+// with said: a value for each of the SourceNames that was there with one, cut to
+// SourceValueMax characters and otherwise unchanged. Anyone can write that URL, so every
+// value is untrusted text: valid UTF-8, and nothing more is promised, markup, control
+// characters and line breaks included. Send it as data (JSON encodes it whole); never
+// put a value in a page, a header or a log line. Printing or logging a Source itself (fmt,
+// slog) gives its names only.
+type Source map[string]string
+
+// String is the names s has, never a value: "source(utm_source, ref)".
+func (s Source) String() string {
+	var b strings.Builder
+	b.WriteString("source(")
+	for _, name := range SourceNames() {
+		if _, ok := s[name]; ok {
+			if b.Len() > len("source(") {
+				b.WriteString(", ")
+			}
+			b.WriteString(name)
+		}
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// GoString is String: %#v prints no value either.
+func (s Source) GoString() string { return s.String() }
+
+// LogValue is String, for slog.
+func (s Source) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+// LogValue is the sign-up for slog, with the names of its Source only: a handler that
+// writes a struct as JSON would write the values.
+func (s SignUp) LogValue() slog.Value {
+	return slog.GroupValue(slog.Int64("user_id", s.UserID), slog.Int64("tenant_id", s.TenantID),
+		slog.Bool("new_tenant", s.NewTenant), slog.String("source", s.Source.String()))
 }
 
 // ErrorQueue is how many logged errors wait for a module's Errors before the oldest is
@@ -1247,7 +1341,9 @@ type Host interface {
 	// role of the invitation waiting for their email (Team), or joins as a member. It
 	// fails, changing nothing, with ErrTenantMismatch, ErrEmailInUse, ErrSeatLimit or
 	// ErrRemovedMember (answer those with SignInFailed and the matching code), or with an
-	// error of the database.
+	// error of the database. Whoever signed in, it takes the visitor's source out of the
+	// browser, and when it made a user it tells the modules that ask (Module.SignedUp), which
+	// is the exact word on whether this sign-in made the user or the tenant.
 	SignIn(w http.ResponseWriter, r *http.Request, id Identity) (userID int64, err error)
 	// EndSessions signs the identity out of every browser at once. An identity nobody has
 	// is not an error.
