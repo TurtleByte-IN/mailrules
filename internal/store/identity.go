@@ -46,91 +46,107 @@ type Identity struct {
 // It runs before anyone is signed in, so on Postgres it finds the tenants through the
 // definer functions (scope.go) and scopes its transaction once it knows the tenant.
 func (s *Store) SignInIdentity(ctx context.Context, id Identity, now int64, seats SeatLimit) (User, error) {
+	in, err := s.SignIn(ctx, id, now, seats)
+	return in.User, err
+}
+
+// SignedIn is what SignIn did: the user, whether it made them, and whether it made their
+// tenant too.
+type SignedIn struct {
+	User               User
+	NewUser, NewTenant bool
+}
+
+// SignIn is SignInIdentity, saying also what it made.
+func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLimit) (SignedIn, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return User{}, fmt.Errorf("sign in identity: %w", err)
+		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	tenantID, err := s.findTenant(ctx, tx, ofExternal, id.Provider, id.Tenant)
 	if err != nil {
-		return User{}, fmt.Errorf("sign in identity: find tenant: %w", err)
+		return SignedIn{}, fmt.Errorf("sign in identity: find tenant: %w", err)
 	}
 	userTenant, err := s.findTenant(ctx, tx, ofIdentity, id.Provider, id.Subject)
 	if err != nil {
-		return User{}, fmt.Errorf("sign in identity: find user: %w", err)
+		return SignedIn{}, fmt.Errorf("sign in identity: find user: %w", err)
 	}
 	known := userTenant != 0
 	if known && userTenant != tenantID {
-		return User{}, ErrTenantMismatch
+		return SignedIn{}, ErrTenantMismatch
 	}
-	var u User
+	var (
+		u         User
+		newTenant bool
+	)
 	if known {
 		if err := tx.scope(ctx, tenantID, true); err != nil {
-			return User{}, fmt.Errorf("sign in identity: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 		}
 		if u, err = scanUser(tx.QueryRowContext(ctx, `SELECT u.id, u.email, u.password_hash, u.created_at, u.tenant_id, u.role
 			FROM identities i JOIN users u ON u.id = i.user_id
 			WHERE i.provider = ? AND i.subject = ?`, id.Provider, id.Subject)); err != nil {
-			return User{}, fmt.Errorf("sign in identity: find user: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: find user: %w", err)
 		}
 	}
 
 	inUse, err := s.emailInUse(ctx, tx, id.Email, u.ID)
 	if err != nil {
-		return User{}, fmt.Errorf("sign in identity: check email: %w", err)
+		return SignedIn{}, fmt.Errorf("sign in identity: check email: %w", err)
 	}
 	if inUse {
-		return User{}, ErrEmailInUse
+		return SignedIn{}, ErrEmailInUse
 	}
 
 	if known {
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET email = ? WHERE id = ?`, id.Email, u.ID); err != nil {
-			return User{}, fmt.Errorf("sign in identity: update email: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: update email: %w", err)
 		}
 		u.Email = id.Email
 		// A forgotten identity signing in again keeps its data: its removal is called off.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM forgotten WHERE user_id = ?`, u.ID); err != nil {
-			return User{}, fmt.Errorf("sign in identity: cancel removal: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: cancel removal: %w", err)
 		}
 	} else {
-		newTenant := tenantID == 0
+		newTenant = tenantID == 0
 		if newTenant {
 			if tenantID, err = s.createTenant(ctx, tx, id.Provider, id.Tenant, now); err != nil {
-				return User{}, fmt.Errorf("sign in identity: create tenant: %w", err)
+				return SignedIn{}, fmt.Errorf("sign in identity: create tenant: %w", err)
 			}
 		}
 		if err := tx.scope(ctx, tenantID, true); err != nil {
-			return User{}, fmt.Errorf("sign in identity: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 		}
 		if newTenant && s.keys != nil {
 			if _, _, err := s.makeTenantKey(ctx, tx, tenantID); err != nil {
-				return User{}, fmt.Errorf("sign in identity: %w", err)
+				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 			}
 		}
 		role, how := RoleOwner, "made the team"
 		if !newTenant {
 			if role, how, err = joinRole(ctx, tx, tenantID, id, now, seats); err != nil {
-				return User{}, fmt.Errorf("sign in identity: %w", err)
+				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 			}
 		}
 		var uid int64
 		if err := tx.QueryRowContext(ctx, `INSERT INTO users (email, password_hash, created_at, tenant_id, role) VALUES (?, '', ?, ?, ?) RETURNING id`,
 			id.Email, now, tenantID, role).Scan(&uid); err != nil {
-			return User{}, fmt.Errorf("sign in identity: create user: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: create user: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO identities (provider, subject, user_id) VALUES (?, ?, ?)`, id.Provider, id.Subject, uid); err != nil {
-			return User{}, fmt.Errorf("sign in identity: create identity: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: create identity: %w", err)
 		}
 		if err := recordAs(ctx, tx, tenantID, now, Actor{UserID: uid, Name: id.Email}, AuditMemberJoined, id.Email, how); err != nil {
-			return User{}, fmt.Errorf("sign in identity: %w", err)
+			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 		}
 		u = User{ID: uid, Email: id.Email, CreatedAt: now, TenantID: tenantID, Role: role}
 	}
 	if err := tx.Commit(); err != nil {
-		return User{}, fmt.Errorf("sign in identity: %w", err)
+		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 	}
-	return u, nil
+	return SignedIn{User: u, NewUser: !known, NewTenant: newTenant}, nil
 }
 
 // sqliteTenantOf is, for SQLite, what mailrules_tenant_of answers for the kinds a sign-in
