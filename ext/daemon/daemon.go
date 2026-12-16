@@ -419,7 +419,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 
 	handler := api.NewHandler(api.Options{
 		Store: st, SecureCookies: cfg.SecureCookies(), TrustedProxies: proxies, Hub: hub, Exec: exec, Settings: sett,
-		Metrics: metrics, Version: version,
+		Metrics: metrics, NoMetricsEndpoint: !cfg.MetricsEndpoint, Version: version,
 		Connect: func(ctx context.Context, acct store.Account, password string) (mail.Mailbox, string, error) {
 			mb, username, err := dial(ctx, acct, password, imapTLS, logins.cloud)
 			if err != nil {

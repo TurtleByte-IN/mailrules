@@ -1886,7 +1886,7 @@ export interface paths {
         };
         /**
          * Prometheus metrics
-         * @description Go runtime and process metrics, `mailrules_build_info`, `mailrules_http_requests_total{method,route,code}` and `mailrules_http_request_duration_seconds{method,route}`. Not behind the session; the daemon listens on 127.0.0.1 by default.
+         * @description Go runtime and process metrics, `mailrules_build_info`, `mailrules_http_requests_total{method,route,code}` and `mailrules_http_request_duration_seconds{method,route}`. Not behind the session; the daemon listens on 127.0.0.1 by default. A daemon started with `MAILRULES_METRICS_ENDPOINT=false` does not serve it and answers 404.
          */
         get: operations["metrics"];
         put?: never;
@@ -5998,6 +5998,15 @@ export interface operations {
         responses: {
             /** @description Prometheus text format */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Not served (`MAILRULES_METRICS_ENDPOINT=false`) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

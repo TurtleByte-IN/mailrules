@@ -67,6 +67,7 @@ Where to put the variables depends on how you run MailRules; see [Install](./ins
 | `MAILRULES_COOKIE_SECURE` | `--cookie-secure` | `auto` | Send the login cookie over HTTPS only: `auto` (yes unless MailRules listens on loopback only), `true` or `false`. Set `true` behind a TLS proxy; `false` only when the UI is opened over plain HTTP on this machine, as with Docker. |
 | `MAILRULES_TRUSTED_PROXIES` | `--trusted-proxies` | none | Reverse proxies whose `X-Forwarded-For` header MailRules believes, as IP addresses or CIDR ranges separated by commas, such as `127.0.0.1,172.18.0.0/16`. Sign-in limits then count the real visitor instead of the proxy. Empty trusts no one, which is right when nothing sits in front of MailRules; never list a range that visitors can reach directly. |
 | `MAILRULES_PUBLIC_URL` | `--public-url` | `http://127.0.0.1:8080` | Where you open MailRules; links in the summary email start with it. Set it to your proxy's address, such as `https://mailrules.example.com`. |
+| `MAILRULES_METRICS_ENDPOINT` | `--metrics-endpoint` | `true` | Serve the Prometheus metrics at `/metrics`, which answers without sign-in. `false` closes it: `/metrics` answers 404, whatever stands in front of MailRules. The metrics are still gathered, and still sent to an OpenTelemetry receiver when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. |
 
 ## Summary email
 

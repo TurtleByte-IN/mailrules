@@ -27,6 +27,7 @@ import (
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 	"github.com/TurtleByte-IN/mailrules/internal/store/storetest"
 	"github.com/TurtleByte-IN/mailrules/internal/summary"
+	"github.com/TurtleByte-IN/mailrules/internal/telemetry"
 	"github.com/TurtleByte-IN/mailrules/internal/worker"
 )
 
@@ -286,6 +287,30 @@ func TestSessionAndCSRFOnEveryRoute(t *testing.T) {
 		if got := e.do(http.MethodGet, path, ""); got.status != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200", path, got.status)
 		}
+	}
+}
+
+// With MAILRULES_METRICS_ENDPOINT=false the metrics are not served: /metrics is a 404, not
+// the web UI's page, and the requests are counted all the same, for the OpenTelemetry export.
+func TestMetricsEndpointClosed(t *testing.T) {
+	metrics := telemetry.NewMetrics("test")
+	e := newEnvWith(t, func(o *Options) { o.Metrics, o.NoMetricsEndpoint = metrics, true })
+	got := e.do(http.MethodGet, "/metrics", "")
+	if got.status != http.StatusNotFound {
+		t.Errorf("GET /metrics = %d, want 404", got.status)
+	}
+	if body := string(got.raw); strings.Contains(body, "mailrules_") || strings.Contains(body, "<html") {
+		t.Errorf("GET /metrics answered %q, want neither metrics nor the web UI", body)
+	}
+	for _, path := range []string{"/healthz", "/readyz"} {
+		if got := e.do(http.MethodGet, path, ""); got.status != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", path, got.status)
+		}
+	}
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	if want := `mailrules_http_requests_total{code="404",method="GET",route="GET /metrics"} 1`; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("the registry lacks %s", want)
 	}
 }
 

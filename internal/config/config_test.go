@@ -16,7 +16,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != "127.0.0.1:8080" || !c.DryRun || c.Decider != "jev" || c.EscalateBelow != 0.75 || c.BodyChars != 2000 {
+	if c.Listen != "127.0.0.1:8080" || !c.DryRun || c.Decider != "jev" || c.EscalateBelow != 0.75 || c.BodyChars != 2000 || !c.MetricsEndpoint {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 }
@@ -69,9 +69,10 @@ func TestComposePassesEverySetting(t *testing.T) {
 
 func TestLoadPrecedence(t *testing.T) {
 	c, err := Load([]string{"--listen", "127.0.0.1:9000"}, env(map[string]string{
-		"MAILRULES_LISTEN":  "127.0.0.1:7000",
-		"MAILRULES_DRY_RUN": "false",
-		"OLLAMA_URL":        "http://127.0.0.1:11434",
+		"MAILRULES_LISTEN":           "127.0.0.1:7000",
+		"MAILRULES_DRY_RUN":          "false",
+		"MAILRULES_METRICS_ENDPOINT": "false",
+		"OLLAMA_URL":                 "http://127.0.0.1:11434",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +82,9 @@ func TestLoadPrecedence(t *testing.T) {
 	}
 	if c.DryRun {
 		t.Error("MAILRULES_DRY_RUN=false ignored")
+	}
+	if c.MetricsEndpoint {
+		t.Error("MAILRULES_METRICS_ENDPOINT=false ignored")
 	}
 	if c.OllamaURL == "" {
 		t.Error("OLLAMA_URL ignored")

@@ -70,6 +70,10 @@ type Config struct {
 	// as IP addresses or CIDR ranges separated by commas; see TrustedProxyPrefixes.
 	TrustedProxies string
 
+	// MetricsEndpoint says whether GET /metrics is served. The OpenTelemetry export sends
+	// the same metrics either way.
+	MetricsEndpoint bool
+
 	// The outgoing mail server the summary email is sent through. SMTPPort 0 means the
 	// usual port for SMTPTLS; SMTPPasswordFile names a file holding the password, like
 	// MasterKeyFile. Never logged.
@@ -188,6 +192,7 @@ func define(c *Config, fs *flag.FlagSet) []Setting {
 	str(&c.CookieSecure, "MAILRULES_COOKIE_SECURE", "auto", "Send the login cookie over HTTPS only: `auto` (yes unless MailRules listens on loopback only), `true` or `false`. Set `true` behind a TLS proxy; `false` only when the UI is opened over plain HTTP on this machine, as with Docker.")
 	str(&c.TrustedProxies, "MAILRULES_TRUSTED_PROXIES", "", "Reverse proxies whose `X-Forwarded-For` header MailRules believes, as IP addresses or CIDR ranges separated by commas, such as `127.0.0.1,172.18.0.0/16`. Sign-in limits then count the real visitor instead of the proxy. Empty trusts no one, which is right when nothing sits in front of MailRules; never list a range that visitors can reach directly.")
 	str(&c.PublicURL, "MAILRULES_PUBLIC_URL", "http://127.0.0.1:8080", "Where you open MailRules; links in the summary email start with it. Set it to your proxy's address, such as `https://mailrules.example.com`.")
+	boolean(&c.MetricsEndpoint, "MAILRULES_METRICS_ENDPOINT", true, "Serve the Prometheus metrics at `/metrics`, which answers without sign-in. `false` closes it: `/metrics` answers 404, whatever stands in front of MailRules. The metrics are still gathered, and still sent to an OpenTelemetry receiver when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.")
 
 	group = "Summary email"
 	str(&c.SMTPHost, "MAILRULES_SMTP_HOST", "", "Outgoing mail server the summary email is sent through, such as `smtp.example.com`, without a scheme or port. A build that sells plans (the hosted service) also sends through it the warnings before a plan's data is deleted, and does not start without it.")

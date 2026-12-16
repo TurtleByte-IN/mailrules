@@ -2238,10 +2238,15 @@ paths:
       operationId: metrics
       security: []
       summary: Prometheus metrics
-      description: Go runtime and process metrics, `mailrules_build_info`, `mailrules_http_requests_total{method,route,code}` and `mailrules_http_request_duration_seconds{method,route}`. Not behind the session; the daemon listens on 127.0.0.1 by default.
+      description: Go runtime and process metrics, `mailrules_build_info`, `mailrules_http_requests_total{method,route,code}` and `mailrules_http_request_duration_seconds{method,route}`. Not behind the session; the daemon listens on 127.0.0.1 by default. A daemon started with `MAILRULES_METRICS_ENDPOINT=false` does not serve it and answers 404.
       responses:
         '200':
           description: Prometheus text format
+          content:
+            text/plain:
+              schema: { type: string }
+        '404':
+          description: Not served (`MAILRULES_METRICS_ENDPOINT=false`)
           content:
             text/plain:
               schema: { type: string }
