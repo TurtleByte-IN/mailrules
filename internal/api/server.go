@@ -44,6 +44,9 @@ type Options struct {
 	Settings *settings.Settings // the settings the user changes at runtime
 	Models   ModelSource        // the models the composer and tester use; nil = Settings
 	Metrics  *telemetry.Metrics // nil = a private registry
+	// NoMetricsEndpoint closes GET /metrics, which then answers 404 (MAILRULES_METRICS_ENDPOINT
+	// false). The metrics are gathered all the same, for the OpenTelemetry export.
+	NoMetricsEndpoint bool
 	Version  string             // shown in GET /api/settings
 
 	// StartCheck starts a cleanup check of an account in the background and returns it,
@@ -264,7 +267,12 @@ func NewHandler(o Options) http.Handler {
 		}
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	mux.Handle("GET /metrics", s.Metrics.Handler())
+	// Named even when closed, so that it answers 404 and not the UI's index.html.
+	if s.NoMetricsEndpoint {
+		mux.Handle("GET /metrics", http.NotFoundHandler())
+	} else {
+		mux.Handle("GET /metrics", s.Metrics.Handler())
+	}
 	// A tenant whose plan has ended changes nothing but its plan (readOnly). A route that
 	// needs a role refuses anyone with less first (requireRole).
 	for _, r := range s.routes() {

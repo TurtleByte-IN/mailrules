@@ -125,9 +125,9 @@ MAILRULES_TRUSTED_PROXIES=172.18.0.0/16,10.0.0.5
 
 ### Endpoints without sign-in
 
-`/healthz` and `/readyz` (for health checks) and `/metrics` (Prometheus metrics: request counts and timings, the version, and Go runtime figures, with no mail or account data) answer without sign-in. Keep `/metrics` off the public side of your proxy, as in the examples above.
+`/healthz` and `/readyz` (for health checks) and `/metrics` (Prometheus metrics: request counts and timings, the version, and Go runtime figures, with no mail or account data) answer without sign-in. Keep `/metrics` off the public side of your proxy, as in the examples above, or close it in MailRules itself with `MAILRULES_METRICS_ENDPOINT=false`: `/metrics` then answers 404 whatever stands in front.
 
-Instead of having `/metrics` scraped, MailRules can send the same metrics, and its log, to an OpenTelemetry receiver: set `OTEL_EXPORTER_OTLP_ENDPOINT` (see [Settings](./settings.md#opentelemetry-export)). Unset, it sends nothing anywhere.
+Instead of having `/metrics` scraped, MailRules can send the same metrics, and its log, to an OpenTelemetry receiver: set `OTEL_EXPORTER_OTLP_ENDPOINT` (see [Settings](./settings.md#opentelemetry-export)). Unset, it sends nothing anywhere. It sends them whether `/metrics` is served or closed.
 
 ## Secrets and logs
 
