@@ -69,10 +69,10 @@ func TestComposePassesEverySetting(t *testing.T) {
 
 func TestLoadPrecedence(t *testing.T) {
 	c, err := Load([]string{"--listen", "127.0.0.1:9000"}, env(map[string]string{
-		"MAILRULES_LISTEN":  "127.0.0.1:7000",
-		"MAILRULES_DRY_RUN": "false",
+		"MAILRULES_LISTEN":           "127.0.0.1:7000",
+		"MAILRULES_DRY_RUN":          "false",
 		"MAILRULES_METRICS_ENDPOINT": "false",
-		"OLLAMA_URL":        "http://127.0.0.1:11434",
+		"OLLAMA_URL":                 "http://127.0.0.1:11434",
 	}))
 	if err != nil {
 		t.Fatal(err)

@@ -47,7 +47,7 @@ type Options struct {
 	// NoMetricsEndpoint closes GET /metrics, which then answers 404 (MAILRULES_METRICS_ENDPOINT
 	// false). The metrics are gathered all the same, for the OpenTelemetry export.
 	NoMetricsEndpoint bool
-	Version  string             // shown in GET /api/settings
+	Version           string // shown in GET /api/settings
 
 	// StartCheck starts a cleanup check of an account in the background and returns it,
 	// running (worker.Manager.StartCheck). Checks holds the account checks in memory, and
