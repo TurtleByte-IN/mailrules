@@ -1,4 +1,5 @@
 name: release
+# Runners: GitHub-hosted on purpose, never self-hosted. See CLAUDE.md, "GitHub Actions run on GitHub-hosted runners" (MAI-340).
 # Pushing a tag v* (for example v0.1.4) releases MailRules in four steps:
 #   1. release: `make check`, then GoReleaser publishes the GitHub Release with the archives
 #      and checksums, not yet marked latest, and keeps the Homebrew cask as an artifact.

@@ -1,4 +1,5 @@
 name: ci
+# Runners: GitHub-hosted on purpose, never self-hosted. See CLAUDE.md, "GitHub Actions run on GitHub-hosted runners" (MAI-340).
 on:
   push:
     branches: [main]
