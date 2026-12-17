@@ -1,5 +1,8 @@
 name: verify-release
-# Runners: GitHub-hosted on purpose, never self-hosted. See CLAUDE.md, "GitHub Actions run on GitHub-hosted runners" (MAI-340).
+# Runners: every job runs on GitHub-hosted runners, never self-hosted: the repository is public,
+# and a self-hosted runner would run fork pull request code on the maintainers' machines
+# (MAI-340). See CONTRIBUTING.md, "Where CI runs".
+#
 # Installs a published release the way users do and runs it (scripts/release-smoke.sh):
 # every archive on its own platform, the image on amd64 and arm64, and the Homebrew cask on
 # macOS and Linux. release.yml calls this before it makes the release the latest; it also

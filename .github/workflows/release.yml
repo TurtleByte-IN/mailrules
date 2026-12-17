@@ -1,5 +1,8 @@
 name: release
-# Runners: GitHub-hosted on purpose, never self-hosted. See CLAUDE.md, "GitHub Actions run on GitHub-hosted runners" (MAI-340).
+# Runners: every job runs on GitHub-hosted runners, never self-hosted: the repository is public,
+# and a self-hosted runner would run fork pull request code on the maintainers' machines
+# (MAI-340). See CONTRIBUTING.md, "Where CI runs".
+#
 # Pushing a tag v* (for example v0.1.4) releases MailRules in four steps:
 #   1. release: `make check`, then GoReleaser publishes the GitHub Release with the archives
 #      and checksums, not yet marked latest, and keeps the Homebrew cask as an artifact.
