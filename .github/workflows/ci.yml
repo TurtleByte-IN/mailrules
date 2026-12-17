@@ -1,4 +1,7 @@
 name: ci
+# Runners: every job runs on GitHub-hosted runners, never self-hosted: the repository is public,
+# and a self-hosted runner would run fork pull request code on the maintainers' machines
+# (MAI-340). See CONTRIBUTING.md, "Where CI runs".
 on:
   push:
     branches: [main]
