@@ -70,10 +70,22 @@ Pushing the tag (`git tag v0.1.0 && git push origin v0.1.0`) runs the release wo
 
 ## Result
 
+### v0.4.0
+
+Released on 17 December 2026 without the boxes that need a real mailbox. This is an exception for this one release, decided by Tilak on 17 December 2026 (MAI-369): "Only keep the test for Saturday. You can release the latest versions now." The rule above, that any unticked box blocks the release, stands for every other release.
+
 | | iCloud | Fastmail |
 | --- | --- | --- |
-| Date | | |
+| Date | Not run. Due 19 December 2026 (MAI-342) | Not run. Due 19 December 2026 (MAI-342) |
 | Version (`mailrules version`) | | |
 | Run as (binary, Docker, systemd) | | |
-| All boxes ticked | | |
-| Notes | | |
+| All boxes ticked | No | No |
+| Notes | No test mailbox existed on the release day | No test mailbox existed on the release day |
+
+What was run without a mailbox, on 17 December 2026:
+
+- Section 1, boxes 1 to 3 (start, `dry_run: true`, first-run setup): passed, on a binary from a snapshot build of commit `8fa1fd5` with a fresh data directory. The snapshot build's four archives matched their checksums.
+- The tagged commit is later than `8fa1fd5` by two changes that touch no code the binary runs: comments and docs on where CI runs (MAI-340), and this record. The checklist was not repeated on it.
+- Section 5 (after tagging): run after the tag was pushed; its result is on MAI-369.
+
+Not run, on either provider: section 1 box 4, and all of sections 2, 3 and 4. They are due on 19 December 2026 under MAI-342, and their result is recorded here then.
