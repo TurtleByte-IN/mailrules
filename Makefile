@@ -20,7 +20,7 @@ vet:
 lint:
 	$(GOLANGCI) run
 
-# The core packages must keep at least COVER_MIN% statement coverage (CLAUDE.md). The test
+# The core packages must keep at least COVER_MIN% statement coverage. The test
 # output is kept so the floor is read from the same run; a failing test fails first.
 COVER_MIN  ?= 80
 COVER_PKGS := internal/rules internal/pipeline internal/actions
