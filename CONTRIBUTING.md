@@ -12,4 +12,4 @@ Everyone taking part in issues and discussions follows the [code of conduct](COD
 
 Every job of every GitHub Actions workflow in this repository (`ci.yml`, `release.yml`, `verify-release.yml`) runs on GitHub-hosted runners, never on self-hosted ones. That includes the macOS and Linux arm64 release checks.
 
-Tilak decided this on 17 December 2026 (MAI-340). The repository is public, and a self-hosted runner on a public repository would run code from fork pull requests on the maintainers' own machines. Do not move a job to a self-hosted runner.
+Tilak decided this on 17 December 2026 (MAI-340). The repository is public, and a self-hosted runner on a public repository would run code from fork pull requests on the maintainers' own machines.

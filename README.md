@@ -71,20 +71,11 @@ The macOS binaries are not signed; see [Install](docs/guide/install.md#single-bi
 
 [First run](docs/guide/first-run.md) walks through each step.
 
-## Developing
+## API and modules
 
-- `make check`: gofmt, go vet, golangci-lint, `go test -race ./...` with a coverage floor of 80% in `internal/rules`, `internal/pipeline` and `internal/actions`, the settings reference check and the web app's checks
-- `make dev`: the daemon, plus the Vite dev server when `web/` exists
-- `make build`: builds the web app when `web/` exists, then the single binary
-- `make settings-doc`: regenerates [`docs/guide/settings.md`](docs/guide/settings.md) from `internal/config`; edit the help text there, not the page
-
-The HTTP API is described in [`docs/api.md`](docs/api.md) and the pre-release checklist is [`docs/smoke.md`](docs/smoke.md).
+The HTTP API is described in [`docs/api.md`](docs/api.md).
 
 Suggest from my mail, which has the AI suggest rules from the mail already in a folder, is not part of this repository: the hosted MailRules adds it as a module. The free build answers its API route with 404 `not_available` and does not show its tab. A build adds modules through the public Go package `ext` (`ext/daemon.Run` starts the daemon with them); `cmd/mailrules` is this repository's build, with none.
-
-## Releases
-
-Pushing a tag such as `v0.1.4` runs `.github/workflows/release.yml`. It runs `make check`; GoReleaser (`.goreleaser.yaml`) then builds the web app and the binaries and publishes the GitHub Release with the archives and `checksums.txt`, not yet marked latest; and the multi-arch image is built from `deploy/Dockerfile` and pushed to `ghcr.io/turtlebyte-in/mailrules` with its version tag only. Next, `.github/workflows/verify-release.yml` installs every published format the way users do and runs it with `scripts/release-smoke.sh`: each archive on Linux amd64 and arm64 and macOS arm64 and Intel, the image on amd64 and arm64, and the Homebrew cask on macOS and Linux. Only when all of them pass (its last job, `passed`, checks every result and fails on anything but success) does the release become the latest, the image get `latest`, and the cask go to the tap `TurtleByte-IN/homebrew-tap` (which needs the `HOMEBREW_TAP_TOKEN` secret; without it the cask is not published). A failed check leaves users on the previous release. The verify workflow can also be run by hand against any tag (Actions → verify-release → Run workflow). GitHub creates the image package as private the first time; make it public once in its package settings. To try the release build without publishing anything: `goreleaser release --snapshot --clean --skip=publish`.
 
 ## Security
 
