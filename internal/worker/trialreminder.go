@@ -72,7 +72,7 @@ func (j PlanEnd) remindTrial(ctx context.Context, tenantID int64, now time.Time)
 		return false, err
 	}
 	slog.InfoContext(ctx, "sent the trial reminder", "tenant_id", tenantID, "owners", got, "unusable_addresses", unusable, "failed", len(errs))
-	return true, j.Store.Reachable(ctx, tenantID)
+	return true, nil
 }
 
 // trialReminder renders the reminder, sent at now, that the trial ending at end ends soon.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/TurtleByte-IN/mailrules/internal/mailer"
 	"github.com/TurtleByte-IN/mailrules/internal/mailer/mailertest"
+	"github.com/TurtleByte-IN/mailrules/internal/rules"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 	"github.com/TurtleByte-IN/mailrules/internal/store/storetest"
 )
@@ -46,83 +47,179 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &out
 }
 
-// A tenant whose every member deleted their sign-in is no failure: nothing is sent or
-// reported, its plan ends, and its secrets and its data still go on their days (MAI-305).
-func TestPlanEndNobodyLeftToTell(t *testing.T) {
+// both runs, at end+days, the job and the one that removes forgotten people's data, and returns
+// the job's error.
+func (w *planWorld) both(t *testing.T, j PlanEnd, days float64) error {
+	t.Helper()
+	w.now = time.Unix(w.end+int64(days*day), 0)
+	_, err := j.Once(t.Context())
+	r := Removal{Store: w.st, Stop: j.Stop, Start: j.Start, Now: func() time.Time { return w.now }}
+	if _, rerr := r.Once(t.Context()); rerr != nil {
+		t.Fatalf("day %v: removal: %v", days, rerr)
+	}
+	return err
+}
+
+// Whoever deleted their sign-in has everything back by signing in again within
+// store.ForgetDays, however long ago the plan ended and whatever warnings went out before; they
+// are then warned, and nothing goes sooner than the notice that gives (MAI-305).
+func TestPlanEndEverybodyLeftAndOneComesBack(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		left int64 // the day they left, counted from the plan's end
-	}{{"left during the trial", -1}, {"left after warning 1", 5}} {
+		name       string
+		fail       error // what every send meets until they leave
+		left, back int64 // days from the plan's end
+	}{
+		{"never warned, the mail server down", errors.New("connection refused"), 95, 96},
+		{"never warned, no address takes email", errNoSuchUser, 95, 96},
+		{"warned twice, back after day 90", nil, 82, 91},
+		{"warned three times, back after day 90", nil, 84, 100},
+		{"back on the last day", nil, 82, 82 + store.ForgetDays - 1},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newPlanWorld(t)
 			j := w.job(w.sender)
-			if c.left > 0 {
-				w.at(t, j, 0)
+			owner, err := w.st.UserByEmail(t.Context(), "owner@example.com")
+			if err != nil {
+				t.Fatal(err)
 			}
+			if _, err := w.st.CreateRule(t.Context(), w.team, rules.Rule{UserID: owner.ID, Name: "Kept", Intent: "x", Enabled: true,
+				Actions: []rules.Action{{Type: rules.ActKeep}}}, planT0); err != nil {
+				t.Fatal(err)
+			}
+			w.sender.SetErr(c.fail)
+			for d := int64(0); d < c.left; d++ {
+				_ = w.both(t, j, float64(d)) // a mail server that is down fails it
+			}
+			w.sender.SetErr(nil)
 			w.leave(t, c.left)
 			before := len(w.sender.Sent())
-			log := captureLog(t)
-			for _, d := range []float64{5, 23, 29.9, 30, 83, 89.9} {
-				w.at(t, j, d) // fails the test on an error
-				if p := w.plan(t); !p.Ended() || p.EndedAt != w.end || p.SecretsDeleted != (d >= 30) {
-					t.Errorf("day %v: plan = %+v, want it ended, secrets deleted from day 30", d, p)
+			for d := float64(c.left); d < float64(c.back); d += 0.5 {
+				if err := w.both(t, j, d); err != nil {
+					t.Fatalf("day %v: %v, want no failure with nobody left", d, err)
 				}
-				if !w.teamExists(t) {
-					t.Fatalf("day %v: the team was removed before its day", d)
-				}
-			}
-			w.at(t, j, 90)
-			if w.teamExists(t) {
-				t.Error("the team was not removed on day 90")
 			}
 			if n := len(w.sender.Sent()) - before; n != 0 {
 				t.Errorf("%d emails sent to nobody", n)
 			}
-			if s := log.String(); strings.Contains(s, "level=ERROR") || strings.Contains(s, "level=WARN") ||
-				strings.Count(s, "deleted the secrets of a tenant") != 1 || strings.Count(s, "removed a tenant") != 1 {
-				t.Errorf("log = %s\nwant each deletion once and no error", s)
+			w.comeBack(t, c.back)
+			for _, d := range []float64{float64(c.back), float64(c.back) + 0.01, float64(c.back) + 6.9} {
+				if err := w.both(t, j, d); err != nil {
+					t.Fatal(err)
+				}
+				if !w.teamExists(t) {
+					t.Fatalf("day %v: the team is gone", d)
+				}
+			}
+			if rs, err := w.st.Rules(t.Context(), w.team); err != nil || len(rs) != 1 {
+				t.Errorf("rules = %v, %v; want the one they had", rs, err)
+			}
+			want := "owner@example.com: MailRules will delete your data on " + date(w.end+(c.back+NoticeDays)*day)
+			if got := subjects(w.sender)[before:]; !slices.Equal(got, []string{want}) {
+				t.Fatalf("sent %q, want %q", got, want)
+			}
+			if err := w.both(t, j, float64(c.back+NoticeDays)); err != nil {
+				t.Fatal(err)
+			}
+			if w.teamExists(t) {
+				t.Error("the team was not removed after the notice")
 			}
 		})
 	}
 }
 
-// A member who signs in again in time is warned before anything goes, and the removal waits
-// the notice that warning gives.
-func TestPlanEndMemberComesBack(t *testing.T) {
-	w := newPlanWorld(t)
-	j := w.job(w.sender)
-	w.at(t, j, 0)
-	w.at(t, j, 23)
-	w.at(t, j, 30)
-	w.leave(t, 60)
-	w.at(t, j, 84)
-	before := len(w.sender.Sent())
-	w.comeBack(t, 85)
-	w.at(t, j, 85)
-	want := "owner@example.com: MailRules will delete your data on " + date(w.end+92*day)
-	if got := subjects(w.sender)[before:]; !slices.Equal(got, []string{want}) {
-		t.Fatalf("sent %q, want %q", got, want)
-	}
-	w.at(t, j, 91.9)
-	if !w.teamExists(t) {
-		t.Fatal("the team was removed sooner than the notice its warning gave")
-	}
-	w.at(t, j, 92)
-	if w.teamExists(t) {
-		t.Error("the team was not removed after the notice")
+// When nobody comes back, the job reports and deletes nothing: the passwords and keys went with
+// the last sign-in, and everything else goes store.ForgetDays after it, so nothing is kept for
+// ever.
+func TestPlanEndNobodyLeftToTell(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		left int64
+	}{{"left during the trial", -1}, {"left after warning 1", 5}, {"left near day 90", 85}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			j := w.job(w.sender)
+			for d := int64(0); d < c.left; d++ {
+				if err := w.both(t, j, float64(d)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.leave(t, c.left)
+			before := len(w.sender.Sent())
+			log := captureLog(t)
+			for d := float64(max(c.left, 0)); d < float64(c.left+store.ForgetDays); d++ {
+				if err := w.both(t, j, d); err != nil {
+					t.Fatalf("day %v: %v", d, err)
+				}
+				if !w.teamExists(t) || !w.plan(t).Ended() {
+					t.Fatalf("day %v: team kept %v, want it kept with its plan ended", d, w.teamExists(t))
+				}
+				if !w.secretsGone(t) {
+					t.Fatalf("day %v: passwords or keys kept with nobody left", d)
+				}
+			}
+			if err := w.both(t, j, float64(c.left+store.ForgetDays)); err != nil {
+				t.Fatal(err)
+			}
+			if w.teamExists(t) {
+				t.Error("the team was not removed store.ForgetDays after its last member left")
+			}
+			if n := len(w.sender.Sent()) - before; n != 0 {
+				t.Errorf("%d emails sent to nobody", n)
+			}
+			if s := log.String(); strings.Contains(s, "level=ERROR") || strings.Contains(s, "level=WARN") || strings.Contains(s, "whose plan ended") {
+				t.Errorf("log = %s\nwant no error and nothing done by the end-of-plan job", s)
+			}
+		})
 	}
 }
 
-// A member who comes back when the secrets are gone already is not told they will go.
+// The last members leaving after the job looked, just before it deletes, keep everything too.
+func TestPlanEndEverybodyLeavesDuringTheDeletion(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		day  float64
+	}{{"the secrets", 30}, {"the removal", 90}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			j := w.job(w.sender)
+			for _, d := range []float64{0, 23, 30, 83} {
+				if d < c.day {
+					w.at(t, j, d)
+				}
+			}
+			stop, stops := j.Stop, 0
+			j.Stop = func(id int64) {
+				stop(id)
+				// Both mailboxes are stopped as the run begins and again before the deletion.
+				if stops++; stops == 3 {
+					w.leave(t, int64(c.day))
+				}
+			}
+			log := captureLog(t)
+			w.now = time.Unix(w.end+int64(c.day*day), 0)
+			if _, err := j.Once(t.Context()); err != nil || stops < 3 {
+				t.Fatalf("err = %v after %d stops, want no failure and the members gone before the deletion", err, stops)
+			}
+			if !w.teamExists(t) || strings.Contains(log.String(), "whose plan ended") {
+				t.Errorf("team kept %v, log %s; want nothing deleted", w.teamExists(t), log.String())
+			}
+		})
+	}
+}
+
+// A member who comes back when the secrets went on their day, warned about, is not told again
+// that they will go.
 func TestPlanEndMemberComesBackAfterTheSecretsWent(t *testing.T) {
 	w := newPlanWorld(t)
 	j := w.job(w.sender)
-	w.at(t, j, 0)
-	w.leave(t, 20)
-	w.at(t, j, 30)
-	before := len(w.sender.Sent())
-	w.comeBack(t, 45)
+	for _, d := range []float64{0, 23, 30} {
+		w.at(t, j, d)
+	}
+	w.leave(t, 40)
 	w.at(t, j, 45)
+	before := len(w.sender.Sent())
+	w.comeBack(t, 50)
+	w.at(t, j, 50)
 	if got := subjects(w.sender)[before:]; len(got) != 0 {
 		t.Errorf("sent %q, want nothing before warning 3", got)
 	}

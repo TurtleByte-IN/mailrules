@@ -17,6 +17,7 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -233,12 +234,20 @@ func wrap(ctx context.Context, err error) error {
 // about the address.
 var noSuchAddress = []string{"5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10"}
 
+// anAddress is an email address an answer quotes, whose own words say nothing about us.
+var anAddress = regexp.MustCompile(`\S+@\S+`)
+
+// aboutUs are words of an answer that refuses us, not the address, whatever its code: some
+// servers answer 5.1.1 to a sender on a blocklist.
+var aboutUs = regexp.MustCompile(`(?i)block|blacklist|deny ?list|spam|\b(?:dns)?[br]bl\b|reputation|\bpolic(?:y|ies)\b|\bbanned\b|\bsender\b|\bclient host\b|\brelay|\b(?:spf|dkim|dmarc)\b`)
+
 // recipient is wrapped, the wrap of err, the server's answer to a recipient; it is ErrAddress
-// too when that answer says the address does not exist.
+// too when that answer says the address does not exist and nothing about us. In doubt it is a
+// refusal like any other, which is reported and tried again.
 func recipient(err, wrapped error) error {
 	var tp *textproto.Error
 	if errors.As(err, &tp) && tp.Code >= 500 {
-		if code, _, _ := strings.Cut(tp.Msg, " "); slices.Contains(noSuchAddress, code) {
+		if code, _, _ := strings.Cut(tp.Msg, " "); slices.Contains(noSuchAddress, code) && !aboutUs.MatchString(anAddress.ReplaceAllString(tp.Msg, "")) {
 			return badRecipient{wrapped}
 		}
 	}
