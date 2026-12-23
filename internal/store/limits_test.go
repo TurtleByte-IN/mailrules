@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -72,6 +73,69 @@ func TestCreateAccountWithin(t *testing.T) {
 
 // Mailboxes added at the same moment cannot together pass the limit: the count and the
 // insert are one write transaction.
+// A person who is gone for good leaves their mailbox places to the team. One whose sign-in was
+// deleted keeps them: they may come back, and the plan's limit holds then too.
+func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
+	tests := []struct {
+		name  string
+		leave func(s *Store, ctx context.Context, provider, subject string, now int64) (Forget, error)
+		back  bool // signing in again gives them their mailboxes back
+	}{
+		{"removed from the team", (*Store).RemoveMember, false},
+		{"deleted their own account", (*Store).DeleteOwnAccount, false},
+		{"their sign-in was deleted", (*Store).ForgetIdentity, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := open(t)
+			ctx := t.Context()
+			signIn := func(sub string) User {
+				u, err := s.SignInIdentity(ctx, Identity{Provider: "workos", Subject: sub, Email: sub + "@example.test", Tenant: "org_team"}, 10, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return u
+			}
+			const max = 2
+			add := func(u User, name string) error {
+				_, err := s.CreateAccountWithin(ctx, Account{UserID: u.ID, Label: name, Preset: "generic", Host: "imap.test",
+					Port: 993, TLSMode: "implicit", Username: name + "@imap.test"}, "pw", max)
+				return err
+			}
+			owner, leaver := signIn("owner"), signIn("leaver")
+			for i := range max {
+				if err := add(leaver, fmt.Sprint("theirs", i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := tt.leave(s, ctx, "workos", "leaver", 20); err != nil {
+				t.Fatal(err)
+			}
+
+			placed, err := s.PlacedAccounts(ctx, owner.TenantID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = add(owner, "mine")
+			if !tt.back {
+				if len(placed) != 0 || err != nil {
+					t.Fatalf("places taken = %d, add = %v; want none and added", len(placed), err)
+				}
+				return
+			}
+			if len(placed) != max || !errors.Is(err, ErrMailboxLimit) {
+				t.Errorf("places taken = %d, add = %v; want %d and ErrMailboxLimit", len(placed), err, max)
+			}
+			if again := signIn("leaver"); again.ID != leaver.ID {
+				t.Fatalf("came back as user %d, want %d", again.ID, leaver.ID)
+			}
+			if placed, err = s.PlacedAccounts(ctx, owner.TenantID); err != nil || len(placed) != max {
+				t.Errorf("places taken once they are back = %d, %v; want %d", len(placed), err, max)
+			}
+		})
+	}
+}
+
 func TestCreateAccountWithinConcurrently(t *testing.T) {
 	s, _ := open(t) // file-backed, in WAL mode: every goroutine has its own connection
 	ctx := t.Context()

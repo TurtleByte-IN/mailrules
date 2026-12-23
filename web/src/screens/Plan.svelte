@@ -7,7 +7,7 @@
   import { fullDay } from '../lib/format';
   import { auth } from '../lib/state/auth.svelte';
   import { limits, load as loadLimits } from '../lib/state/limits.svelte';
-  import { load, plan } from '../lib/state/plan.svelte';
+  import { load, plan, waitFor } from '../lib/state/plan.svelte';
 
   load();
   loadLimits();
@@ -49,11 +49,10 @@
     const choice = { plan: p.id, interval, ...(p.per_seat ? { seats: seatsOf(info, p) } : {}) };
     try {
       if (info.subscribed) {
-        plan.value = await planApi.change(choice);
-        plan.waiting = true;
+        await waitFor(await planApi.change(choice), choice);
       } else {
         const c = await planApi.checkout(choice);
-        if ((await openCheckout(c.script, c.checkout)) === 'completed') plan.waiting = true;
+        if ((await openCheckout(c.script, c.checkout)) === 'completed') await waitFor(info, choice);
       }
     } catch (e) {
       refused[p.id] = message(e);
@@ -94,8 +93,7 @@
     addOnError = '';
     addOnBusy = true;
     try {
-      plan.value = await planApi.companySignIn(on);
-      plan.waiting = true;
+      await waitFor(await planApi.companySignIn(on), { add_on: on });
     } catch (e) {
       addOnError = message(e);
     } finally {

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { expect, it } from 'vitest';
 import { auth } from '../state/auth.svelte';
+import { plan } from '../state/plan.svelte';
 import { settings } from '../state/settings.svelte';
 import Nav from './Nav.svelte';
 
@@ -49,5 +50,21 @@ it.each([
   } finally {
     Object.assign(settings.value.features, { billing: false, team: false });
     auth.user = null;
+  }
+});
+
+// An ended plan includes no team, but its Owner must reach Members to fit a smaller plan. The daemon
+// gives seats_used to an Owner only.
+it.each([
+  ['with people still in the team', 3, true],
+  ['alone', 1, false],
+  ['who is not told the count (not an Owner)', null, false],
+] as const)('once the plan has ended, someone %s is offered Members: %s, %s', (_who, seats_used, shown) => {
+  plan.value = { plan: 'ended', read_only: true, seats_used } as typeof plan.value;
+  try {
+    render(Nav);
+    expect(!!screen.queryByRole('link', { name: 'Members' })).toBe(shown);
+  } finally {
+    plan.value = null;
   }
 });
