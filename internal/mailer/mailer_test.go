@@ -228,6 +228,7 @@ func TestSend(t *testing.T) {
 		{"sign-in not offered", &server{starttls: true}, SMTP{TLS: StartTLS, Username: "me", Password: "pw"}, ErrUnsupported, false},
 		{"unknown sign-in method", &server{starttls: true, auth: []string{"CRAM-MD5"}}, SMTP{TLS: StartTLS, Username: "me", Password: "pw"}, ErrUnsupported, false},
 		{"recipient refused", &server{starttls: true, rejectTo: "neha@example.com"}, SMTP{TLS: StartTLS}, ErrRefused, false},
+		{"no such recipient", &server{starttls: true, rejectTo: "neha@example.com"}, SMTP{TLS: StartTLS}, ErrAddress, false},
 		{"untrusted certificate", &server{implicit: true}, SMTP{TLS: Implicit, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}, ErrTLS, false},
 	}
 	for _, tt := range tests {

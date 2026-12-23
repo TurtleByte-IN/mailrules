@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 )
 
 // What a mailbox shows once the end-of-plan job deleted its secret (DeleteTenantSecrets). A
@@ -20,6 +21,11 @@ const (
 // plan no longer ended when the caller saw it end: one bought again meanwhile, or one that
 // ended again at another time.
 var ErrPlanNotEnded = errors.New("the tenant's plan has not ended")
+
+// ErrNobodyLeft is what the end-of-plan deletions return, changing nothing, for a tenant whose
+// every member deleted their sign-in: what is left waits for RemoveForgotten, as they may sign
+// in again until then.
+var ErrNobodyLeft = errors.New("every member of the tenant deleted their sign-in")
 
 // EndedPlan is a tenant's plan as the end-of-plan job sees it: TenantPlan's state, and
 // when the latest warning email was sent.
@@ -133,7 +139,10 @@ func (s *Store) PlanWarned(ctx context.Context, tenantID, endedAt int64, n int, 
 			ON CONFLICT (tenant_id) DO UPDATE SET warned = excluded.warned, warned_at = excluded.warned_at,
 			  updated_at = excluded.updated_at
 			WHERE plans.warned < excluded.warned`, tenantID, PlanEnded, endedAt, n, now, now)
-		return err
+		if err != nil {
+			return err
+		}
+		return reachable(ctx, tx, tenantID)
 	})
 }
 
@@ -145,12 +154,16 @@ func (s *Store) PlanWarned(ctx context.Context, tenantID, endedAt int64, n int, 
 // secrets; the plan records it (PlanState.SecretsDeleted). It returns the tenant's
 // mailboxes, whose supervisors the caller stops before and after. Everything else stays,
 // readable. ErrPlanNotEnded, changing nothing, when the plan no longer ended at endedAt or
-// not long enough ago. Never the self-host tenant.
+// not long enough ago; ErrNobodyLeft when every member is forgotten, whose secrets went then.
+// Never the self-host tenant.
 func (s *Store) DeleteTenantSecrets(ctx context.Context, tenantID, endedAt, now int64) ([]int64, error) {
 	var ids []int64
 	ctx = WithTenant(ctx, tenantID)
 	err := s.endedStep(ctx, tenantID, endedAt, now, EndedSecretsDays, "delete the tenant's secrets", func(tx *txn) error {
-		var err error
+		err := memberLeft(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
 		if ids, err = tenantAccountIDs(ctx, tx, tenantID); err != nil {
 			return err
 		}
@@ -174,12 +187,16 @@ func (s *Store) DeleteTenantSecrets(ctx context.Context, tenantID, endedAt, now 
 // tenant's only member, for every member, the plan too. A mailbox a module connected that
 // still has its secret is queued for that module first. It returns what went; the caller
 // stops the mailboxes before. ErrPlanNotEnded, changing nothing, when the plan no longer
-// ended at endedAt or not long enough ago. Never the self-host tenant.
+// ended at endedAt or not long enough ago; ErrNobodyLeft when every member is forgotten, until
+// RemoveForgotten. Never the self-host tenant.
 func (s *Store) RemoveEndedTenant(ctx context.Context, tenantID, endedAt, now int64) (Removal, error) {
 	out := Removal{TenantID: tenantID, Tenant: true}
 	ctx = WithTenant(ctx, tenantID)
 	err := s.endedStep(ctx, tenantID, endedAt, now, EndedRemovalDays, "remove the tenant", func(tx *txn) error {
-		var err error
+		err := memberLeft(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
 		if out.Accounts, err = tenantAccountIDs(ctx, tx, tenantID); err != nil {
 			return err
 		}
@@ -266,4 +283,73 @@ func (s *Store) TenantEmails(ctx context.Context, tenantID int64) ([]string, err
 		return nil, fmt.Errorf("list tenant emails: %w", err)
 	}
 	return out, nil
+}
+
+// settingPlanUnreachable is the tenant's setting that holds the end, unix seconds, of the
+// trial or plan about which it was reported that no address can take an email
+// (ReportUnreachable). It is the daemon's own: no route shows or changes it.
+const settingPlanUnreachable = "plan_unreachable"
+
+// ReportUnreachable calls report when it was not yet reported that none of the tenant's
+// addresses can take the emails about the trial or plan that ends, or ended, at end, and
+// records that it was: not again after a restart, nor by another daemon. The report is made
+// before the record is kept, so a daemon that stops between the two makes it again rather than
+// never. An email that reaches the tenant clears the record (PlanWarned, TrialReminded).
+func (s *Store) ReportUnreachable(ctx context.Context, tenantID, end int64, report func()) error {
+	const what = "record an unreachable tenant"
+	ctx = WithTenant(ctx, tenantID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op after Commit
+	res, err := tx.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?)
+		ON CONFLICT (tenant_id, key) DO UPDATE SET value = excluded.value WHERE settings.value != excluded.value`,
+		tenantID, settingPlanUnreachable, strconv.FormatInt(end, 10))
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if n == 0 {
+		return nil
+	}
+	report()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}
+
+// reachable clears, in tx, what ReportUnreachable recorded, as an email reached the tenant:
+// should its addresses fail again, that is reported again.
+func reachable(ctx context.Context, tx *txn, tenantID int64) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE tenant_id = ? AND key = ?`, tenantID, settingPlanUnreachable)
+	return err
+}
+
+// Unwarn takes back the warnings after the first for a tenant with nobody left to have had
+// them: whoever signs in again is sent the latest one due, and has its notice in full.
+func (s *Store) Unwarn(ctx context.Context, tenantID int64) error {
+	ctx = WithTenant(ctx, tenantID)
+	if _, err := s.db.ExecContext(ctx, `UPDATE plans SET warned = 1 WHERE tenant_id = ? AND warned > 1`, tenantID); err != nil {
+		return fmt.Errorf("take back plan warnings: %w", err)
+	}
+	return nil
+}
+
+// memberLeft answers ErrNobodyLeft, in tx, for a tenant whose every member is forgotten. tx
+// writes for the tenant, as forgetting a member (forget) does, and a tenant's writers run one at
+// a time (enter), so none can go between this look and the transaction's end.
+func memberLeft(ctx context.Context, tx *txn, tenantID int64) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE tenant_id = ? AND `+activeUsers, tenantID).Scan(&n); err != nil {
+		return fmt.Errorf("count the members: %w", err)
+	}
+	if n == 0 {
+		return ErrNobodyLeft
+	}
+	return nil
 }

@@ -43,8 +43,19 @@ func (s *Store) TrialReminderTenants(ctx context.Context, now int64) ([]int64, e
 // now, so it is never sent again.
 func (s *Store) TrialReminded(ctx context.Context, tenantID, now int64) error {
 	ctx = WithTenant(ctx, tenantID)
-	if _, err := s.db.ExecContext(ctx, `UPDATE tenants SET trial_reminded_at = ? WHERE id = ? AND trial_reminded_at IS NULL`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("record trial reminder: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op after Commit
+	if _, err := tx.ExecContext(ctx, `UPDATE tenants SET trial_reminded_at = ? WHERE id = ? AND trial_reminded_at IS NULL`,
 		now, tenantID); err != nil {
+		return fmt.Errorf("record trial reminder: %w", err)
+	}
+	if err := reachable(ctx, tx, tenantID); err != nil {
+		return fmt.Errorf("record trial reminder: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("record trial reminder: %w", err)
 	}
 	return nil
