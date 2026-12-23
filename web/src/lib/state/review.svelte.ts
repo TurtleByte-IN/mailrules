@@ -12,6 +12,8 @@ export const review = $state({
   next: null as string | null,
   /** The size of the whole queue, loaded or not. */
   total: 0,
+  /** How many of the whole queue `decideAgain` would take: the decision model failed for them. */
+  undecided: 0,
   /** False until the first page has arrived. */
   loaded: false,
   error: '',
@@ -24,7 +26,10 @@ function set(list: ActivityItem[], total: number) {
 }
 
 const drop = (id: number) => {
-  if (review.list.some((x) => x.id === id)) set(review.list.filter((x) => x.id !== id), review.total - 1);
+  const item = review.list.find((x) => x.id === id);
+  if (!item) return;
+  if (item.decision?.model_failed) review.undecided = Math.max(0, review.undecided - 1);
+  set(review.list.filter((x) => x.id !== id), review.total - 1);
 };
 
 export async function load() {
@@ -32,6 +37,7 @@ export async function load() {
     const page = await reviewApi.list();
     set(page.items, page.total);
     review.next = page.next_cursor;
+    review.undecided = page.undecided;
     review.loaded = true;
     review.error = '';
   } catch (e) {
@@ -44,6 +50,17 @@ export async function loadMore() {
     const page = await reviewApi.list(review.next);
     set([...review.list, ...page.items.filter((i) => !review.list.some((x) => x.id === i.id))], page.total);
     review.next = page.next_cursor;
+  } catch (e) {
+    failed(e);
+  }
+}
+
+/** Has the emails the decision model failed for decided again; they leave the queue, and any that fail once more come back. */
+export async function decideAgain() {
+  try {
+    const { queued } = await reviewApi.decideAgain();
+    await load();
+    flash(`${queued.toLocaleString()} ${queued === 1 ? 'email' : 'emails'} will be sorted again.`);
   } catch (e) {
     failed(e);
   }
@@ -69,7 +86,9 @@ export async function resolve(id: number, ruleId: number | null, alwaysFor?: Fix
 }
 
 subscribe('message.review', (item) => {
-  if (!review.list.some((x) => x.id === item.id)) set([item, ...review.list], review.total + 1);
+  if (review.list.some((x) => x.id === item.id)) return;
+  if (item.decision?.model_failed) review.undecided += 1;
+  set([item, ...review.list], review.total + 1);
 });
 // Settled from the feed or from another window: it is no longer waiting.
 subscribe('message.processed', (item) => {

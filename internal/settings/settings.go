@@ -652,7 +652,7 @@ func (s *Settings) live(ctx context.Context, tenantID int64) (*routers, map[stri
 		slog.WarnContext(ctx, "could not set up the decision model", "tenant", tenantID, "error", err.Error())
 		t.router = nil
 	} else {
-		t.router.Metered = s.operator(rows, k)
+		t.router.Metered, t.router.Hosted = s.operator(rows, k), s.cloud()
 	}
 	if t.router != nil {
 		// One line each time the settings change, not per email: this runs only on a rebuild.
@@ -706,7 +706,7 @@ func (s *Settings) RouterFor(ctx context.Context, tenantID int64, spec string) *
 		slog.WarnContext(ctx, "a rule's model cannot be used; the default decides instead", "model", spec, "error", err.Error())
 		r = nil
 	} else {
-		r.Metered = s.operator(rows, k)
+		r.Metered, r.Hosted = s.operator(rows, k), s.cloud()
 	}
 	t.overrides[spec] = r
 	return r

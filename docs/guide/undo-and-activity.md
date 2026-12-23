@@ -44,7 +44,7 @@ In the hosted version, MailRules also notices when you move an email it filed in
 
 - the model's confidence was below the rule's threshold;
 - only a plain-English rule could take it, and no decision model is set up ("No decision model is set");
-- the model could not be reached for about half an hour ("Gave up after … retries");
+- the model could not be reached for about half an hour ("Gave up after … retries"); once it works again, **Sort again** has these emails sorted (see [When the decision model cannot be reached](./troubleshooting.md#when-the-decision-model-cannot-be-reached));
 - the email could not be read.
 
 Each card shows the sender, subject, a snippet, and, when a model was asked, its **Best guess** with a confidence. Answer with **Yes, \<rule\>**, **Keep in Inbox**, or pick another rule and **Apply**. **Always do this for …** works as when correcting. Each answer is recorded like a correction and teaches MailRules. **Create a rule for emails like this** opens **Add rules**.

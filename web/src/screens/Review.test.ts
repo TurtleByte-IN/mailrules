@@ -5,16 +5,17 @@ import { error, inReview, item, serve } from '../lib/state/activity.fixtures';
 import { auth } from '../lib/state/auth.svelte';
 import { limits } from '../lib/state/limits.svelte';
 import { review } from '../lib/state/review.svelte';
+import { toast } from '../lib/state/toast.svelte';
 import Review from './Review.svelte';
 
 // The state lives in module scope and a mounted screen cannot be given fresh modules, so each test starts it over.
 beforeEach(() => {
-  Object.assign(review, { list: [], next: null, total: 0, loaded: false, error: '' });
+  Object.assign(review, { list: [], next: null, total: 0, undecided: 0, loaded: false, error: '' });
   limits.value = null;
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const queue = (ids: number[]) => ({ items: ids.map(inReview), next_cursor: null, total: ids.length });
+const queue = (ids: number[]) => ({ items: ids.map(inReview), next_cursor: null, total: ids.length, undecided: 0 });
 
 it('a failed load is an alert, and Retry asks again', async () => {
   const calls = serve(() => [500, error('internal', 'Something went wrong.')]);
@@ -64,6 +65,39 @@ describe('the month’s AI allowance', () => {
     render(Review);
     await screen.findByRole('article');
     expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+describe('emails the model failed for', () => {
+  const failed = (ids: number[]) => ({ ...queue(ids), undecided: ids.length });
+
+  it.each([
+    [[8], 'The AI model could not be reached, so 1 of these emails was not sorted.', '1 email will be sorted again.'],
+    [[8, 9], 'The AI model could not be reached, so 2 of these emails were not sorted.', '2 emails will be sorted again.'],
+  ])('says how many, and has them sorted again: %j', async (ids, notice, said) => {
+    let asked = false;
+    const calls = serve((call) => {
+      if (call === 'POST /api/review/decide-again') {
+        asked = true;
+        return [200, { queued: ids.length }];
+      }
+      return [200, asked ? queue([]) : failed(ids)];
+    });
+    render(Review);
+    const banner = await screen.findByRole('status');
+    expect(banner.textContent?.trim()).toContain(notice);
+    await fireEvent.click(within(banner).getByRole('button', { name: 'Sort again' }));
+    expect(await screen.findByText('All clear')).toBeTruthy();
+    expect(calls.map((c) => c.call)).toContain('POST /api/review/decide-again');
+    expect(toast.text).toBe(said);
+    expect(screen.queryByRole('button', { name: 'Sort again' })).toBeNull();
+  });
+
+  it('are not mentioned when there are none', async () => {
+    serve(() => [200, queue([8])]);
+    render(Review);
+    await screen.findByRole('article');
+    expect(screen.queryByRole('button', { name: 'Sort again' })).toBeNull();
   });
 });
 

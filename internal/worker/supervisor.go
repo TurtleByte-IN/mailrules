@@ -73,7 +73,8 @@ type Supervisor struct {
 	mu     sync.Mutex
 	mb     mail.Mailbox
 	status string
-	work   sync.Mutex // held while one message (or one retry run) is processed; see Manager.Lock
+	wake   chan struct{} // see Wake; made on first use
+	work   sync.Mutex    // held while one message (or one retry run) is processed; see Manager.Lock
 }
 
 // Mailbox returns the account's open connection, or nil while it is not connected.
@@ -81,6 +82,24 @@ func (s *Supervisor) Mailbox() mail.Mailbox {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mb
+}
+
+// Wake runs the retry job now rather than at its next turn, for mail that was just made due.
+// While the account is not connected, it runs once it is.
+func (s *Supervisor) Wake() {
+	select {
+	case s.woken() <- struct{}{}:
+	default: // one is waiting already
+	}
+}
+
+func (s *Supervisor) woken() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wake == nil {
+		s.wake = make(chan struct{}, 1)
+	}
+	return s.wake
 }
 
 func (s *Supervisor) setMailbox(mb mail.Mailbox) {
@@ -305,6 +324,11 @@ func (s *Supervisor) session(ctx context.Context, mb mail.Mailbox) error {
 		defer t.Stop()
 		sweep = t.C
 	}
+	// due is ready while failed mail may be waiting for the retry job, which takes one email
+	// per turn of the loop.
+	var due <-chan struct{}
+	always := make(chan struct{})
+	close(always)
 	for {
 		select {
 		case nm, ok := <-queue:
@@ -318,10 +342,18 @@ func (s *Supervisor) session(ctx context.Context, mb mail.Mailbox) error {
 				return err
 			}
 		case <-retry.C:
-			err := s.locked(func() error {
-				_, err := p.RetryDue(procCtx)
+			due = always
+		case <-s.woken():
+			due = always
+		case <-due:
+			var more bool
+			err := s.locked(func() (err error) {
+				more, err = p.RetryNext(procCtx)
 				return err
 			})
+			if !more || err != nil || ctx.Err() != nil {
+				due = nil
+			}
 			if errors.Is(err, pipeline.ErrHalted) {
 				return err
 			}

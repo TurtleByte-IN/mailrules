@@ -262,28 +262,20 @@ func (s *Store) SettleMessage(ctx context.Context, id int64, state string, attem
 	return nil
 }
 
-// DueMessages lists an account's failed messages whose retry time has come, oldest first.
-func (s *Store) DueMessages(ctx context.Context, accountID, now int64) ([]Message, error) {
+// DueMessage returns the oldest of an account's failed messages whose retry time has come,
+// or ErrNotFound.
+func (s *Store) DueMessage(ctx context.Context, accountID, now int64) (Message, error) {
 	ctx = s.tenantFor(ctx, ofAccount, accountID)
-	rows, err := s.db.QueryContext(ctx,
+	m, err := scanMessage(s.db.QueryRowContext(ctx,
 		`SELECT `+messageCols+` FROM messages m
-		 WHERE m.account_id = ? AND m.state = 'error' AND m.next_attempt_at <= ? ORDER BY m.id`, accountID, now)
+		 WHERE m.account_id = ? AND m.state = 'error' AND m.next_attempt_at <= ? ORDER BY m.id LIMIT 1`, accountID, now))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, ErrNotFound
+	}
 	if err != nil {
-		return nil, fmt.Errorf("list due messages: %w", err)
+		return Message{}, fmt.Errorf("find a due message: %w", err)
 	}
-	defer rows.Close()
-	var out []Message
-	for rows.Next() {
-		m, err := scanMessage(rows)
-		if err != nil {
-			return nil, fmt.Errorf("list due messages: %w", err)
-		}
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list due messages: %w", err)
-	}
-	return out, nil
+	return m, nil
 }
 
 // AdvanceFolder raises a watched folder's last processed UID to ref's. It never lowers it,
@@ -329,6 +321,9 @@ type Decision struct {
 	// email against its tenant's monthly allowance (once per message). It is not stored on
 	// the decision.
 	Metered bool
+	// ModelFailed: MailRules gave up on the email because the decision model could not be
+	// asked. While it is the latest decision, DecideAgain can take the email.
+	ModelFailed bool
 }
 
 // The columns tolerate a missing row, so a LEFT JOIN scans into a zero Decision.
@@ -336,7 +331,7 @@ const decisionCols = `COALESCE(d.id, 0), COALESCE(d.message_id, 0), COALESCE(d.s
 	COALESCE((SELECT name FROM rules WHERE id = d.rule_id), d.rule_name, ''),
 	COALESCE(d.rule_version, 0), COALESCE(d.confidence, 0), COALESCE(d.reason, ''), COALESCE(d.model, ''),
 	COALESCE(d.tokens_in, 0), COALESCE(d.tokens_out, 0), COALESCE(d.cost_usd, 0), COALESCE(d.latency_ms, 0), COALESCE(d.created_at, 0),
-	COALESCE(d.probabilities, ''), COALESCE(d.sender_source, '')`
+	COALESCE(d.probabilities, ''), COALESCE(d.sender_source, ''), COALESCE(d.model_failed, FALSE)`
 
 // probabilities scans decisions.probabilities, a JSON object keyed by rule id.
 type probabilities map[int64]float64
@@ -350,7 +345,7 @@ func (p *probabilities) Scan(v any) error {
 
 func decisionDest(d *Decision) []any {
 	return []any{&d.ID, &d.MessageID, &d.Stage, &d.RuleID, &d.RuleName, &d.RuleVersion, &d.Confidence, &d.Reason, &d.Model,
-		&d.TokensIn, &d.TokensOut, &d.CostUSD, &d.LatencyMS, &d.CreatedAt, (*probabilities)(&d.Probabilities), &d.SenderSource}
+		&d.TokensIn, &d.TokensOut, &d.CostUSD, &d.LatencyMS, &d.CreatedAt, (*probabilities)(&d.Probabilities), &d.SenderSource, &d.ModelFailed}
 }
 
 // AddDecision records a decision and moves its message to state in one transaction, and
@@ -376,10 +371,10 @@ func (s *Store) AddDecision(ctx context.Context, d Decision, state string) (int6
 	var id int64
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO decisions (message_id, stage, rule_id, rule_name, rule_version, confidence, reason, model,
-		                        tokens_in, tokens_out, cost_usd, latency_ms, created_at, probabilities, sender_source)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		                        tokens_in, tokens_out, cost_usd, latency_ms, created_at, probabilities, sender_source, model_failed)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		d.MessageID, d.Stage, null(d.RuleID), null(d.RuleName), null(d.RuleVersion), d.Confidence, d.Reason, null(d.Model),
-		d.TokensIn, d.TokensOut, d.CostUSD, d.LatencyMS, d.CreatedAt, probs, null(d.SenderSource)).Scan(&id); err != nil {
+		d.TokensIn, d.TokensOut, d.CostUSD, d.LatencyMS, d.CreatedAt, probs, null(d.SenderSource), d.ModelFailed).Scan(&id); err != nil {
 		return 0, fmt.Errorf("add decision: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE messages SET state = ?, next_attempt_at = NULL, acted_at = ? WHERE id = ?`, state, d.CreatedAt, d.MessageID); err != nil {

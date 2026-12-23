@@ -8,7 +8,7 @@ let events: typeof import('../api/events');
 let badges: Record<string, number>;
 let toast: { text: string };
 
-const queue = (ids: number[], total: number, next_cursor: string | null = null) => ({ items: ids.map(inReview), next_cursor, total });
+const queue = (ids: number[], total: number, next_cursor: string | null = null) => ({ items: ids.map(inReview), next_cursor, total, undecided: 0 });
 const ids = () => s.review.list.map((x) => x.id);
 
 beforeEach(async () => {
@@ -32,6 +32,28 @@ describe('review queue', () => {
     expect(ids()).toEqual([9, 8, 7, 6]);
     expect(s.review.next).toBeNull();
     expect(calls.map((c) => c.call)).toEqual(['GET /api/review', 'GET /api/review?cursor=8']);
+  });
+
+  it('counts the emails the model failed for as they are answered and as they come back', async () => {
+    const failedItem = (id: number) => {
+      const x = inReview(id);
+      return { ...x, decision: { ...x.decision!, model_failed: true } };
+    };
+    serve((call) => (call.startsWith('GET') ? [200, { ...queue([], 3), items: [failedItem(9), failedItem(8), inReview(7)], undecided: 2 }] : [200, { batch_id: 1, item: item({ id: 9 }) }]));
+    await s.load();
+    expect(s.review.undecided).toBe(2);
+    await s.resolve(9, null);
+    expect(s.review).toMatchObject({ undecided: 1, total: 2 });
+    await s.resolve(7, null);
+    expect(s.review).toMatchObject({ undecided: 1, total: 1 });
+  });
+
+  it('a refused Sort again says why and leaves the queue as it is', async () => {
+    serve((call) => (call.startsWith('GET') ? [200, { ...queue([9], 1), undecided: 1 }] : [500, error('internal', 'Something went wrong.')]));
+    await s.load();
+    await s.decideAgain();
+    expect(toast.text).toBe('Something went wrong.');
+    expect(s.review).toMatchObject({ undecided: 1, total: 1 });
   });
 
   it('an empty queue is loaded and empty', async () => {

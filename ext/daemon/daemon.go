@@ -283,6 +283,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	// is not started: it starts when a plan is bought (ext.Host.SetPlan). Its pipeline stops
 	// at the moment a plan ends between two looks (pipeline.Pipeline.Halted).
 	allowance := api.Allowance(wst, modules)
+	failures := &pipeline.Failures{}
 	start := func(acct store.Account) {
 		if wended != nil {
 			switch over, err := wended(ctx, acct.TenantID, time.Now()); {
@@ -298,7 +299,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		supervisors.Start(ctx, &worker.Supervisor{
 			Account: acct, Store: wst, Hub: hub, Open: openAccount(logins, acct),
 			Pipeline: pipeline.Pipeline{Store: wst, Live: sett.Live, Override: sett.RouterFor, Exec: &wexec, Hub: hub, BodyChars: cfg.BodyChars,
-				Allowance: allowance, Halted: wended},
+				Allowance: allowance, Halted: wended, Failures: failures},
 			Moves: watchMoves, MovesEvery: movesEvery,
 		})
 	}
@@ -428,7 +429,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 			return mb, username, nil
 		},
 		ConnectOAuth: logins.open,
-		StartAccount: watcher.Start, StopAccount: supervisors.Stop, Summary: sum,
+		StartAccount: watcher.Start, StopAccount: supervisors.Stop, WakeAccount: supervisors.Wake, Summary: sum,
 		StartCheck: supervisors.StartCheck, Checks: supervisors.Checks(), SortAll: supervisors.SortAll,
 		Modules: modules,
 	})

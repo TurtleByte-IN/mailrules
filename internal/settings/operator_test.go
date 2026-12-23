@@ -97,6 +97,9 @@ func TestRoutersKnowTheOperatorsKeys(t *testing.T) {
 				if r.OnOperatorKeys() != tt.operator {
 					t.Errorf("%s OnOperatorKeys = %v, want %v", name, r.OnOperatorKeys(), tt.operator)
 				}
+				if r.Hosted != (tt.mode == "cloud") {
+					t.Errorf("%s Hosted = %v in %s mode", name, r.Hosted, tt.mode)
+				}
 				own, left := r.OwnKeysOnly(), "none"
 				if own != nil {
 					left = map[bool]string{true: "both", false: "primary"}[own.Fallback != nil]

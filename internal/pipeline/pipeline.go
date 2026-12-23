@@ -73,6 +73,9 @@ type Pipeline struct {
 	// Override returns the tenant's router for a rule's own model (rules.Rule.Model), or nil
 	// when that model cannot be used (settings.Settings.RouterFor). nil = rules' models are ignored.
 	Override func(ctx context.Context, tenantID int64, spec string) *models.Router
+	// Failures logs a decision model that cannot be asked; the daemon's pipelines share one.
+	// nil = every failure that would be logged is.
+	Failures *Failures
 
 	// Batch is the batch the actions belong to. 0 = the day's live batch; a cleanup run
 	// sets its own, so the whole run can be undone as one.
@@ -85,7 +88,7 @@ type Pipeline struct {
 	Allowance func(ctx context.Context, tenantID int64, now time.Time) (reached bool, err error)
 	// Halted, when set, says whether the tenant's mail must not be sorted at now: its plan
 	// ended (a build that sells plans, ext.Module.Billing). While it is, Process, Sort,
-	// SortSaved and RetryDue leave every message as it is, the folder's watch position
+	// SortSaved and RetryNext leave every message as it is, the folder's watch position
 	// included, and answer ErrHalted; the supervisor then stops. Mail that arrived meanwhile
 	// is sorted when the mailbox starts again with a plan, as after a pause: the watcher
 	// resumes from the stored position. nil = never halted.
@@ -141,23 +144,22 @@ func (p *Pipeline) Sort(ctx context.Context, ref mail.MsgRef) error {
 	return p.run(ctx, m)
 }
 
-// RetryDue is the retry job: it re-runs every failed message of the account whose wait is
-// over, and returns how many it ran.
-func (p *Pipeline) RetryDue(ctx context.Context) (int, error) {
+// RetryNext is one step of the retry job: it re-runs the oldest failed message of the
+// account whose wait is over, and reports whether there was one. One at a time, so that new
+// mail and undos get their turn between them, however many are due.
+func (p *Pipeline) RetryNext(ctx context.Context) (bool, error) {
 	if err := p.halted(ctx); err != nil {
-		return 0, err
+		return false, err
 	}
-	due, err := p.Store.DueMessages(ctx, p.Account.ID, p.now().Unix())
+	m, err := p.Store.DueMessage(ctx, p.Account.ID, p.now().Unix())
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	for i, m := range due {
-		m.Attempts++
-		if err := p.run(ctx, m); err != nil {
-			return i, err
-		}
-	}
-	return len(due), nil
+	m.Attempts++
+	return true, p.run(ctx, m)
 }
 
 // halted answers ErrHalted while the tenant's mail must not be sorted (Halted), or the
@@ -176,8 +178,10 @@ func (p *Pipeline) halted(ctx context.Context) error {
 	return nil
 }
 
-// run makes one attempt and records a failure. It returns an error only when the outcome
-// could not be recorded at all.
+// run makes one attempt and records a failure. An email the person asked to have decided
+// again (store.DecideAgain) goes straight back to Needs review when the model still fails,
+// and can be decided again from there. It returns an error only when the outcome could not
+// be recorded at all.
 func (p *Pipeline) run(ctx context.Context, m store.Message) error {
 	err := p.attempt(ctx, &m)
 	if errors.Is(err, mail.ErrNoFolder) && p.Rediscover != nil && p.Rediscover(ctx) == nil {
@@ -190,13 +194,22 @@ func (p *Pipeline) run(ctx context.Context, m store.Message) error {
 		return ctx.Err() // stopping is not a failure of this message
 	}
 	slog.WarnContext(ctx, "could not process a message", "account", m.AccountID, "message", m.ID, "retries", m.Attempts, "error", err.Error())
+	modelFailed := errors.Is(err, ErrModel)
+	again, aerr := p.Store.ModelFailed(ctx, m.ID)
+	if aerr != nil {
+		return aerr
+	}
+	giveUp := m.Attempts >= MaxRetries || again && modelFailed
+	if modelFailed {
+		p.Failures.report(ctx, err, giveUp, p.now())
+	}
 	switch {
 	case errors.Is(err, mail.ErrUnsupported):
 		// The server cannot do this at all, so trying again cannot help.
 		return p.Store.SetMessageState(ctx, m.ID, store.StateError, m.Attempts, 0)
-	case m.Attempts >= MaxRetries:
+	case giveUp:
 		d := store.Decision{MessageID: m.ID, Stage: string(rules.StageNone), CreatedAt: p.now().Unix(),
-			Reason: fmt.Sprintf("Gave up after %d retries: %v", m.Attempts, err)}
+			Reason: fmt.Sprintf("Gave up after %s: %v", retries(m.Attempts), err), ModelFailed: modelFailed || again}
 		if d.ID, err = p.Store.AddDecision(ctx, d, store.StateReview); err != nil {
 			return err
 		}
@@ -208,6 +221,13 @@ func (p *Pipeline) run(ctx context.Context, m store.Message) error {
 		return nil
 	}
 	return p.Store.SetMessageState(ctx, m.ID, store.StateError, m.Attempts, p.now().Add(RetryEvery).Unix())
+}
+
+func retries(n int) string {
+	if n == 1 {
+		return "1 retry"
+	}
+	return fmt.Sprintf("%d retries", n)
 }
 
 // attempt runs the per-email steps once. An error means "try again later".

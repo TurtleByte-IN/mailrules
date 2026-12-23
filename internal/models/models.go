@@ -33,6 +33,8 @@ type StatusError struct {
 	Type      string // the provider's error type, such as "invalid_request_error"; may be empty
 	Detail    string // the provider's message, scrubbed; may be empty
 	RequestID string // the provider's id for the request, for its support; may be empty
+	// ProviderCode is the provider's own number for the error (Cloudflare's); 0 = none.
+	ProviderCode int
 }
 
 func (e *StatusError) Error() string {
@@ -50,23 +52,24 @@ func (e *StatusError) Error() string {
 
 // newStatusError reads a provider's error reply into a StatusError.
 func newStatusError(provider string, code int, body []byte, requestID string) *StatusError {
-	typ, msg := errorReply(body)
-	return &StatusError{Provider: provider, Code: code, Type: scrubDetail(typ), Detail: scrubDetail(msg), RequestID: requestID}
+	typ, msg, num := errorReply(body)
+	return &StatusError{Provider: provider, Code: code, Type: scrubDetail(typ), Detail: scrubDetail(msg), RequestID: requestID, ProviderCode: num}
 }
 
 // errorReply reads the error type and message out of a provider's error body, in the
 // shapes the providers use: {"error": {"type", "message"}} (Anthropic, OpenAI),
-// {"error": "message"} (Ollama) and {"errors": [{"message"}]} (Cloudflare). Anything
+// {"error": "message"} (Ollama) and {"errors": [{"code", "message"}]} (Cloudflare). Anything
 // else gives nothing: an unknown body is never logged as it is.
-func errorReply(body []byte) (typ, msg string) {
+func errorReply(body []byte) (typ, msg string, code int) {
 	var reply struct {
 		Error  json.RawMessage `json:"error"`
 		Errors []struct {
+			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
 	if json.Unmarshal(body, &reply) != nil {
-		return "", ""
+		return "", "", 0
 	}
 	var nested struct {
 		Type    string `json:"type"`
@@ -74,13 +77,13 @@ func errorReply(body []byte) (typ, msg string) {
 	}
 	switch {
 	case json.Unmarshal(reply.Error, &nested) == nil && (nested.Type != "" || nested.Message != ""):
-		return nested.Type, nested.Message
+		return nested.Type, nested.Message, 0
 	case json.Unmarshal(reply.Error, &msg) == nil:
-		return "", msg
+		return "", msg, 0
 	case len(reply.Errors) > 0:
-		return "", reply.Errors[0].Message
+		return "", reply.Errors[0].Message, reply.Errors[0].Code
 	}
-	return "", ""
+	return "", "", 0
 }
 
 // echoed matches what a provider's error message could have copied from the request or

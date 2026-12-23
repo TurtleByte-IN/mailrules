@@ -71,6 +71,8 @@ type Options struct {
 	// mail already queued is finished.
 	StartAccount func(acct store.Account)
 	StopAccount  func(accountID int64)
+	// WakeAccount runs an account's retry job now (worker.Manager.Wake).
+	WakeAccount func(accountID int64)
 	// Modules are the features compiled in from outside this repository. Their routes are
 	// served like the built-in ones, and each one's name is on in GET /api/settings
 	// features. A route of the contract that only a module provides is refused with 404
@@ -175,6 +177,7 @@ func (s *server) routes() []route {
 		on(post, "/api/messages/{id}/correct", s.handleCorrect),
 		on(post, "/api/messages/{id}/undo", s.handleMessageUndo),
 		on(get, "/api/review", s.handleReview),
+		on(post, "/api/review/decide-again", s.handleDecideAgain),
 		on(post, "/api/review/{message_id}/resolve", s.handleReviewResolve),
 		on(post, "/api/actions/undo", s.handleUndoSince),
 		on(post, "/api/actions/{id}/undo", s.handleActionUndo),

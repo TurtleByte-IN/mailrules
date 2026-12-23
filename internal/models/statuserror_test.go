@@ -13,17 +13,18 @@ import (
 func TestErrorReplyShapes(t *testing.T) {
 	for _, tt := range []struct {
 		name, body, typ, msg string
+		code                 int
 	}{
 		{"anthropic and openai", `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 215000 tokens > 200000 maximum"}}`,
-			"invalid_request_error", "prompt is too long: 215000 tokens > 200000 maximum"},
-		{"ollama", `{"error":"model not found, try pulling it first"}`, "", "model not found, try pulling it first"},
-		{"cloudflare", `{"success":false,"errors":[{"code":5006,"message":"Bad input"}]}`, "", "Bad input"},
-		{"not json", `<html>502 Bad Gateway</html>`, "", ""},
-		{"json of another shape", `{"detail":"nope"}`, "", ""},
+			"invalid_request_error", "prompt is too long: 215000 tokens > 200000 maximum", 0},
+		{"ollama", `{"error":"model not found, try pulling it first"}`, "", "model not found, try pulling it first", 0},
+		{"cloudflare", `{"success":false,"errors":[{"code":5006,"message":"Bad input"}]}`, "", "Bad input", 5006},
+		{"not json", `<html>502 Bad Gateway</html>`, "", "", 0},
+		{"json of another shape", `{"detail":"nope"}`, "", "", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if typ, msg := errorReply([]byte(tt.body)); typ != tt.typ || msg != tt.msg {
-				t.Errorf("errorReply = %q, %q; want %q, %q", typ, msg, tt.typ, tt.msg)
+			if typ, msg, code := errorReply([]byte(tt.body)); typ != tt.typ || msg != tt.msg || code != tt.code {
+				t.Errorf("errorReply = %q, %q, %d; want %q, %q, %d", typ, msg, code, tt.typ, tt.msg, tt.code)
 			}
 		})
 	}

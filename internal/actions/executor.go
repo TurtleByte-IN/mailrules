@@ -716,6 +716,11 @@ func (x *Exec) Correct(ctx context.Context, c Correction) (batchID int64, err er
 		acts = rule.Actions
 	}
 	defer x.Accounts.Lock(msg.AccountID)()
+	// Read it again now that the processor is held: it may have just decided the email, asked
+	// to by "Sort again" in another window. This answer then corrects that decision.
+	if msg, err = x.Store.Message(ctx, msg.ID); err != nil {
+		return 0, err
+	}
 
 	// An email waiting in Needs review has not been touched by MailRules, so it should be
 	// where its row saw it. If the user moved or deleted it since, there is nothing to answer.
