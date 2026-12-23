@@ -216,7 +216,12 @@ While `mailrules migrate` runs, copies of the previous version that are already 
 The version before schema 37 does not start on a database at 37 ("it is at version 37, from a newer build than this one (36)"), and no `mailrules` command undoes a migration. This takes the database back to 36, in one transaction, without a restore:
 
 1. Stop every copy of the newer version. It cannot work without what the next step removes.
-2. Take a backup (`pg_dump`).
+2. Take a backup as a login that bypasses row security: a superuser, or the owner after a superuser has run `ALTER ROLE mailrules_owner BYPASSRLS;`. Without that right the owner's `pg_dump` stops with "query would be affected by row-level security policy".
+
+   ```bash
+   pg_dump -Fc -f mailrules-37.dump 'postgres://postgres:…@db:5432/mailrules?sslmode=require'
+   ```
+
 3. Run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`. Put it in a file and run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f back-to-36.sql`:
 
    ```sql

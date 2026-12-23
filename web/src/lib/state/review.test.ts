@@ -65,6 +65,33 @@ describe('review queue', () => {
       expect(counted()).toBe(1);
     });
 
+    it('keeps the newest count when a slow daemon answers out of order', async () => {
+      const answers: ((undecided: number) => void)[] = [];
+      vi.stubGlobal('fetch', () => new Promise<Response>((done) => answers.push((n) => done(new Response(JSON.stringify({ ...queue([9], 1), undecided: n }))))));
+      const ask = async () => {
+        events.dispatch('account.status', {} as Parameters<typeof events.dispatch<'account.status'>>[1]);
+        await vi.advanceTimersByTimeAsync(300);
+      };
+      const answer = async (i: number, n: number) => {
+        answers[i](n);
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      await ask();
+      await ask();
+      expect(answers).toHaveLength(2);
+      await answer(1, 5);
+      expect(s.review.undecided).toBe(5);
+      await answer(0, 4);
+      expect(s.review.undecided).toBe(5);
+
+      const loading = s.load(); // a page asked for before a count and answered after it is the older one too
+      await ask();
+      await answer(3, 7);
+      await answer(2, 6);
+      await loading;
+      expect(s.review.undecided).toBe(7);
+    });
+
     it('follows answers, settled emails and mailboxes that stop', async () => {
       undecided = 1;
       await s.resolve(9, null);

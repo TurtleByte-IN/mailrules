@@ -33,15 +33,21 @@ const drop = (id: number) => {
 // Which emails `decideAgain` takes depends on what a row does not tell (an action once tried, the mailbox's state), so
 // the daemon counts them: once for all the changes of a moment.
 let counting: ReturnType<typeof setTimeout> | undefined;
-let loads = 0;
+// Answers may come out of order when the daemon is slow: one asked for earlier than the one shown is dropped.
+let asked = 0;
+let shown = 0;
+function showCount(ask: number, undecided: number) {
+  if (ask < shown) return;
+  shown = ask;
+  review.undecided = undecided;
+}
 function recount() {
   if (!review.loaded || counting) return;
   counting = setTimeout(async () => {
     counting = undefined;
-    const before = loads;
+    const ask = ++asked;
     try {
-      const { undecided } = await reviewApi.counts();
-      if (before === loads) review.undecided = undecided; // a page loaded meanwhile is newer
+      showCount(ask, (await reviewApi.counts()).undecided);
     } catch {
       // The count stays as it was until the next change or load.
     }
@@ -49,12 +55,12 @@ function recount() {
 }
 
 export async function load() {
+  const ask = ++asked;
   try {
     const page = await reviewApi.list();
-    loads++;
     set(page.items, page.total);
     review.next = page.next_cursor;
-    review.undecided = page.undecided;
+    showCount(ask, page.undecided);
     review.loaded = true;
     review.error = '';
   } catch (e) {

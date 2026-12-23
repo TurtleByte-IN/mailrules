@@ -13,13 +13,28 @@ import (
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
-// recording notes the order emails are fetched in, and holds the first until released.
+// recording notes the order emails are fetched in, holds the first until released, and says
+// when new mail has been queued.
 type recording struct {
 	*mailtest.Mailbox
-	started, release chan struct{}
-	once             sync.Once
-	mu               sync.Mutex
-	uids             []uint32
+	started, release, queued chan struct{}
+	once                     sync.Once
+	mu                       sync.Mutex
+	uids                     []uint32
+}
+
+func (r *recording) Watch(ctx context.Context, name string, lastUID uint32, out chan<- mail.NewMail) error {
+	found, done := make(chan mail.NewMail), make(chan error, 1)
+	go func() { done <- r.Mailbox.Watch(ctx, name, lastUID, found) }()
+	for {
+		select {
+		case nm := <-found:
+			out <- nm // QueueSize is more than this test delivers
+			r.queued <- struct{}{}
+		case err := <-done:
+			return err
+		}
+	}
 }
 
 func (r *recording) Fetch(ctx context.Context, ref mail.MsgRef, maxBody int) (*message.Raw, error) {
@@ -70,7 +85,7 @@ func TestRetriesLetOthersIn(t *testing.T) {
 	const backlog = 30 // with the new one, within one page of activity, which state reads
 	e := newEnv(t)
 	e.sup.RetryEvery = time.Hour
-	mb := &recording{Mailbox: e.mb, started: make(chan struct{}), release: make(chan struct{})}
+	mb := &recording{Mailbox: e.mb, started: make(chan struct{}), release: make(chan struct{}), queued: make(chan struct{}, 1)}
 	e.sup.Open = func(context.Context) (mail.Mailbox, error) { return mb, nil }
 	var last mail.MsgRef
 	for i := range backlog {
@@ -82,13 +97,14 @@ func TestRetriesLetOthersIn(t *testing.T) {
 	e.sup.Wake()
 	<-mb.started // the first retry is running
 	fresh := e.mb.Deliver("INBOX", eml("new"))
+	<-mb.queued
 	undo := make(chan int, 1)
 	go func() {
 		_ = e.sup.locked(func() error { undo <- len(mb.fetched()); return nil })
 	}()
-	time.Sleep(50 * time.Millisecond) // the watcher queues the new email, and the undo waits
+	time.Sleep(50 * time.Millisecond) // the undo waits
 	close(mb.release)
-	eventually(t, "everything to be processed", func() bool {
+	eventuallyWithin(t, time.Minute, "everything to be processed", func() bool {
 		return e.state(t, last) == store.StateActed && e.state(t, fresh) == store.StateActed
 	})
 	order := mb.fetched()
