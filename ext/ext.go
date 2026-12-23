@@ -481,9 +481,9 @@ type Billing struct {
 	//
 	// For a plan sold by the seat the daemon also calls it on its own, with the tenant's
 	// plan and interval and only c.Seats changed (MAI-247): before it keeps an invitation
-	// past the paid seats, for the seats the team then needs (an error refuses the
-	// invitation), and after a seat is freed, for the seats the team uses, never below
-	// MinSeats, again until it succeeds. It may ask for the number of seats the
+	// past the paid seats, for the seats the team then needs, never above MaxSeats (an error
+	// refuses the invitation), and after a seat is freed, for the seats the team uses, never
+	// below MinSeats, again until it succeeds. It may ask for the number of seats the
 	// subscription has already, for one not yet reported with Host.SetPlan: that must
 	// succeed and change nothing.
 	ChangePlan func(ctx context.Context, c PlanChange) error
@@ -545,12 +545,18 @@ type PlanTerms struct {
 	// routes answer 403 plan_required, and for notifications no notice is written. A feature
 	// no plan lists is everyone's.
 	Features []string
-	// PerSeat sells the plan by the seat (PlanTeam): the tenant buys a number of seats, at
-	// least MinSeats, one per member, and its Limits are one seat's, multiplied by its seats.
+	// PerSeat sells the plan by the seat (PlanTeam): the tenant buys a number of seats, from
+	// MinSeats to MaxSeats, one per member, and its Limits are one seat's, multiplied by its
+	// seats.
 	PerSeat bool
 	// MinSeats is the fewest seats of a plan sold by the seat that may be bought; 0 is read
 	// as 1.
 	MinSeats int
+	// MaxSeats is the most seats of a plan sold by the seat that may be bought, such as the
+	// most the billing service's price sells: checkout and a change refuse more, and an
+	// invitation past them is refused without asking the module for a seat. 0 is read as
+	// 1,000, which it may not exceed.
+	MaxSeats int
 	// CompanySignIn, on the Team plan's terms only, sells company sign-in (Team.AdminPortal)
 	// to its tenants: included from IncludedSeats paid seats, or bought as an add-on below
 	// that (Billing.CompanySignIn). Nil: the plan offers no company sign-in, and in a build

@@ -154,6 +154,16 @@ func TestCheckModulesBilling(t *testing.T) {
 			m.Billing.Plans[store.PlanTeam] = t
 		}, pro, ""},
 		{"a team plan not sold by the seat", func(m *ext.Module) { m.Billing.Plans[store.PlanTeam] = termsGiving("Team", ext.Limits{}) }, pro, "sold by the seat"},
+		{"a team plan selling fewer seats than its least", func(m *ext.Module) {
+			t := termsGiving("Team", ext.Limits{})
+			t.PerSeat, t.MinSeats, t.MaxSeats = true, 3, 2
+			m.Billing.Plans[store.PlanTeam] = t
+		}, pro, "MaxSeats is 2, and must be from MinSeats (3) to 1000"},
+		{"a team plan selling too many seats", func(m *ext.Module) {
+			t := termsGiving("Team", ext.Limits{})
+			t.PerSeat, t.MaxSeats = true, 1001
+			m.Billing.Plans[store.PlanTeam] = t
+		}, pro, "MaxSeats is 1001"},
 		{"another plan sold by the seat", func(m *ext.Module) {
 			t := m.Billing.Plans[store.PlanPro]
 			t.PerSeat = true

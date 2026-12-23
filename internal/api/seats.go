@@ -11,10 +11,10 @@ import (
 
 // The seats of a plan sold by the seat follow the team (MAI-247). A seat is a member or an
 // invitation waiting (store.SeatsUsed). An invitation past the paid seats buys the seats the
-// team then needs at once, before it is kept (handleInvitationCreate); a seat freed, by a
-// member who left or an invitation revoked, withdrawn or expired, is given back by the seat
-// worker (LowerSeats), never below the plan's least. Joining without an invitation buys
-// none: it is refused while every seat is taken.
+// team then needs at once, before it is kept (handleInvitationCreate), and is refused past the
+// most the plan sells; a seat freed, by a member who left or an invitation revoked, withdrawn
+// or expired, is given back by the seat worker (LowerSeats), never below the plan's least.
+// Joining without an invitation buys none: it is refused while every seat is taken.
 
 // perSeat returns the terms of the tenant's plan in p when the daemon may change its seats:
 // a plan sold by the seat that the tenant subscribed to and that has not ended.
@@ -43,11 +43,16 @@ func (s *server) seatsAtLeast(seats int) store.SeatLimit {
 
 // seatsNeeded is how many seats a tenant in p whose invitation was refused by full asks the
 // billing module for, to keep it: one more than it uses, at least the plan's least. 0 when
-// its plan cannot gain seats that way: not sold by the seat, not subscribed, or at maxSeats.
+// its plan cannot gain seats that way: not sold by the seat, not subscribed, or at the most it
+// sells (maxSeats), which full then says (SeatLimitError.Most).
 func seatsNeeded(b *ext.Billing, p store.PlanState, full *store.SeatLimitError) int {
 	t, ok := perSeat(b, p)
+	if !ok {
+		return 0
+	}
 	need := max(full.Used+1, minSeats(t))
-	if !ok || need > maxSeats {
+	if need > maxSeats(t) {
+		full.Most = maxSeats(t)
 		return 0
 	}
 	return need

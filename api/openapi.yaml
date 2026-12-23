@@ -2030,9 +2030,9 @@ paths:
         `role_required`). When every seat is taken on a plan sold by the seat (`seats.price`
         is set on GET /api/members), the daemon first has the billing service add the seat at
         once, charged for the rest of the period, and keeps the invitation only once it
-        agrees (502 `billing_error`, nobody invited, when it does not); on any other plan it
-        is refused (409 `seat_limit`, the message says what to do). Refused for a member (409
-        `already_member`), for an address with a MailRules account of its own in any team
+        agrees (502 `billing_error`, nobody invited, when it does not); past the most seats
+        the plan sells (`seats.max`), and on any other plan, it is refused (409 `seat_limit`,
+        the message says what to do). Refused for a member (409 `already_member`), for an address with a MailRules account of its own in any team
         (409 `has_account`, at `email`: that person must delete their own account first) and
         for an address with an invitation waiting (409 `already_invited`). Recorded in the
         audit log.
@@ -3344,10 +3344,10 @@ components:
       properties:
         plan: { type: string, enum: [personal, pro, team], description: '`team` only while it is on sale (it is in `plans`)' }
         interval: { type: string, enum: [month, year] }
-        seats: { type: integer, minimum: 1, description: 'How many seats of a plan sold by the seat (`per_seat`), from its `min_seats` to 1,000; sent only for such a plan (400 `invalid_input` at `seats` otherwise)' }
+        seats: { type: integer, minimum: 1, description: 'How many seats of a plan sold by the seat (`per_seat`), from its `min_seats` to its `max_seats`; sent only for such a plan (400 `invalid_input` at `seats` otherwise)' }
     PlanTerms:
       type: object
-      required: [id, name, prices, includes, mailboxes, ai_emails, features, per_seat, min_seats, company_sign_in]
+      required: [id, name, prices, includes, mailboxes, ai_emails, features, per_seat, min_seats, max_seats, company_sign_in]
       properties:
         id: { type: string, enum: [personal, pro, team] }
         name: { type: string }
@@ -3358,6 +3358,7 @@ components:
         features: { type: array, items: { type: string }, description: 'Features only this plan''s tenants get, named as in `features`' }
         per_seat: { type: boolean, description: 'Sold by the seat (Team): checkout and change send `seats`' }
         min_seats: { type: [integer, 'null'], description: 'The fewest seats that may be bought of a plan sold by the seat; null for any other' }
+        max_seats: { type: [integer, 'null'], description: 'The most seats that may be bought of a plan sold by the seat, at most 1,000; null for any other' }
         company_sign_in:
           type: [object, 'null']
           description: 'How this plan sells company sign-in (Team only): included from `included_seats` paid seats, or as an add-on at `prices` (POST /api/plan/company-sign-in). null: it does not'
@@ -3666,11 +3667,12 @@ components:
         you: { type: boolean, description: 'The signed-in person' }
     Seats:
       type: object
-      required: [used, limit, price]
+      required: [used, limit, max, price]
       properties:
         used: { type: integer, description: 'Members still in the team and invitations waiting; a removed member holds none' }
         limit: { type: [integer, 'null'], description: 'The seats the plan has; null = any number (a build that sells no plans)' }
-        price: { type: [string, 'null'], description: 'On a plan sold by the seat that was bought: what one more seat costs, as the plan''s terms show it ("$8 a seat a month"). An invitation past `limit` then adds a seat at once. Null otherwise: an invitation past `limit` is refused' }
+        max: { type: [integer, 'null'], description: 'With `price`: the most seats the plan sells (`max_seats`); an invitation past it is refused. Null otherwise' }
+        price: { type: [string, 'null'], description: 'On a plan sold by the seat that was bought: what one more seat costs, as the plan''s terms show it ("$8 a seat a month"). An invitation past `limit` then adds a seat at once, up to `max`. Null otherwise: an invitation past `limit` is refused' }
     Invitation:
       type: object
       required: [id, email, role, invited_by, created_at, expires_at, accepted_at]

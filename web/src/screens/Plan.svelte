@@ -212,7 +212,7 @@
           <h2 class="text-[15px]">{p.name}</h2>
           <div class="text-[22px] font-semibold">{p.prices[interval] ?? ''}</div>
           {#if p.per_seat}
-            <div class="-mt-2 text-[12.5px] text-muted">Per seat{p.min_seats ? `, from ${p.min_seats} seats` : ''}</div>
+            <div class="-mt-2 text-[12.5px] text-muted">Per seat{p.min_seats ? `, from ${p.min_seats} to ${p.max_seats} seats` : ''}</div>
           {/if}
           <ul class="flex flex-1 list-disc flex-col gap-1 pl-[18px] text-[13px] text-nav">
             {#each p.includes as line (line)}<li>{line}</li>{/each}
@@ -232,7 +232,7 @@
                 inputmode="numeric"
                 class="field w-24"
                 min={p.min_seats ?? 1}
-                max="1000"
+                max={p.max_seats}
                 value={seats}
                 oninput={(e) => (seatsChosen[p.id] = e.currentTarget.valueAsNumber)}
               />

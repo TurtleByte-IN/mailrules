@@ -29,14 +29,14 @@ const info = (over: Partial<PlanInfo> = {}): PlanInfo => ({
   subscribed: false,
   note: 'Billed by the billing service, taxes included at checkout.',
   plans: [
-    { id: 'personal', name: 'Personal', prices: { month: '$5 a month', year: '$50 a year' }, includes: ['3 mailboxes', '3,000 AI-sorted emails a month'], mailboxes: 3, ai_emails: 3000, features: [], per_seat: false, min_seats: null, company_sign_in: null },
-    { id: 'pro', name: 'Pro', prices: { month: '$10 a month', year: '$100 a year' }, includes: ['10 mailboxes', 'Suggest from my mail'], mailboxes: 10, ai_emails: 10000, features: ['suggest'], per_seat: false, min_seats: null, company_sign_in: null },
+    { id: 'personal', name: 'Personal', prices: { month: '$5 a month', year: '$50 a year' }, includes: ['3 mailboxes', '3,000 AI-sorted emails a month'], mailboxes: 3, ai_emails: 3000, features: [], per_seat: false, min_seats: null, max_seats: null, company_sign_in: null },
+    { id: 'pro', name: 'Pro', prices: { month: '$10 a month', year: '$100 a year' }, includes: ['10 mailboxes', 'Suggest from my mail'], mailboxes: 10, ai_emails: 10000, features: ['suggest'], per_seat: false, min_seats: null, max_seats: null, company_sign_in: null },
   ],
   ...over,
 });
 const pro = (over: Partial<PlanInfo> = {}) => info({ plan: 'pro', interval: 'month', status: 'active', period_end: trialEnd + 30 * day, trial_days_left: null, subscribed: true, ...over });
 const teamTerms: PlanInfo['plans'][number] = {
-  id: 'team', name: 'Team', prices: { month: '$8 a month', year: '$80 a year' }, includes: ['Shared rules', 'Audit log'], mailboxes: 10, ai_emails: 10000, features: ['team'], per_seat: true, min_seats: 2, company_sign_in: null,
+  id: 'team', name: 'Team', prices: { month: '$8 a month', year: '$80 a year' }, includes: ['Shared rules', 'Audit log'], mailboxes: 10, ai_emails: 10000, features: ['team'], per_seat: true, min_seats: 2, max_seats: 20, company_sign_in: null,
 };
 const selfHostLimits = { mailboxes: null, ai_emails: null, first_cleanup: null, upgrade_url: null };
 
@@ -190,9 +190,10 @@ describe('the Team plan, sold by the seat', () => {
     const calls = daemon(() => info({ plans: [...info().plans, teamTerms] }), (call) => (call === 'POST /api/plan/checkout' ? [200, { checkout: {}, script: '/api/m/billing/checkout.js' }] : [404]));
     render(Plan);
     const team = await card('Team');
-    expect(team.textContent).toContain('Per seat, from 2 seats');
+    expect(team.textContent).toContain('Per seat, from 2 to 20 seats');
     const seats = within(team).getByLabelText('Seats') as HTMLInputElement;
     expect(seats.value).toBe('3');
+    expect([seats.min, seats.max]).toEqual(['2', '20']);
 
     await fireEvent.input(seats, { target: { value: '5' } });
     await fireEvent.click(within(team).getByRole('button', { name: 'Choose Team' }));

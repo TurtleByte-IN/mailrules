@@ -1712,9 +1712,9 @@ export interface paths {
          *     `role_required`). When every seat is taken on a plan sold by the seat (`seats.price`
          *     is set on GET /api/members), the daemon first has the billing service add the seat at
          *     once, charged for the rest of the period, and keeps the invitation only once it
-         *     agrees (502 `billing_error`, nobody invited, when it does not); on any other plan it
-         *     is refused (409 `seat_limit`, the message says what to do). Refused for a member (409
-         *     `already_member`), for an address with a MailRules account of its own in any team
+         *     agrees (502 `billing_error`, nobody invited, when it does not); past the most seats
+         *     the plan sells (`seats.max`), and on any other plan, it is refused (409 `seat_limit`,
+         *     the message says what to do). Refused for a member (409 `already_member`), for an address with a MailRules account of its own in any team
          *     (409 `has_account`, at `email`: that person must delete their own account first) and
          *     for an address with an invitation waiting (409 `already_invited`). Recorded in the
          *     audit log.
@@ -3124,7 +3124,7 @@ export interface components {
             plan: "personal" | "pro" | "team";
             /** @enum {string} */
             interval: "month" | "year";
-            /** @description How many seats of a plan sold by the seat (`per_seat`), from its `min_seats` to 1,000; sent only for such a plan (400 `invalid_input` at `seats` otherwise) */
+            /** @description How many seats of a plan sold by the seat (`per_seat`), from its `min_seats` to its `max_seats`; sent only for such a plan (400 `invalid_input` at `seats` otherwise) */
             seats?: number;
         };
         PlanTerms: {
@@ -3147,6 +3147,8 @@ export interface components {
             per_seat: boolean;
             /** @description The fewest seats that may be bought of a plan sold by the seat; null for any other */
             min_seats: number | null;
+            /** @description The most seats that may be bought of a plan sold by the seat, at most 1,000; null for any other */
+            max_seats: number | null;
             /** @description How this plan sells company sign-in (Team only): included from `included_seats` paid seats, or as an add-on at `prices` (POST /api/plan/company-sign-in). null: it does not */
             company_sign_in: {
                 /** @description The paid seats company sign-in comes with, add-on or not; null: only with the add-on */
@@ -3555,7 +3557,9 @@ export interface components {
             used: number;
             /** @description The seats the plan has; null = any number (a build that sells no plans) */
             limit: number | null;
-            /** @description On a plan sold by the seat that was bought: what one more seat costs, as the plan's terms show it ("$8 a seat a month"). An invitation past `limit` then adds a seat at once. Null otherwise: an invitation past `limit` is refused */
+            /** @description With `price`: the most seats the plan sells (`max_seats`); an invitation past it is refused. Null otherwise */
+            max: number | null;
+            /** @description On a plan sold by the seat that was bought: what one more seat costs, as the plan's terms show it ("$8 a seat a month"). An invitation past `limit` then adds a seat at once, up to `max`. Null otherwise: an invitation past `limit` is refused */
             price: string | null;
         };
         Invitation: {
