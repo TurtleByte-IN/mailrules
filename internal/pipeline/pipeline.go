@@ -201,7 +201,7 @@ func (p *Pipeline) run(ctx context.Context, m store.Message) error {
 	}
 	giveUp := m.Attempts >= MaxRetries || again && modelFailed
 	if modelFailed {
-		p.Failures.report(ctx, err, giveUp, p.now())
+		p.Failures.failed(ctx, err, giveUp, p.now())
 	}
 	switch {
 	case errors.Is(err, mail.ErrUnsupported):
@@ -287,13 +287,21 @@ func (p *Pipeline) attempt(ctx context.Context, m *store.Message) error {
 	}
 	res := out.Result
 	if out.Asked {
+		p.Failures.answered(out.Model)
 		p.Hub.Publish(p.Account.TenantID, 0, events.UsageUpdated, nil)
 		u := out.Usage
 		if p.Spent != nil {
 			p.Spent(u.TokensIn+u.TokensOut, u.CostUSD)
 		}
 	}
-	return p.finish(ctx, m, decisionFrom(out, m.ID, now), res)
+	dec = decisionFrom(out, m.ID, now)
+	if out.Unasked {
+		// Still not decided for want of a model: one that could be decided again still can be.
+		if dec.ModelFailed, err = p.Store.ModelFailed(ctx, m.ID); err != nil {
+			return err
+		}
+	}
+	return p.finish(ctx, m, dec, res)
 }
 
 // cameBack reports whether m, a row MailRules has done nothing with yet, is an email it

@@ -84,6 +84,11 @@ type Outcome struct {
 	// NoModel: rules with an intent were in play and no model could be asked, so they were
 	// passed over. With a model set, this is an email the model would have decided.
 	NoModel bool
+	// Unasked: the email waits in Needs review because no model may be asked now, none being
+	// set or the tenant's allowance being used up.
+	Unasked bool
+	// Model is the decision model that was asked, when one was.
+	Model models.Asked
 	// Metered: a model on keys the operator holds decided the email, so it counts against the
 	// tenant's monthly allowance.
 	Metered bool
@@ -131,7 +136,7 @@ func (d Decider) Settle(ctx context.Context, sum message.Summary, rs []rules.Rul
 		// still applies. Only an email that nothing else takes waits in Needs review.
 		res := ev.Resolve(0, 0)
 		if res.Stage == rules.StageNone {
-			return Outcome{Result: rules.Result{Stage: rules.StageNone, Review: true}, Reason: ReasonNoModel, NoModel: true}, nil
+			return Outcome{Result: rules.Result{Stage: rules.StageNone, Review: true}, Reason: ReasonNoModel, NoModel: true, Unasked: true}, nil
 		}
 		return Outcome{Result: res, RuleName: names[res.RuleID], Reason: localReason(res, names), NoModel: true}, nil
 	}
@@ -142,7 +147,7 @@ func (d Decider) Settle(ctx context.Context, sum message.Summary, rs []rules.Rul
 		}
 		if reached {
 			if router = router.OwnKeysOnly(); router == nil {
-				return Outcome{Result: rules.Result{Stage: rules.StageNone, Review: true}, Reason: ReasonAllowance}, nil
+				return Outcome{Result: rules.Result{Stage: rules.StageNone, Review: true}, Reason: ReasonAllowance, Unasked: true}, nil
 			}
 		}
 	}
@@ -160,13 +165,13 @@ func (d Decider) Settle(ctx context.Context, sum message.Summary, rs []rules.Rul
 		// The model answered, ReadTries times, with nothing that could be read: the email
 		// is left where it is (PRD R5), not retried later nor parked in Needs review.
 		slog.WarnContext(ctx, "model answers could not be read; keeping the email", "error", err.Error())
-		return Outcome{Result: rules.Result{Stage: rules.StageNone}, Reason: ReasonUnreadable, Asked: true, Metered: metered,
+		return Outcome{Result: rules.Result{Stage: rules.StageNone}, Reason: ReasonUnreadable, Asked: true, Model: routed.Asked, Metered: metered,
 			Calls: routed.Calls, Usage: routed.Primary}, nil
 	}
 	if err != nil {
 		return Outcome{}, fmt.Errorf("decide: %w: %w", ErrModel, err)
 	}
-	out := Outcome{Result: ev.Resolve(routed.RuleID, routed.Confidence), Reason: routed.Reason, Asked: true, Metered: metered,
+	out := Outcome{Result: ev.Resolve(routed.RuleID, routed.Confidence), Reason: routed.Reason, Asked: true, Model: routed.Asked, Metered: metered,
 		Calls: routed.Calls, Usage: routed.Primary, Probabilities: routed.Probabilities}
 	if out.Stage == rules.StageCondition {
 		out.Reason += fmt.Sprintf("; the default rule %q applied", names[out.RuleID])

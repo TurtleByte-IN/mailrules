@@ -322,7 +322,7 @@ type Decision struct {
 	// the decision.
 	Metered bool
 	// ModelFailed: MailRules gave up on the email because the decision model could not be
-	// asked. While it is the latest decision, DecideAgain can take the email.
+	// asked, or the email was to be decided again after that and still had no model. While it is the latest decision, DecideAgain can take the email.
 	ModelFailed bool
 }
 

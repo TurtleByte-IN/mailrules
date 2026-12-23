@@ -34,18 +34,47 @@ describe('review queue', () => {
     expect(calls.map((c) => c.call)).toEqual(['GET /api/review', 'GET /api/review?cursor=8']);
   });
 
-  it('counts the emails the model failed for as they are answered and as they come back', async () => {
+  describe('the count of emails the model failed for is the daemon’s', () => {
     const failedItem = (id: number) => {
       const x = inReview(id);
       return { ...x, decision: { ...x.decision!, model_failed: true } };
     };
-    serve((call) => (call.startsWith('GET') ? [200, { ...queue([], 3), items: [failedItem(9), failedItem(8), inReview(7)], undecided: 2 }] : [200, { batch_id: 1, item: item({ id: 9 }) }]));
-    await s.load();
-    expect(s.review.undecided).toBe(2);
-    await s.resolve(9, null);
-    expect(s.review).toMatchObject({ undecided: 1, total: 2 });
-    await s.resolve(7, null);
-    expect(s.review).toMatchObject({ undecided: 1, total: 1 });
+    let undecided = 0;
+    let calls: ReturnType<typeof serve>;
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      undecided = 2;
+      calls = serve((call) => (call.startsWith('GET') ? [200, { ...queue([], 3), items: [failedItem(9), failedItem(8), inReview(7)], undecided }] : [200, { batch_id: 1, item: item({ id: 9 }) }]));
+      await s.load();
+    });
+    afterEach(() => vi.useRealTimers());
+    const counted = () => calls.filter((c) => c.call === 'GET /api/review?limit=1').length;
+
+    it('an email that comes back but may not be sorted again is not added', async () => {
+      events.dispatch('message.review', failedItem(10)); // an action was once tried on it: the daemon still counts 2
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ids()).toEqual([10, 9, 8, 7]);
+      expect(s.review.undecided).toBe(2);
+    });
+
+    it('is asked for once when many come back together', async () => {
+      undecided = 22;
+      for (let id = 10; id < 30; id++) events.dispatch('message.review', failedItem(id));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.review.undecided).toBe(22);
+      expect(counted()).toBe(1);
+    });
+
+    it('follows answers, settled emails and mailboxes that stop', async () => {
+      undecided = 1;
+      await s.resolve(9, null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.review).toMatchObject({ undecided: 1, total: 2 });
+      undecided = 0;
+      events.dispatch('account.status', {} as Parameters<typeof events.dispatch<'account.status'>>[1]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.review.undecided).toBe(0);
+    });
   });
 
   it('a refused Sort again says why and leaves the queue as it is', async () => {

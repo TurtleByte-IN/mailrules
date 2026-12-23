@@ -104,7 +104,7 @@ When MailRules cannot ask the decision model, because the key was refused, the m
 
 Nothing is sorted again until you click. **Sort again** leaves out emails you answered, emails on which MailRules had already tried an action, and emails of a mailbox that is not live at the moment. Those stay on their cards for you to answer.
 
-The log has a line at level `ERROR` that starts with "the decision model cannot be asked": at the first email when the provider refuses the key, the model or the request, and once an email is given up on when the provider cannot be reached. It names the `provider`, the `model`, the `cause` and the `http_status`, never the email or the key, and is written at most once an hour for the same cause. In the hosted version, a customer's own key that fails is logged as a warning only.
+The log has a line at level `ERROR` that starts with "the decision model cannot be asked": at the first email when the provider refuses the key, the model or the request, and once an email is given up on when the provider cannot be reached. It names the `provider`, the `model`, the `cause` and the `http_status`, never the email or the key, and is written once when the failure starts and then at most once an hour while it lasts. A failure after the model has worked again gets a new line; for a model that keeps failing on and off, those lines soon drop to one an hour too. A model name that somebody typed on a rule, or that a customer of the hosted version set, is given as `(not set by the operator)`. In the hosted version, a customer's own key that fails is logged as a warning only.
 
 ## Reading the logs
 

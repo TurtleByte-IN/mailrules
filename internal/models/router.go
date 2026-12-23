@@ -39,6 +39,9 @@ type Router struct {
 	// Hosted: tenants can save keys of their own (MAILRULES_MODE=cloud), so a key that is not
 	// Metered is the tenant's. Self-hosted, every key is the operator's (AskError.OwnKey).
 	Hosted bool
+	// OperatorModel: the primary's model name is a default or one the operator set, and so may
+	// be named to the operator (Asked.ReportedModel). A tenant's or a rule's may not.
+	OperatorModel bool
 }
 
 // For returns a copy of the router whose calls are recorded under purpose.
@@ -103,6 +106,7 @@ type Result struct {
 	Decision
 	Escalated   bool   // the fallback was asked
 	Primary     Usage  // always set; summed over the primary's calls
+	Asked       Asked  // the primary: which model it is and whose key it runs on
 	Fallback    *Usage // set when the fallback answered; summed over its calls
 	FallbackErr error  // set when the fallback was asked and failed; Decision is then the primary's
 	Calls       int    // model calls made, counting each retry of an unreadable answer
@@ -141,10 +145,9 @@ func (r *Router) Route(ctx context.Context, req DecideRequest) (Result, error) {
 	primaryReq.Examples = nil // few-shot examples are for the fallback only
 	d, spread, u, calls, err := r.ask(ctx, r.Primary, primaryReq, "decide")
 	if err != nil {
-		return Result{Primary: u, Calls: calls}, &AskError{Decider: r.Primary.Name(), Provider: u.Provider, Model: u.Model,
-			OwnKey: r.Hosted && !r.metered(r.Primary), Err: err}
+		return Result{Primary: u, Asked: r.asked(u), Calls: calls}, &AskError{Asked: r.asked(u), Err: err}
 	}
-	res := Result{Decision: allow(req.Candidates, d), Primary: u, Calls: calls, Probabilities: spread}
+	res := Result{Decision: allow(req.Candidates, d), Primary: u, Asked: r.asked(u), Calls: calls, Probabilities: spread}
 	if r.Fallback == nil || res.Confidence >= r.EscalateBelow {
 		return res, nil
 	}
@@ -162,6 +165,12 @@ func (r *Router) Route(ctx context.Context, req DecideRequest) (Result, error) {
 	}
 	res.Decision, res.Fallback = allow(req.Candidates, fd), &fu
 	return res, nil
+}
+
+// asked describes the primary, whose calls cost u.
+func (r *Router) asked(u Usage) Asked {
+	return Asked{Decider: r.Primary.Name(), Provider: u.Provider, Model: u.Model,
+		OwnKey: r.Hosted && !r.metered(r.Primary), OperatorModel: r.OperatorModel}
 }
 
 // ask puts one question to one model, asking again while its answer cannot be read, at

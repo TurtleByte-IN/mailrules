@@ -9,12 +9,31 @@ import (
 // AskError is Route's error when the primary decider could not be asked, or its answer not
 // read: which model it was, whose key it runs on, and what went wrong.
 type AskError struct {
+	Asked
+	Err error
+}
+
+// Asked is a model the router asked as its primary decider.
+type Asked struct {
 	Decider         string // the decider's name, such as "clef"
 	Provider, Model string // as Usage names them
 	// OwnKey: the model runs on a key a tenant of a hosted build saved itself, so only that
 	// tenant can put it right. False for every key the operator holds, self-hosted included.
 	OwnKey bool
-	Err    error
+	// OperatorModel: the operator chose Model (Router.OperatorModel).
+	OperatorModel bool
+}
+
+// OtherModel stands for every model name the operator did not choose.
+const OtherModel = "(not set by the operator)"
+
+// ReportedModel is the model's name as the operator may be told it: OtherModel for a name
+// somebody else typed, such as a rule's own model, since that is free text.
+func (a Asked) ReportedModel() string {
+	if a.OperatorModel {
+		return a.Model
+	}
+	return OtherModel
 }
 
 func (e *AskError) Error() string { return fmt.Sprintf("primary decider %s: %v", e.Decider, e.Err) }

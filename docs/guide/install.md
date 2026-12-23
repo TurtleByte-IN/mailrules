@@ -209,6 +209,37 @@ CREATE ROLE mailrules_mailboxes LOGIN PASSWORD '…' IN ROLE mailrules_worker;
 
 Start `mailrules serve` with `MAILRULES_DATABASE_URL` and `MAILRULES_WORKER_DATABASE_URL` set to those two logins, and the master key in `MAILRULES_MASTER_KEY`, the same for every copy of the program, so that no copy generates a key of its own. On an upgrade, run `mailrules migrate` with the new version before starting it: on Postgres, `mailrules serve` never changes the schema, and it stops with a message while the schema is not the one it was built for. See [Settings](./settings.md#database-hosted-build) for the three variables.
 
+While `mailrules migrate` runs, copies of the previous version that are already running keep working: they compare the schema only when they start. Their queries on a table being changed wait until the migration is done. From then on a copy of the previous version that stops cannot start again, so replace all of them soon after migrating. An email the previous version gives up on after the migration to 37 has no **Sort again** and waits for an answer.
+
+### Going back from schema version 37
+
+The version before schema 37 does not start on a database at 37 ("it is at version 37, from a newer build than this one (36)"), and no `mailrules` command undoes a migration. This takes the database back to 36, in one transaction, without a restore:
+
+1. Stop every copy of the newer version. It cannot work without what the next step removes.
+2. Take a backup (`pg_dump`).
+3. Run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`. Put it in a file and run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f back-to-36.sql`:
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '10s';
+   DO $$
+   BEGIN
+     IF (SELECT max(version_id) FROM goose_db_version) <> 37 THEN
+       RAISE EXCEPTION 'the schema is not at version 37: nothing was changed';
+     END IF;
+   END
+   $$;
+   ALTER TABLE decisions DROP COLUMN model_failed;
+   DELETE FROM goose_db_version WHERE version_id = 37;
+   COMMIT;
+   ```
+
+4. Start the previous version.
+
+If it stops with an error, nothing was changed: with a lock timeout, something still uses the database, so stop it and run the step again. Only the mark that puts an email behind **Sort again** in Needs review is lost. The emails, their decisions and everything else stay, and an email that waits in Needs review can still be answered.
+
+To upgrade again, run `mailrules migrate` with the newer version as before. It marks again the emails whose latest decision says that MailRules gave up because the decision model failed. One that was last sorted again while no model could be asked (none was set, or the month's allowance was used up) is not marked again, and waits for your answer.
+
 ## Upgrading
 
 MailRules updates its database by itself the first time a new version starts, so upgrading is: back up, replace the program, restart. Back up the data directory first (see [Backup and the master key](./backup.md)); MailRules has no command to undo a database update, so the backup is how you would go back to the older version.

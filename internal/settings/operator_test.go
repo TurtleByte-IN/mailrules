@@ -62,6 +62,43 @@ func TestOperatorKeyPinsWhereItIsSent(t *testing.T) {
 	}
 }
 
+// Only a model name the operator chose may be told to the operator: a default, the one in the
+// environment, or, self-hosted, the one in Settings. What a rule or a hosted tenant names is
+// free text, whoever's key it runs on.
+func TestRoutersKnowTheOperatorsModels(t *testing.T) {
+	const typed = "clef:priya0@example.com"
+	for _, tt := range []struct {
+		name, mode, model, spec string
+		want                    bool
+	}{
+		{"cloud, the operator's model", "cloud", "", "", true},
+		{"cloud, a model the tenant set", "cloud", "priya0@example.com", "", false},
+		{"cloud, a rule on a default model", "cloud", "", "clef", true},
+		{"cloud, a rule on the operator's model", "cloud", "", "clef:clef-flash", true},
+		{"cloud, a rule's own model", "cloud", "", typed, false},
+		{"selfhost, the model in Settings", "selfhost", "clef-pro", "", true},
+		{"selfhost, a rule's own model", "selfhost", "", typed, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := newSettings(t, map[string]string{"MAILRULES_MODE": tt.mode, "MAILRULES_DECIDER": "clef", "MAILRULES_DECIDER_MODEL": "clef-flash",
+				"CLOUDFLARE_ACCOUNT_ID": "acct", "CLOUDFLARE_API_TOKEN": "token"})
+			if tt.model != "" {
+				if err := s.Apply(ctx, 1, Patch{DeciderModel: &tt.model}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, _ := s.Live(ctx, 1)
+			if tt.spec != "" {
+				r = s.RouterFor(ctx, 1, tt.spec)
+			}
+			if r == nil || r.OperatorModel != tt.want {
+				t.Errorf("router = %+v, want OperatorModel %v", r, tt.want)
+			}
+		})
+	}
+}
+
 // A tenant's routers know which of their models run on the operator's keys, so that what
 // they decide counts against the tenant's allowance, and so that a tenant at its allowance
 // can still decide on its own keys. The default decider is Jev (OpenRouter) with Claude

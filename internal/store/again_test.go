@@ -121,6 +121,7 @@ func TestMigrateModelFailed(t *testing.T) {
 	}
 	reasons := map[string]bool{
 		"Gave up after 6 retries: decide: the decision model failed: primary decider clef: cloudflare: HTTP 401 Unauthorized": true,
+		"Gave up after 1 retry: decide: the decision model failed: primary decider clef: cloudflare: HTTP 401 Unauthorized":   true,
 		"Gave up after 6 retries: fetch: connection reset":                                                                    false,
 		"Might be a newsletter": false,
 	}

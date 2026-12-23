@@ -126,7 +126,7 @@ func newEnv(t *testing.T) *env {
 	e.mb = mailtest.New(acct.ID)
 	e.p = &Pipeline{
 		Store: e.st, Mailbox: e.mb, Account: acct, Exec: e.exec, Hub: events.NewHub(),
-		Router:        &models.Router{Primary: e.primary, Fallback: e.fallback, EscalateBelow: 0.75, Usage: store.Ledger{Store: e.st, TenantID: 1}, Now: func() time.Time { return e.now }},
+		Router:        &models.Router{Primary: e.primary, Fallback: e.fallback, EscalateBelow: 0.75, OperatorModel: true, Usage: store.Ledger{Store: e.st, TenantID: 1}, Now: func() time.Time { return e.now }},
 		MinConfidence: 0.75, BodyChars: 2000, Now: func() time.Time { return e.now },
 	}
 	return e

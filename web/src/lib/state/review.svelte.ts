@@ -26,15 +26,32 @@ function set(list: ActivityItem[], total: number) {
 }
 
 const drop = (id: number) => {
-  const item = review.list.find((x) => x.id === id);
-  if (!item) return;
-  if (item.decision?.model_failed) review.undecided = Math.max(0, review.undecided - 1);
-  set(review.list.filter((x) => x.id !== id), review.total - 1);
+  if (review.list.some((x) => x.id === id)) set(review.list.filter((x) => x.id !== id), review.total - 1);
+  if (review.undecided) recount();
 };
+
+// Which emails `decideAgain` takes depends on what a row does not tell (an action once tried, the mailbox's state), so
+// the daemon counts them: once for all the changes of a moment.
+let counting: ReturnType<typeof setTimeout> | undefined;
+let loads = 0;
+function recount() {
+  if (!review.loaded || counting) return;
+  counting = setTimeout(async () => {
+    counting = undefined;
+    const before = loads;
+    try {
+      const { undecided } = await reviewApi.counts();
+      if (before === loads) review.undecided = undecided; // a page loaded meanwhile is newer
+    } catch {
+      // The count stays as it was until the next change or load.
+    }
+  }, 300);
+}
 
 export async function load() {
   try {
     const page = await reviewApi.list();
+    loads++;
     set(page.items, page.total);
     review.next = page.next_cursor;
     review.undecided = page.undecided;
@@ -87,10 +104,12 @@ export async function resolve(id: number, ruleId: number | null, alwaysFor?: Fix
 
 subscribe('message.review', (item) => {
   if (review.list.some((x) => x.id === item.id)) return;
-  if (item.decision?.model_failed) review.undecided += 1;
+  if (item.decision?.model_failed) recount();
   set([item, ...review.list], review.total + 1);
 });
 // Settled from the feed or from another window: it is no longer waiting.
 subscribe('message.processed', (item) => {
   if (item.state !== 'review') drop(item.id);
 });
+// A mailbox that is not live keeps its emails out of the count.
+subscribe('account.status', recount);

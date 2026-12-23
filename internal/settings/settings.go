@@ -207,6 +207,14 @@ func (s *Settings) operator(rows map[string]string, k crypto.TenantKey) func(pro
 	}
 }
 
+// operatorModel reports whether the operator chose the model a decider spec names: it names
+// none (the provider's default), or the one in the environment, or, self-hosted, the one in
+// Settings. A hosted tenant's setting and any other name on a rule are somebody's free text.
+func (s *Settings) operatorModel(cfg *config.Config, spec string) bool {
+	_, model, _ := strings.Cut(spec, ":")
+	return model == "" || spec == s.Env.DeciderSpec() || !s.cloud() && spec == cfg.DeciderSpec()
+}
+
 // ledger books a tenant's model calls, marking those made on an operator key.
 func (s *Settings) ledger(tenantID int64, rows map[string]string, k crypto.TenantKey) store.Ledger {
 	return store.Ledger{Store: s.Store, TenantID: tenantID, Operator: s.operator(rows, k)}
@@ -652,7 +660,7 @@ func (s *Settings) live(ctx context.Context, tenantID int64) (*routers, map[stri
 		slog.WarnContext(ctx, "could not set up the decision model", "tenant", tenantID, "error", err.Error())
 		t.router = nil
 	} else {
-		t.router.Metered, t.router.Hosted = s.operator(rows, k), s.cloud()
+		t.router.Metered, t.router.Hosted, t.router.OperatorModel = s.operator(rows, k), s.cloud(), s.operatorModel(&cfg, cfg.DeciderSpec())
 	}
 	if t.router != nil {
 		// One line each time the settings change, not per email: this runs only on a rebuild.
@@ -706,7 +714,7 @@ func (s *Settings) RouterFor(ctx context.Context, tenantID int64, spec string) *
 		slog.WarnContext(ctx, "a rule's model cannot be used; the default decides instead", "model", spec, "error", err.Error())
 		r = nil
 	} else {
-		r.Metered, r.Hosted = s.operator(rows, k), s.cloud()
+		r.Metered, r.Hosted, r.OperatorModel = s.operator(rows, k), s.cloud(), s.operatorModel(&t.cfg, spec)
 	}
 	t.overrides[spec] = r
 	return r

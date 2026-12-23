@@ -2576,7 +2576,7 @@ export interface components {
              * @enum {string|null}
              */
             sender_source: "user" | "learned" | null;
-            /** @description True when this is MailRules giving up on the email because the decision model could not be asked; `reason` says why. `POST /api/review/decide-again` has such emails decided again */
+            /** @description True when this is MailRules giving up on the email because the decision model could not be asked, or trying to decide such an email again while no model may be asked (none is set, or the monthly allowance is used up); `reason` says why. `POST /api/review/decide-again` has such emails decided again */
             model_failed: boolean;
         };
         MessageAction: {

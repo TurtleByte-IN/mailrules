@@ -2923,7 +2923,7 @@ components:
         latency_ms: { type: integer }
         created_at: { type: integer, format: int64 }
         sender_source: { type: [string, 'null'], enum: [user, learned, null], description: 'For stage sender: who made the sender rule that settled the email, the user (on Senders, or with "Always do this for this sender") or MailRules, which learned it. null for every other stage, and for a sender decision recorded before this was kept whose maker cannot be told' }
-        model_failed: { type: boolean, description: 'True when this is MailRules giving up on the email because the decision model could not be asked; `reason` says why. `POST /api/review/decide-again` has such emails decided again' }
+        model_failed: { type: boolean, description: 'True when this is MailRules giving up on the email because the decision model could not be asked, or trying to decide such an email again while no model may be asked (none is set, or the monthly allowance is used up); `reason` says why. `POST /api/review/decide-again` has such emails decided again' }
     MessageAction:
       type: object
       required: [id, message_id, account_id, decision_id, batch_id, kind, folder, from_folder, to_folder, status, error, created_at, undone_at]

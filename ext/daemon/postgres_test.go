@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3"
 
 	"github.com/TurtleByte-IN/mailrules/internal/config"
@@ -146,5 +149,108 @@ func TestPostgresMigrateAndSchemaCheck(t *testing.T) {
 	}
 	if _, err := openDatabases(ctx, load(app)); !errors.Is(err, store.ErrSchema) {
 		t.Errorf("a schema from a newer build: %v, want ErrSchema", err)
+	}
+}
+
+// The step the install guide gives for going back from schema 37, as written there: it
+// leaves the schema version 36 had and every row, refuses a second run, and the database
+// can be upgraded again.
+func TestPostgresGoingBackFrom37(t *testing.T) {
+	db := postgresOnly(t)
+	ctx := t.Context()
+	guide, err := os.ReadFile("../../docs/guide/install.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(guide), "### Going back from schema version 37")
+	_, block, _ := strings.Cut(section, "```sql\n")
+	step, _, ok := strings.Cut(block, "```")
+	if !ok {
+		t.Fatal("the guide has no step for going back from schema 37")
+	}
+	owner, err := store.OpenPostgres(ctx, db.URL(pgtest.AsOwner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Close() }()
+	p, err := goose.NewProvider(goose.DialectPostgres, owner, migrations.Postgres())
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns := func() string {
+		t.Helper()
+		var out string
+		if err := db.Admin.QueryRowContext(ctx, `SELECT string_agg(table_name || '.' || column_name || ' ' || data_type, ',' ORDER BY table_name, column_name)
+			FROM information_schema.columns WHERE table_schema = 'public'`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	to := func(up bool, version int64) {
+		t.Helper()
+		var err error
+		if up {
+			_, err = p.UpTo(ctx, version)
+		} else {
+			_, err = p.DownTo(ctx, version)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	to(false, 36)
+	at36 := columns()
+	to(true, 37)
+
+	reasons := []string{"Gave up after 6 retries: decide: the decision model failed: x", "Gave up after 1 retry: decide: the decision model failed: x", "Might be a newsletter"}
+	conn, err := db.Admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SET session_replication_role = replica`); err != nil { // rows without their parents
+		t.Fatal(err)
+	}
+	for i, r := range reasons {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO decisions (tenant_id, message_id, stage, reason, created_at, model_failed) VALUES (1, $1, 'none', $2, 1, $3)`, i+1, r, i < 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back := func() error {
+		cfg, err := pgx.ParseConfig(db.URL(pgtest.AsOwner))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := pgx.ConnectConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close(ctx) }()
+		_, err = c.PgConn().Exec(ctx, step).ReadAll()
+		return err
+	}
+	if err := back(); err != nil {
+		t.Fatalf("the guide's step: %v", err)
+	}
+	if v, err := p.GetDBVersion(ctx); v != 36 || err != nil || columns() != at36 {
+		t.Errorf("at version %d, %v, with the columns of 36: %v", v, err, columns() == at36)
+	}
+	rows := func(where string) int {
+		t.Helper()
+		var n int
+		if err := db.Admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM decisions WHERE `+where).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := rows("reason IS NOT NULL"); n != len(reasons) {
+		t.Errorf("%d decisions left, want %d", n, len(reasons))
+	}
+	if err := back(); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Errorf("run a second time: %v", err)
+	}
+	to(true, 37)
+	if n := rows("model_failed"); n != 2 {
+		t.Errorf("%d decisions marked after upgrading again, want 2", n)
 	}
 }
