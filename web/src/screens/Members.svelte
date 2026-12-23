@@ -5,17 +5,20 @@
   import Waiting from '../lib/components/Waiting.svelte';
   import { fullDay } from '../lib/format';
   import { auth, canManage, isOwner } from '../lib/state/auth.svelte';
+  import { readOnly } from '../lib/state/plan.svelte';
   import { flash } from '../lib/state/toast.svelte';
 
   // Not in the prototype: drawn from the Settings and Mailboxes screens' cards, lists and forms.
-  // Shown only while the plan includes the team (features.team). Everyone sees who is in it; an
-  // Owner or Admin invites, changes roles and removes, and only an Owner touches an Owner.
+  // Shown while the plan includes the team (features.team), and to an Owner whose plan has ended, who
+  // can then only remove people and revoke invitations, to fit a smaller plan. Everyone sees who is in
+  // it; an Owner or Admin invites, changes roles and removes, and only an Owner touches an Owner.
 
   const roleNames: Record<Role, string> = { owner: 'Owner', admin: 'Admin', member: 'Member' };
   const asA: Record<Role, string> = { owner: 'an Owner', admin: 'an Admin', member: 'a Member' };
   // Derived: a person who changes their own role sees the screen as that role at once.
   const manage = $derived(canManage());
   const owner = $derived(isOwner());
+  const ended = $derived(readOnly());
   // The roles this person may hand out: Owner only by an Owner.
   const offered = $derived<Role[]>(owner ? ['owner', 'admin', 'member'] : ['admin', 'member']);
 
@@ -132,10 +135,10 @@
   {:else}
     {@const seats = team.seats}
     <!-- A seat an invitation just bought counts before the billing service reports it. -->
-    {@const limit = seats.limit !== null && seats.price !== null ? Math.max(seats.limit, seats.used) : seats.limit}
+    {@const limit = ended ? null : seats.limit !== null && seats.price !== null ? Math.max(seats.limit, seats.used) : seats.limit}
     <p class="text-[13px] text-secondary">
       {limit === null ? `${seats.used} ${seats.used === 1 ? 'seat' : 'seats'} used` : `${seats.used} of ${limit} seats used`}{manage ? ', invitations waiting included.' : '.'}
-      {#if owner && seats.limit !== null}<a href="#/plan" class="underline">Change seats in Plan and billing</a>{/if}
+      {#if owner && limit !== null}<a href="#/plan" class="underline">Change seats in Plan and billing</a>{/if}
     </p>
 
     <section aria-label="Team members" class="card overflow-hidden">
@@ -150,12 +153,16 @@
               <div class="text-[12.5px] text-muted">Joined {fullDay(m.joined_at)}</div>
             </div>
             {#if manage && (m.role !== 'owner' || owner)}
-              <label class="sr-only" for="role-{m.id}">Role of {m.email}</label>
-              <select id="role-{m.id}" class="field px-2.5" value={m.role} onchange={(e) => setRole(m, e.currentTarget)}>
-                {#each offered.includes(m.role) ? offered : [m.role, ...offered] as r (r)}
-                  <option value={r}>{roleNames[r]}</option>
-                {/each}
-              </select>
+              {#if ended}
+                <span class="chip">{roleNames[m.role]}</span>
+              {:else}
+                <label class="sr-only" for="role-{m.id}">Role of {m.email}</label>
+                <select id="role-{m.id}" class="field px-2.5" value={m.role} onchange={(e) => setRole(m, e.currentTarget)}>
+                  {#each offered.includes(m.role) ? offered : [m.role, ...offered] as r (r)}
+                    <option value={r}>{roleNames[r]}</option>
+                  {/each}
+                </select>
+              {/if}
               {#if !m.you}
                 <button type="button" class="btn" aria-label="Remove {m.email}" aria-expanded={asking === m.id} onclick={() => (asking = m.id)}>Remove</button>
               {/if}
@@ -197,37 +204,41 @@
           <p class="text-[13px] text-secondary">No invitations waiting.</p>
         {/each}
 
-        <form novalidate class="flex flex-col gap-3 border-t border-line-divider pt-3.5" onsubmit={invite}>
-          <h3 class="font-semibold">Invite someone</h3>
-          <div class="flex flex-wrap items-end gap-3">
-            <div class="flex min-w-0 flex-[1_1_240px] flex-col gap-1.5">
-              <label for="invite-email" class="text-[13px] font-semibold">Email</label>
-              <input id="invite-email" type="email" class="field h-11" autocomplete="off" placeholder="name@example.com" bind:value={email} aria-invalid={inviteError ? true : undefined} />
+        {#if !ended}
+          <form novalidate class="flex flex-col gap-3 border-t border-line-divider pt-3.5" onsubmit={invite}>
+            <h3 class="font-semibold">Invite someone</h3>
+            <div class="flex flex-wrap items-end gap-3">
+              <div class="flex min-w-0 flex-[1_1_240px] flex-col gap-1.5">
+                <label for="invite-email" class="text-[13px] font-semibold">Email</label>
+                <input id="invite-email" type="email" class="field h-11" autocomplete="off" placeholder="name@example.com" bind:value={email} aria-invalid={inviteError ? true : undefined} />
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <label for="invite-role" class="text-[13px] font-semibold">Role</label>
+                <select id="invite-role" class="field h-11 px-2.5" bind:value={inviteRole}>
+                  {#each offered as r (r)}<option value={r}>{roleNames[r]}</option>{/each}
+                </select>
+              </div>
+              <button type="submit" class="btn-primary min-h-11 px-4" disabled={inviting || !email.trim()}>{inviting ? 'Sending…' : addsSeat ? 'Add a seat and send' : 'Send invitation'}</button>
             </div>
-            <div class="flex flex-col gap-1.5">
-              <label for="invite-role" class="text-[13px] font-semibold">Role</label>
-              <select id="invite-role" class="field h-11 px-2.5" bind:value={inviteRole}>
-                {#each offered as r (r)}<option value={r}>{roleNames[r]}</option>{/each}
-              </select>
-            </div>
-            <button type="submit" class="btn-primary min-h-11 px-4" disabled={inviting || !email.trim()}>{inviting ? 'Sending…' : addsSeat ? 'Add a seat and send' : 'Send invitation'}</button>
-          </div>
-          <p class="text-[12.5px] text-secondary">
-            {#if addsSeat}Every seat is taken, so this invitation adds one to your plan at once: {perSeat}, charged now for the rest of the billing period. Revoking it, or removing a member, brings your seats back down to those in use, credited on your next bill.{:else}The invitation takes a seat.{/if}
-            It expires after 7 days. An Admin manages the shared rules, settings and members; a Member's own mailboxes are sorted by them.
-          </p>
-          {#if inviteError}<p role="alert" class="text-[13px] text-trash">{inviteError}</p>{/if}
-        </form>
+            <p class="text-[12.5px] text-secondary">
+              {#if addsSeat}Every seat is taken, so this invitation adds one to your plan at once: {perSeat}, charged now for the rest of the billing period. Revoking it, or removing a member, brings your seats back down to those in use, credited on your next bill.{:else}The invitation takes a seat.{/if}
+              It expires after 7 days. An Admin manages the shared rules, settings and members; a Member's own mailboxes are sorted by them.
+            </p>
+            {#if inviteError}<p role="alert" class="text-[13px] text-trash">{inviteError}</p>{/if}
+          </form>
+        {/if}
       </section>
 
-      <section aria-label="Audit log" class="card flex flex-col gap-2.5 p-5">
-        <h2 class="text-[15px]">Audit log</h2>
-        <p class="text-[13px] text-secondary">Who changed the team's rules, sender rules, mailboxes, members, settings and plan, over the last 365 days. Names and addresses only, never email content.</p>
-        <div class="flex flex-wrap gap-2">
-          <a class="btn no-underline" href="/api/audit?format=csv" download>Download CSV</a>
-          <a class="btn no-underline" href="/api/audit?format=json" download>Download JSON</a>
-        </div>
-      </section>
+      {#if !ended}
+        <section aria-label="Audit log" class="card flex flex-col gap-2.5 p-5">
+          <h2 class="text-[15px]">Audit log</h2>
+          <p class="text-[13px] text-secondary">Who changed the team's rules, sender rules, mailboxes, members, settings and plan, over the last 365 days. Names and addresses only, never email content.</p>
+          <div class="flex flex-wrap gap-2">
+            <a class="btn no-underline" href="/api/audit?format=csv" download>Download CSV</a>
+            <a class="btn no-underline" href="/api/audit?format=json" download>Download JSON</a>
+          </div>
+        </section>
+      {/if}
     {:else}
       <p class="text-[13px] text-secondary">An Owner or Admin of your team invites people and changes roles.</p>
     {/if}

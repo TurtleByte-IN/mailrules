@@ -196,8 +196,10 @@ func (s *server) tenantFeatures(ctx context.Context, tenantID int64) (map[string
 func (s *server) billing() *ext.Billing { return billingOf(s.Modules) }
 
 // readOnly refuses a change, anything but GET and HEAD, with 403 plan_ended while the
-// signed-in user's tenant's plan has ended. Buying a plan is not a change it refuses.
-func (s *server) readOnly(next http.Handler) http.Handler {
+// signed-in user's tenant's plan has ended. Buying a plan is not a change it refuses, nor,
+// from an Owner, one that makes the team fit a smaller plan (shrinks, route.makesRoom): a
+// checkout the team is too big for is refused (downgradeRefused) until they made it.
+func (s *server) readOnly(shrinks bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead || s.billing() == nil {
 			next.ServeHTTP(w, r)
@@ -207,7 +209,7 @@ func (s *server) readOnly(next http.Handler) http.Handler {
 		switch {
 		case err != nil:
 			internalError(w, r, err)
-		case p.Ended():
+		case p.Ended() && (!shrinks || !allowed(r, store.RoleOwner)):
 			writeError(w, http.StatusForbidden, "plan_ended", ext.ErrPlanEnded.Error(), "")
 		default:
 			next.ServeHTTP(w, r)
@@ -254,7 +256,7 @@ type planJSON struct {
 	Status           *string            `json:"status"`
 	PeriodEnd        *int64             `json:"period_end"`
 	Seats            *int               `json:"seats"`
-	SeatsUsed        *int               `json:"seats_used"` // with seats: members and invitations waiting (store.SeatsUsed)
+	SeatsUsed        *int               `json:"seats_used"` // members and invitations waiting (store.SeatsUsed): with seats, and to an Owner once ended
 	CompanySignIn    *companySignInJSON `json:"company_sign_in"`
 	TrialEndsAt      int64              `json:"trial_ends_at"`
 	TrialDaysLeft    *int               `json:"trial_days_left"`
@@ -358,11 +360,12 @@ func (s *server) handlePlan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writePlan answers with the tenant's plan (planJSON) and, for a plan with seats, how many of
-// them it uses, counted as Members counts them.
+// writePlan answers with the tenant's plan (planJSON) and how many seats the team uses,
+// counted as Members counts them: for a plan with seats, and, to an Owner (full), for one that
+// ended, whose team a smaller plan may not fit.
 func (s *server) writePlan(w http.ResponseWriter, r *http.Request, status int, p store.PlanState, full bool) {
 	out := s.planJSON(p, full)
-	if out.Seats != nil {
+	if out.Seats != nil || full && p.Ended() {
 		used, err := s.store.SeatsUsed(r.Context(), viewer(r).TenantID, s.now().Unix())
 		if err != nil {
 			internalError(w, r, err)
@@ -457,7 +460,7 @@ func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choi
 	if l.Mailboxes < 0 {
 		return false
 	}
-	have, err := s.store.TenantAccounts(ctx, tenantID)
+	have, err := s.store.PlacedAccounts(ctx, tenantID)
 	if err != nil {
 		internalError(w, r, err)
 		return true

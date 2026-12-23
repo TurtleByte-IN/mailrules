@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Invitation, Member, Role } from '../lib/api/members';
 import { error, serve } from '../lib/state/activity.fixtures';
 import { auth } from '../lib/state/auth.svelte';
+import { plan } from '../lib/state/plan.svelte';
 import Members from './Members.svelte';
 
 const member = (id: number, email: string, role: Role, you = false): Member => ({ id, email, role, joined_at: 1791000000, you });
@@ -151,4 +152,28 @@ it('shows a Member the team read-only, and asks for no invitations', async () =>
   expect(screen.queryByRole('link', { name: 'Download CSV' })).toBeNull();
   expect(screen.getByText('An Owner or Admin of your team invites people and changes roles.')).toBeTruthy();
   expect(calls.some((c) => c.call === 'GET /api/invitations')).toBe(false);
+});
+
+describe('an Owner whose plan has ended', () => {
+  afterEach(() => {
+    plan.value = null;
+  });
+
+  it('can remove people and revoke invitations, and is offered nothing else', async () => {
+    plan.value = { plan: 'ended', read_only: true, seats_used: 4 } as typeof plan.value;
+    const calls = daemon(1, (call) => (call.startsWith('DELETE ') ? [204] : [404]), { used: 4, limit: 1, max: null, price: null });
+    render(Members);
+    const region = await list();
+    expect(screen.getByText(/^4 seats used, invitations waiting included\./)).toBeTruthy();
+    expect(within(region).queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send invitation' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Audit log' })).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove cy@example.com' }));
+    expect(calls.some((c) => c.call.startsWith('DELETE '))).toBe(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, remove them' }));
+    await waitFor(() => expect(calls.some((c) => c.call === 'DELETE /api/members/3')).toBe(true));
+    await fireEvent.click(screen.getByRole('button', { name: 'Revoke the invitation to dee@example.com' }));
+    await waitFor(() => expect(calls.some((c) => c.call === 'DELETE /api/invitations/9')).toBe(true));
+  });
 });

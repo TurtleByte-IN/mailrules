@@ -373,7 +373,7 @@ func TestPlanEndedIsReadOnly(t *testing.T) {
 		{http.MethodPatch, "/api/settings", `{"min_confidence":0.8}`},
 		{http.MethodPost, "/api/rules/batch", `{"rules":[{"name":"x","conditions":{"field":"subject","op":"contains","value":"x"},"actions":[{"type":"keep"}]}]}`},
 		{http.MethodPost, "/api/accounts", accountBody},
-		{http.MethodDelete, "/api/accounts/1", ""},
+		{http.MethodPatch, "/api/accounts/1", `{"label":"x"}`},
 	} {
 		r := e.do(c.method, c.path, c.body)
 		if r.status != http.StatusForbidden || r.body.Error.Code != "plan_ended" || r.body.Error.Message != ext.ErrPlanEnded.Error() {
