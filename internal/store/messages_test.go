@@ -41,10 +41,10 @@ func TestMessagesAndDecisions(t *testing.T) {
 	if err := s.SetMessageState(ctx, m.ID, StateError, 2, 500); err != nil {
 		t.Fatal(err)
 	}
-	if due, _ := s.DueMessages(ctx, a.ID, 499); len(due) != 0 {
-		t.Errorf("due too early: %+v", due)
+	if due, err := s.DueMessage(ctx, a.ID, 499); !errors.Is(err, ErrNotFound) {
+		t.Errorf("due too early: %+v, %v", due, err)
 	}
-	if due, err := s.DueMessages(ctx, a.ID, 500); err != nil || len(due) != 1 || due[0].Attempts != 2 || due[0].NextAttemptAt != 500 {
+	if due, err := s.DueMessage(ctx, a.ID, 500); err != nil || due.ID != m.ID || due.Attempts != 2 || due.NextAttemptAt != 500 {
 		t.Errorf("due = %+v, %v", due, err)
 	}
 

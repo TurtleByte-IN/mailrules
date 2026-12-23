@@ -887,6 +887,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/review/decide-again": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Have the emails given up on because the decision model failed decided again
+         * @description Takes every email in Needs review, in the live mailboxes the person sees, whose latest decision has `model_failed` and on which no action was tried and no answer given since. They leave the queue at once and are decided one by one like new mail, under the rules, the dry-run setting and the monthly allowance as they are then; each goes out as `message.processed` or `message.review`. When the model still fails, the email comes straight back to Needs review and can be decided again. Asking twice takes nothing more.
+         */
+        post: operations["decideAgain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/review/{message_id}/resolve": {
         parameters: {
             query?: never;
@@ -2556,6 +2576,8 @@ export interface components {
              * @enum {string|null}
              */
             sender_source: "user" | "learned" | null;
+            /** @description True when this is MailRules giving up on the email because the decision model could not be asked, or trying to decide such an email again while no model may be asked (none is set, or the monthly allowance is used up); `reason` says why. `POST /api/review/decide-again` has such emails decided again */
+            model_failed: boolean;
         };
         MessageAction: {
             /** Format: int64 */
@@ -2652,6 +2674,8 @@ export interface components {
             next_cursor: string | null;
             /** @description The size of the whole queue */
             total: number;
+            /** @description How many emails of the whole queue `POST /api/review/decide-again` would take now */
+            undecided: number;
         };
         Signals: {
             bulk: boolean;
@@ -3330,9 +3354,9 @@ export interface components {
             decider: components["schemas"]["Decider"];
             /** @description Empty = the provider's default; openai and ollama have none */
             decider_model: string;
-            /** @description Asked when the decider is unsure; empty = off */
+            /** @description Asked for a second opinion when the decider is unsure; never asked instead of a decider that cannot be asked; empty = off */
             fallback_model: string;
-            /** @description True when `fallback_model` is set and the daemon can really ask it. False when it is empty, or when it is set but cannot be built: there is no Claude key (`keys.anthropic_api_key` is `none`), or the decision model already is that model. Read-only */
+            /** @description True when `fallback_model` is set and the daemon can really ask it for a second opinion on an unsure answer. It does not mean that it stands in while the decision model cannot be asked: it never does. False when it is empty, or when it is set but cannot be built: there is no Claude key (`keys.anthropic_api_key` is `none`), or the decision model already is that model. Read-only */
             fallback_active: boolean;
             /** @description The reason, as a sentence for a person ("Not active: ... needs a Claude (Anthropic) API key ..."), when `fallback_model` is set and `fallback_active` is false; empty otherwise. Show it under the field */
             fallback_note: string;
@@ -4859,6 +4883,30 @@ export interface operations {
             };
             400: components["responses"]["Invalid"];
             401: components["responses"]["Unauthenticated"];
+        };
+    };
+    decideAgain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many emails will be decided again */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        queued: number;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["CsrfFailed"];
         };
     };
     resolveReview: {

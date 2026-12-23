@@ -126,10 +126,19 @@ func newEnv(t *testing.T) *env {
 	e.mb = mailtest.New(acct.ID)
 	e.p = &Pipeline{
 		Store: e.st, Mailbox: e.mb, Account: acct, Exec: e.exec, Hub: events.NewHub(),
-		Router:        &models.Router{Primary: e.primary, Fallback: e.fallback, EscalateBelow: 0.75, Usage: store.Ledger{Store: e.st, TenantID: 1}, Now: func() time.Time { return e.now }},
+		Router:        &models.Router{Primary: e.primary, Fallback: e.fallback, EscalateBelow: 0.75, OperatorModel: true, Usage: store.Ledger{Store: e.st, TenantID: 1}, Now: func() time.Time { return e.now }},
 		MinConfidence: 0.75, BodyChars: 2000, Now: func() time.Time { return e.now },
 	}
 	return e
+}
+
+// retryDue runs the retry job until nothing is due and returns how many emails it ran.
+func (e *env) retryDue() (int, error) {
+	for n := 0; ; n++ {
+		if more, err := e.p.RetryNext(e.t.Context()); err != nil || !more {
+			return n, err
+		}
+	}
 }
 
 func (e *env) deliver(from, subject string) mail.MsgRef {
@@ -469,12 +478,12 @@ func TestRetryJob(t *testing.T) {
 	if f, _ := e.st.Folder(ctx, row.Message.AccountID, "INBOX"); f.LastUID != row.Message.UID {
 		t.Error("a failed message must still advance the folder: its row is committed and the retry job owns it")
 	}
-	if n, err := e.p.RetryDue(ctx); n != 0 || err != nil {
+	if n, err := e.retryDue(); n != 0 || err != nil {
 		t.Fatalf("retry before its time ran %d, %v", n, err)
 	}
 	for i := 1; i <= MaxRetries; i++ {
 		e.now = e.now.Add(RetryEvery)
-		if n, err := e.p.RetryDue(ctx); n != 1 || err != nil {
+		if n, err := e.retryDue(); n != 1 || err != nil {
 			t.Fatalf("retry %d ran %d, %v", i, n, err)
 		}
 		m := e.row(row.Message.Location()).Message
@@ -490,7 +499,7 @@ func TestRetryJob(t *testing.T) {
 		t.Errorf("%d model calls, want %d", got, 1+MaxRetries)
 	}
 	e.now = e.now.Add(time.Hour)
-	if n, _ := e.p.RetryDue(ctx); n != 0 {
+	if n, _ := e.retryDue(); n != 0 {
 		t.Errorf("a message in review was retried")
 	}
 
@@ -498,7 +507,7 @@ func TestRetryJob(t *testing.T) {
 	row = e.process("orders@swiggy.example", "order 2")
 	e.primary.DecideFunc = answer(e.food.ID, 0.9)
 	e.now = e.now.Add(RetryEvery)
-	if n, err := e.p.RetryDue(ctx); n != 1 || err != nil {
+	if n, err := e.retryDue(); n != 1 || err != nil {
 		t.Fatal(n, err)
 	}
 	if m := e.row(row.Message.Location()).Message; m.State != store.StateActed || m.Attempts != 1 || m.NextAttemptAt != 0 || !slices.Equal(e.exec.applied(), []string{"move:Food"}) {
@@ -543,7 +552,7 @@ func TestUnreadableAnswers(t *testing.T) {
 			if d.ID == 0 || d.Model != "primary-1" || d.TokensIn != 300 || (tt.wantReason != "" && d.Reason != tt.wantReason) {
 				t.Errorf("decision = %+v; want one recorded, costing all %d calls", d, models.ReadTries)
 			}
-			if n, _ := e.p.RetryDue(t.Context()); n != 0 {
+			if n, _ := e.retryDue(); n != 0 {
 				t.Errorf("the retry job ran %d messages, want none", n)
 			}
 		})

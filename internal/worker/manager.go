@@ -103,6 +103,14 @@ func (m *Manager) Mailbox(accountID int64) (mail.Mailbox, error) {
 	return nil, fmt.Errorf("account %d: %w", accountID, ErrNotConnected)
 }
 
+// Wake runs an account's retry job now (Supervisor.Wake). An account that is not running has
+// none: its due mail is tried once it runs again.
+func (m *Manager) Wake(accountID int64) {
+	if s := m.supervisor(accountID); s != nil {
+		s.Wake()
+	}
+}
+
 // Lock waits until the account's processor is between messages and holds it there until
 // unlock is called. Undo and corrections move mail back into the watched folder; holding
 // the lock until that is on record keeps the processor from sorting it again as new mail.

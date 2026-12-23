@@ -143,7 +143,7 @@ func TestAllowanceCountsARetriedEmailOnce(t *testing.T) {
 	}
 	e.exec.err = nil
 	e.now = e.now.Add(RetryEvery)
-	if n, err := e.p.RetryDue(t.Context()); err != nil || n != 1 {
+	if n, err := e.retryDue(); err != nil || n != 1 {
 		t.Fatalf("RetryDue = %d, %v", n, err)
 	}
 	if got := e.exec.applied(); !slices.Equal(got, []string{"move:Food", "move:Food"}) {

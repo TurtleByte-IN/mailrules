@@ -122,7 +122,7 @@ func TestHaltedPlanRetriesAndCleansNothing(t *testing.T) {
 	e.halt(&ended, &checkErr, &asked)
 	callsBefore := len(e.primary.Requests())
 	for name, run := range map[string]func() error{
-		"RetryDue":  func() error { _, err := e.p.RetryDue(ctx); return err },
+		"RetryNext": func() error { _, err := e.p.RetryNext(ctx); return err },
 		"Sort":      func() error { return e.p.Sort(ctx, existing) },
 		"SortSaved": func() error { _, err := e.sortSaved(ctx, existing, out); return err },
 	} {

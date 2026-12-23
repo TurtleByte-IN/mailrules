@@ -139,7 +139,7 @@ func newEnvWith(t *testing.T, tweak func(*Options), modules ...ext.Module) *env 
 			}
 			return e.box(acct), acct.Username, nil
 		},
-		StartAccount: start, StopAccount: e.mgr.Stop, Modules: modules, Summary: e.summary,
+		StartAccount: start, StopAccount: e.mgr.Stop, WakeAccount: e.mgr.Wake, Modules: modules, Summary: e.summary,
 	}
 	if tweak != nil {
 		tweak(&opts)
@@ -896,6 +896,63 @@ func TestReview(t *testing.T) {
 	e.refuse(http.MethodPost, fmt.Sprintf("/api/review/%d/resolve", id(first["id"])), `{"rule_id":2}`, http.StatusConflict, "not_in_review", "")
 	e.refuse(http.MethodPost, "/api/review/99/resolve", `{"rule_id":2}`, http.StatusNotFound, "not_found", "")
 	e.refuse(http.MethodPost, fmt.Sprintf("/api/review/%d/resolve", id(second["id"])+1), `{"rule":2}`, http.StatusConflict, "not_in_review", "")
+}
+
+// Emails given up on because the decision model failed are counted in Needs review and
+// decided again only when asked: each once, then acted on as new mail is.
+func TestDecideAgain(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	e.call(http.MethodPost, "/api/rules/import", rulesYAML, http.StatusOK)
+	var fails atomic.Bool
+	fails.Store(true)
+	e.decider.DecideFunc = func(models.DecideRequest) (models.Decision, models.Usage, error) {
+		if fails.Load() {
+			return models.Decision{}, models.Usage{Provider: "fake", Model: "fake-1"}, &models.StatusError{Provider: "fake", Code: 401}
+		}
+		return models.Decision{RuleID: 2, Confidence: 0.95}, models.Usage{Provider: "fake", Model: "fake-1"}, nil
+	}
+	subjects := []string{"weekly digest", "monthly digest"}
+	for _, subject := range subjects {
+		e.deliver("hello@news.example", subject)
+		// The half hour of retries, cut short.
+		if _, err := e.st.AddDecision(t.Context(), store.Decision{MessageID: id(e.item(subject, "error")["id"]), Stage: "none",
+			Reason: "Gave up after 6 retries: decide: the decision model failed: fake: HTTP 401", ModelFailed: true, CreatedAt: 1}, store.StateReview); err != nil {
+			t.Fatal(err)
+		}
+	}
+	undecided := func() float64 {
+		page := e.call(http.MethodGet, "/api/review", "", http.StatusOK)
+		conform(t, e.doc, "ReviewPage", page)
+		return page["undecided"].(float64)
+	}
+	if n := undecided(); n != 2 {
+		t.Fatalf("undecided = %v", n)
+	}
+
+	// The model still fails: both come straight back, with nothing done to them.
+	if got := e.call(http.MethodPost, "/api/review/decide-again", "", http.StatusOK); got["queued"] != float64(2) {
+		t.Fatalf("decide again = %v", got)
+	}
+	eventually(t, "both to be back in Needs review", func() bool { return undecided() == 2 })
+	for _, subject := range subjects {
+		it := e.item(subject, "review")
+		if d := it["decision"].(map[string]any); d["model_failed"] != true || !strings.Contains(d["reason"].(string), "401") || e.folderOf(subject) != "INBOX" {
+			t.Errorf("%s = %v", subject, it)
+		}
+	}
+
+	fails.Store(false)
+	e.call(http.MethodPost, "/api/review/decide-again", "", http.StatusOK)
+	for _, subject := range subjects {
+		it := e.item(subject, "acted")
+		if len(it["actions"].([]any)) != 1 || e.folderOf(subject) != "Reading" {
+			t.Errorf("%s = %v, in %s", subject, it, e.folderOf(subject))
+		}
+	}
+	if got := e.call(http.MethodPost, "/api/review/decide-again", "", http.StatusOK); got["queued"] != float64(0) || undecided() != 0 {
+		t.Errorf("asked with nothing left = %v", got)
+	}
 }
 
 // An email in Needs review that the user moved in their mail client is taken off the

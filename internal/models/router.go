@@ -19,8 +19,10 @@ type UsageStore interface {
 
 // Router is the Decider the pipeline uses. It asks the primary decider and,
 // when that answer's confidence is below EscalateBelow, asks the fallback with
-// the few-shot examples and uses the fallback's answer. A model whose answer cannot
-// be read (ErrBadOutput) is asked again, up to ReadTries calls in all.
+// the few-shot examples and uses the fallback's answer. The fallback is a second opinion
+// only: when the primary cannot be asked at all it is not asked instead, since the privacy
+// policy promises that provider sees only the emails the primary is unsure about. A model
+// whose answer cannot be read (ErrBadOutput) is asked again, up to ReadTries calls in all.
 type Router struct {
 	Primary       Decider
 	Fallback      Decider // nil = never escalate
@@ -34,6 +36,12 @@ type Router struct {
 	// operator holds (MAILRULES_MODE=cloud, the tenant has no key of its own), so that the
 	// emails they decide count against the tenant's monthly allowance. nil = none do.
 	Metered func(provider string) bool
+	// Hosted: tenants can save keys of their own (MAILRULES_MODE=cloud), so a key that is not
+	// Metered is the tenant's. Self-hosted, every key is the operator's (AskError.OwnKey).
+	Hosted bool
+	// OperatorModel: the primary's model name is a default or one the operator set, and so may
+	// be named to the operator (Asked.ReportedModel). A tenant's or a rule's may not.
+	OperatorModel bool
 }
 
 // For returns a copy of the router whose calls are recorded under purpose.
@@ -98,6 +106,7 @@ type Result struct {
 	Decision
 	Escalated   bool   // the fallback was asked
 	Primary     Usage  // always set; summed over the primary's calls
+	Asked       Asked  // the primary: which model it is and whose key it runs on
 	Fallback    *Usage // set when the fallback answered; summed over its calls
 	FallbackErr error  // set when the fallback was asked and failed; Decision is then the primary's
 	Calls       int    // model calls made, counting each retry of an unreadable answer
@@ -125,9 +134,9 @@ func (r *Router) Decide(ctx context.Context, req DecideRequest) (Decision, Usage
 	return res.Decision, u, err
 }
 
-// Route is Decide with the escalation detail kept apart. When the primary's answer still
-// cannot be read after ReadTries calls, the error wraps ErrBadOutput and the Result carries
-// what those calls cost.
+// Route is Decide with the escalation detail kept apart. Its error is an *AskError. When
+// the primary's answer still cannot be read after ReadTries calls, the error wraps
+// ErrBadOutput and the Result carries what those calls cost.
 func (r *Router) Route(ctx context.Context, req DecideRequest) (Result, error) {
 	if len(req.Candidates) == 0 {
 		return Result{Decision: Decision{Confidence: 1, Reason: "No candidate rules"}}, nil
@@ -136,9 +145,9 @@ func (r *Router) Route(ctx context.Context, req DecideRequest) (Result, error) {
 	primaryReq.Examples = nil // few-shot examples are for the fallback only
 	d, spread, u, calls, err := r.ask(ctx, r.Primary, primaryReq, "decide")
 	if err != nil {
-		return Result{Primary: u, Calls: calls}, fmt.Errorf("primary decider %s: %w", r.Primary.Name(), err)
+		return Result{Primary: u, Asked: r.asked(u), Calls: calls}, &AskError{Asked: r.asked(u), Err: err}
 	}
-	res := Result{Decision: allow(req.Candidates, d), Primary: u, Calls: calls, Probabilities: spread}
+	res := Result{Decision: allow(req.Candidates, d), Primary: u, Asked: r.asked(u), Calls: calls, Probabilities: spread}
 	if r.Fallback == nil || res.Confidence >= r.EscalateBelow {
 		return res, nil
 	}
@@ -156,6 +165,12 @@ func (r *Router) Route(ctx context.Context, req DecideRequest) (Result, error) {
 	}
 	res.Decision, res.Fallback = allow(req.Candidates, fd), &fu
 	return res, nil
+}
+
+// asked describes the primary, whose calls cost u.
+func (r *Router) asked(u Usage) Asked {
+	return Asked{Decider: r.Primary.Name(), Provider: u.Provider, Model: u.Model,
+		OwnKey: r.Hosted && !r.metered(r.Primary), OperatorModel: r.OperatorModel}
 }
 
 // ask puts one question to one model, asking again while its answer cannot be read, at

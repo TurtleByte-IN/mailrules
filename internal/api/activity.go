@@ -32,6 +32,8 @@ type decisionJSON struct {
 	// SenderSource is who made the sender rule that settled the email: user | learned. null
 	// for other stages, and for a sender decision too old to say.
 	SenderSource *string `json:"sender_source"`
+	// ModelFailed: MailRules gave up on the email because the decision model could not be asked.
+	ModelFailed bool `json:"model_failed"`
 }
 
 type actionJSON struct {
@@ -156,7 +158,7 @@ func toDecisionJSON(d store.Decision) decisionJSON {
 		name = "Deleted rule" // decided before rule names were kept with the decision
 	}
 	out := decisionJSON{ID: d.ID, Stage: d.Stage, RuleID: ts(d.RuleID), RuleName: name, Confidence: d.Confidence, Reason: d.Reason,
-		Model: d.Model, TokensIn: d.TokensIn, TokensOut: d.TokensOut, CostUSD: d.CostUSD, LatencyMS: d.LatencyMS, CreatedAt: d.CreatedAt}
+		Model: d.Model, TokensIn: d.TokensIn, TokensOut: d.TokensOut, CostUSD: d.CostUSD, LatencyMS: d.LatencyMS, CreatedAt: d.CreatedAt, ModelFailed: d.ModelFailed}
 	if d.SenderSource != "" {
 		out.SenderSource = &d.SenderSource
 	}
@@ -301,7 +303,8 @@ func (s *server) handleActivity(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleReview lists the mail waiting in Needs review, newest first; each row's decision
-// names the rule the model would have picked. total is the whole queue, for the nav badge.
+// names the rule the model would have picked. total is the whole queue, for the nav badge;
+// undecided is how much of it handleDecideAgain would take.
 func (s *server) handleReview(w http.ResponseWriter, r *http.Request) {
 	f, ok := activityFilter(w, r)
 	if !ok {
@@ -317,7 +320,12 @@ func (s *server) handleReview(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	body["total"] = total
+	undecided, err := s.store.CountUndecided(r.Context(), viewer(r))
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	body["total"], body["undecided"] = total, undecided
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -605,6 +613,25 @@ func (s *server) handleReviewResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.correct(w, r, m, true)
+}
+
+// handleDecideAgain has the emails given up on because the decision model failed, in the
+// mailboxes the person sees, decided again (store.DecideAgain). The mailboxes' own workers do
+// it, so dry-run, the plan's allowance and the rules are looked at as for any email.
+func (s *server) handleDecideAgain(w http.ResponseWriter, r *http.Request) {
+	taken, err := s.store.DecideAgain(r.Context(), viewer(r), s.now().Unix())
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	queued := 0
+	for account, n := range taken {
+		queued += n
+		if s.WakeAccount != nil {
+			s.WakeAccount(account)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"queued": queued})
 }
 
 func (s *server) handleActionUndo(w http.ResponseWriter, r *http.Request) {

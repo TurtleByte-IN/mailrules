@@ -12,6 +12,8 @@ export const review = $state({
   next: null as string | null,
   /** The size of the whole queue, loaded or not. */
   total: 0,
+  /** How many of the whole queue `decideAgain` would take: the decision model failed for them. */
+  undecided: 0,
   /** False until the first page has arrived. */
   loaded: false,
   error: '',
@@ -25,13 +27,40 @@ function set(list: ActivityItem[], total: number) {
 
 const drop = (id: number) => {
   if (review.list.some((x) => x.id === id)) set(review.list.filter((x) => x.id !== id), review.total - 1);
+  if (review.undecided) recount();
 };
 
+// Which emails `decideAgain` takes depends on what a row does not tell (an action once tried, the mailbox's state), so
+// the daemon counts them: once for all the changes of a moment.
+let counting: ReturnType<typeof setTimeout> | undefined;
+// Answers may come out of order when the daemon is slow: one asked for earlier than the one shown is dropped.
+let asked = 0;
+let shown = 0;
+function showCount(ask: number, undecided: number) {
+  if (ask < shown) return;
+  shown = ask;
+  review.undecided = undecided;
+}
+function recount() {
+  if (!review.loaded || counting) return;
+  counting = setTimeout(async () => {
+    counting = undefined;
+    const ask = ++asked;
+    try {
+      showCount(ask, (await reviewApi.counts()).undecided);
+    } catch {
+      // The count stays as it was until the next change or load.
+    }
+  }, 300);
+}
+
 export async function load() {
+  const ask = ++asked;
   try {
     const page = await reviewApi.list();
     set(page.items, page.total);
     review.next = page.next_cursor;
+    showCount(ask, page.undecided);
     review.loaded = true;
     review.error = '';
   } catch (e) {
@@ -44,6 +73,17 @@ export async function loadMore() {
     const page = await reviewApi.list(review.next);
     set([...review.list, ...page.items.filter((i) => !review.list.some((x) => x.id === i.id))], page.total);
     review.next = page.next_cursor;
+  } catch (e) {
+    failed(e);
+  }
+}
+
+/** Has the emails the decision model failed for decided again; they leave the queue, and any that fail once more come back. */
+export async function decideAgain() {
+  try {
+    const { queued } = await reviewApi.decideAgain();
+    await load();
+    flash(`${queued.toLocaleString()} ${queued === 1 ? 'email' : 'emails'} will be sorted again.`);
   } catch (e) {
     failed(e);
   }
@@ -69,9 +109,13 @@ export async function resolve(id: number, ruleId: number | null, alwaysFor?: Fix
 }
 
 subscribe('message.review', (item) => {
-  if (!review.list.some((x) => x.id === item.id)) set([item, ...review.list], review.total + 1);
+  if (review.list.some((x) => x.id === item.id)) return;
+  if (item.decision?.model_failed) recount();
+  set([item, ...review.list], review.total + 1);
 });
 // Settled from the feed or from another window: it is no longer waiting.
 subscribe('message.processed', (item) => {
   if (item.state !== 'review') drop(item.id);
 });
+// A mailbox that is not live keeps its emails out of the count.
+subscribe('account.status', recount);

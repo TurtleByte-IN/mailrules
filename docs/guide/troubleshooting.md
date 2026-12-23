@@ -93,7 +93,18 @@ Needs review holds emails the model was not sure about. To send fewer there:
 - Make sure the fallback model works: it needs an Anthropic API key. Without one, MailRules never asks for a second opinion; Settings says **Not active** under **Fallback model** and the log has a warning. See [Thresholds and the fallback model](./models.md#thresholds-and-the-fallback-model).
 - Lower a rule's **Act when sure above**, or **Act at … or above** in Settings. Lower thresholds mean more mistakes; you can undo them in Activity.
 
-If the reason on a card is "Gave up after … retries", the model could not be reached for about half an hour. Check the key and the provider's status, and the log.
+If the reason on a card is "Gave up after … retries", see the next section.
+
+## When the decision model cannot be reached
+
+When MailRules cannot ask the decision model, because the key was refused, the model was removed or the provider is down, it tries each email again every 5 minutes, 6 times. After that the email waits in **Needs review**, still in your inbox, with the reason "Gave up after … retries" and what the provider answered. The fallback model is not asked instead.
+
+1. **Find the cause.** The reason on the card says it: `401` or `403` is a refused key, `404` or `410` a model the provider no longer has, `429` a limit, `5xx` or a timeout a problem at the provider. Correct the key or the model in **Settings**, or wait for the provider.
+2. **Sort the emails again.** Needs review says how many emails were not sorted. Click **Sort again**: MailRules takes them one by one like new mail, with your rules and dry-run setting as they are now. If the model still cannot be reached, they come straight back and nothing is lost.
+
+Nothing is sorted again until you click. **Sort again** leaves out emails you answered, emails on which MailRules had already tried an action, and emails of a mailbox that is not live at the moment. Those stay on their cards for you to answer.
+
+The log has a line at level `ERROR` that starts with "the decision model cannot be asked": at the first email when the provider refuses the key, the model or the request, and once an email is given up on when the provider cannot be reached. It names the `provider`, the `model`, the `cause` and the `http_status`, never the email or the key, and is written once when the failure starts and then at most once an hour while it lasts. A failure after the model has worked again gets a new line; for a model that keeps failing on and off, those lines soon drop to one an hour too. A model name that somebody typed on a rule, or that a customer of the hosted version set, is given as `(not set by the operator)`. In the hosted version, a customer's own key that fails is logged as a warning only.
 
 ## Reading the logs
 
