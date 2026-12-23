@@ -106,6 +106,7 @@ type memberJSON struct {
 type seatsJSON struct {
 	Used  int     `json:"used"`
 	Limit *int    `json:"limit"` // null: any number
+	Max   *int    `json:"max"`   // the most the plan sells, with Price
 	Price *string `json:"price"` // what one more costs, when an invitation past limit buys it
 }
 
@@ -151,7 +152,8 @@ func (s *server) handleMembers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if t, ok := perSeat(b, p); ok {
-			seats.Price = orNil(t.Prices[p.Interval])
+			most := maxSeats(t)
+			seats.Max, seats.Price = &most, orNil(t.Prices[p.Interval])
 		}
 	}
 	out := struct {

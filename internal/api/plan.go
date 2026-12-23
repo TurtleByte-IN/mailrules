@@ -244,6 +244,7 @@ type planTermsJSON struct {
 	Features      []string                `json:"features"`
 	PerSeat       bool                    `json:"per_seat"`
 	MinSeats      *int                    `json:"min_seats"`
+	MaxSeats      *int                    `json:"max_seats"`
 	CompanySignIn *companySignInTermsJSON `json:"company_sign_in"`
 }
 
@@ -315,8 +316,8 @@ func (s *server) planJSON(p store.PlanState, full bool) planJSON {
 			pt.Prices = map[string]string{}
 		}
 		if t.PerSeat {
-			least := minSeats(t)
-			pt.MinSeats = &least
+			least, most := minSeats(t), maxSeats(t)
+			pt.MinSeats, pt.MaxSeats = &least, &most
 		}
 		if id == store.PlanTeam && sold != nil {
 			pt.CompanySignIn = &companySignInTermsJSON{IncludedSeats: includedSeats(sold), Prices: sold.Prices}
@@ -375,8 +376,16 @@ func (s *server) writePlan(w http.ResponseWriter, r *http.Request, status int, p
 // minSeats is the fewest seats of a plan sold by the seat that may be bought.
 func minSeats(t ext.PlanTerms) int { return max(t.MinSeats, 1) }
 
-// maxSeats is the most seats one checkout or change may ask for.
-const maxSeats = 1000
+// seatCeiling is the most seats any plan sold by the seat may sell.
+const seatCeiling = 1000
+
+// maxSeats is the most seats of a plan sold by the seat that may be bought.
+func maxSeats(t ext.PlanTerms) int {
+	if t.MaxSeats == 0 {
+		return seatCeiling
+	}
+	return t.MaxSeats
+}
 
 // choice is a plan on sale as a request asks for it.
 type choice struct {
@@ -408,8 +417,8 @@ func (s *server) readChoice(w http.ResponseWriter, r *http.Request) (choice, boo
 	case in.Interval != store.IntervalMonth && in.Interval != store.IntervalYear:
 		invalid(w, "interval", "Choose monthly or yearly.")
 		return choice{}, false
-	case t.PerSeat && (in.Seats == nil || *in.Seats < minSeats(t) || *in.Seats > maxSeats):
-		invalid(w, "seats", fmt.Sprintf("Choose from %d to %d seats.", minSeats(t), maxSeats))
+	case t.PerSeat && (in.Seats == nil || *in.Seats < minSeats(t) || *in.Seats > maxSeats(t)):
+		invalid(w, "seats", fmt.Sprintf("Choose from %d to %d seats.", minSeats(t), maxSeats(t)))
 		return choice{}, false
 	case !t.PerSeat && in.Seats != nil:
 		invalid(w, "seats", t.Name+" is not sold by the seat.")
@@ -658,8 +667,8 @@ func contentPolicy(b *ext.Billing) string {
 
 // checkBilling refuses a Billing the daemon cannot serve: a plan the build sells missing or
 // unnamed, a feature that is not one of the build's, a Team plan not sold by the seat or
-// another plan that is, no Checkout, ChangePlan or Portal, a Script that is not one of the
-// module's Public GET routes, a source that is not an https origin, or company sign-in
+// another plan that is, a MaxSeats below its MinSeats or past seatCeiling, no Checkout,
+// ChangePlan or Portal, a Script that is not one of the module's Public GET routes, a source that is not an https origin, or company sign-in
 // terms it cannot serve (checkCompanySignIn).
 func checkBilling(m ext.Module, publicGet map[string]bool, built map[string]bool) error {
 	b := m.Billing
@@ -680,6 +689,9 @@ func checkBilling(m ext.Module, publicGet map[string]bool, built map[string]bool
 		}
 		if t.PerSeat != (id == store.PlanTeam) {
 			return fmt.Errorf("module %s: plan %s: only the team plan is sold by the seat (PerSeat), and it must be", m.Name, id)
+		}
+		if t.PerSeat && (maxSeats(t) < minSeats(t) || maxSeats(t) > seatCeiling) {
+			return fmt.Errorf("module %s: plan %s: MaxSeats is %d, and must be from MinSeats (%d) to %d", m.Name, id, t.MaxSeats, minSeats(t), seatCeiling)
 		}
 		for _, f := range t.Features {
 			if !built[f] {

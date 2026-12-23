@@ -75,11 +75,17 @@ type SeatLimit func(p PlanState) int
 type SeatLimitError struct {
 	Limit int // the seats the plan has
 	Used  int // members and invitations waiting
+	Most  int // the most seats the plan sells, when they are all taken; 0 while more can be bought
 }
 
 func (e *SeatLimitError) Error() string {
 	if e.Limit == 1 {
 		return "Your plan has one seat, and it is yours. Choose the Team plan on Plan and billing to add people."
+	}
+	if e.Most > 0 {
+		// Only a build that sells plans sets Most, so a self-hosted install, which sells none,
+		// never sends anyone to this address.
+		return fmt.Sprintf("Your plan has %d seats, the most it can have, and all of them are taken by members and invitations waiting. Revoke an invitation or remove a member first. Need more than %d seats? Write to support@mailrules.app.", e.Most, e.Most)
 	}
 	return fmt.Sprintf("Your plan has %d seats, and all of them are taken by members and invitations waiting. Add seats on Plan and billing, or revoke an invitation or remove a member first.", e.Limit)
 }

@@ -85,6 +85,15 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 	return []ext.Module{sso, billingModule(fb, plans)}
 }
 
+// sixSeatModules are teamModules whose Team plan sells at most 6 seats.
+func sixSeatModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
+	ms := teamModules(ft, fb)
+	team := ms[1].Billing.Plans[store.PlanTeam]
+	team.MaxSeats = 6
+	ms[1].Billing.Plans[store.PlanTeam] = team
+	return ms
+}
+
 // teamSignIn signs this browser in through the team module and returns where it was sent.
 func (e *env) teamSignIn(sub, email string) string {
 	e.t.Helper()
@@ -301,7 +310,7 @@ func TestTeamMembersInvitationsAndAudit(t *testing.T) {
 // Seats on Plan and billing: a per-seat plan needs seats, its limits are one seat's times
 // them, and a team cannot move to fewer seats than it has people.
 func TestPlanSeats(t *testing.T) {
-	w := newTeamWorld(t)
+	w := newTeamWorldOf(t, sixSeatModules)
 	o := w.owner
 	p := o.call(http.MethodGet, "/api/plan", "", http.StatusOK)
 	conform(t, o.doc, "PlanInfo", p)
@@ -316,7 +325,41 @@ func TestPlanSeats(t *testing.T) {
 	o.refuse(http.MethodPost, "/api/plan/change", `{"plan":"pro","interval":"month","seats":2}`, http.StatusBadRequest, "invalid_input", "seats")
 	o.refuse(http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":2}`, http.StatusConflict, "downgrade_refused", "")
 	o.refuse(http.MethodPost, "/api/plan/change", `{"plan":"pro","interval":"month"}`, http.StatusConflict, "downgrade_refused", "")
-	o.call(http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":5}`, http.StatusAccepted)
+	r := o.do(http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":7}`)
+	if r.status != http.StatusBadRequest || r.body.Error.Path != "seats" || r.body.Error.Message != "Choose from 2 to 6 seats." || len(w.fb.changes) != 0 {
+		t.Errorf("more seats than the plan sells = %d %s, changes %q", r.status, r.raw, w.fb.changes)
+	}
+	if team := p["plans"].([]any)[2].(map[string]any); team["min_seats"] != float64(2) || team["max_seats"] != float64(6) {
+		t.Errorf("team terms = %v, want 2 to 6 seats", team)
+	}
+	o.call(http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":6}`, http.StatusAccepted)
+}
+
+// A team with the most seats its plan sells cannot grow: an invitation is refused with what
+// to do, and the billing module, which could only fail, is not asked. That holds before the
+// billing service has reported the last seats bought, and a seat freed can be filled again.
+func TestInvitationPastTheMostSeats(t *testing.T) {
+	w := newTeamWorldOf(t, sixSeatModules)
+	o := w.owner
+	var last map[string]any
+	for _, who := range []string{"d", "e", "f"} {
+		last = o.call(http.MethodPost, "/api/invitations", `{"email":"`+who+`@team.test","role":"member"}`, http.StatusCreated)["invitation"].(map[string]any)
+	}
+	asked, sent := len(w.fb.changes), len(w.ft.invited)
+	r := o.do(http.MethodPost, "/api/invitations", `{"email":"g@team.test","role":"member"}`)
+	if want := "Your plan has 6 seats, the most it can have, and all of them are taken by members and invitations waiting. Revoke an invitation or remove a member first. Need more than 6 seats? Write to support@mailrules.app."; r.status != http.StatusConflict || r.body.Error.Code != "seat_limit" || r.body.Error.Message != want {
+		t.Fatalf("invitation past the most seats = %d %s, want %q", r.status, r.raw, want)
+	}
+	if len(w.fb.changes) != asked || len(w.ft.invited) != sent {
+		t.Errorf("the billing module was asked %q and %d invitations were sent; want neither", w.fb.changes[asked:], len(w.ft.invited)-sent)
+	}
+	s := o.call(http.MethodGet, "/api/members", "", http.StatusOK)["seats"].(map[string]any)
+	conform(t, o.doc, "Seats", s)
+	if s["used"] != float64(6) || s["max"] != float64(6) {
+		t.Errorf("seats = %v, want 6 used of at most 6", s)
+	}
+	o.call(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(id(last["id"]), 10), "", http.StatusNoContent)
+	o.call(http.MethodPost, "/api/invitations", `{"email":"g@team.test","role":"member"}`, http.StatusCreated)
 }
 
 // One count of seats on every screen (MAI-249): the members still in the team and the
@@ -535,5 +578,6 @@ func TestSelfHostIsOwner(t *testing.T) {
 		t.Errorf("self-host admin = %v, want an owner", u)
 	}
 	e.refuse(http.MethodGet, "/api/members", "", http.StatusNotFound, "not_available", "")
+	e.refuse(http.MethodPost, "/api/invitations", `{"email":"a@team.test","role":"member"}`, http.StatusNotFound, "not_available", "")
 	e.refuse(http.MethodGet, "/api/audit", "", http.StatusNotFound, "not_available", "")
 }
