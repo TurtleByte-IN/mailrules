@@ -126,8 +126,12 @@ func TestWakeRunsTheRetryJobNow(t *testing.T) {
 	e.sup.Wake()
 	e.sup.Wake() // asking twice does not block
 	stop := e.run(t)
-	defer stop()
 	eventually(t, "the email due before the start", func() bool { return e.state(t, before) == store.StateActed })
+	// The job looks once more before it rests; a new supervisor, never woken, is at rest.
+	stop()
+	stop = e.run(t)
+	defer stop()
+	e.goesLive(t)
 
 	e.fail(t, after)
 	time.Sleep(50 * time.Millisecond)
