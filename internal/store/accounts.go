@@ -224,16 +224,18 @@ func (s *Store) TenantAccounts(ctx context.Context, tenantID int64) ([]Account, 
 }
 
 // PlacedAccounts lists the tenant's accounts that take one of its plan's mailbox places,
-// oldest first: every one but a removed or forgotten person's, whose secret is gone and whose
-// removal waits. Nobody in the team can remove those, so they hold no place, as the person
-// holds no seat (SeatsUsed). For checks and counts, as TenantAccounts.
+// oldest first: every one but those of a person who is gone for good (RemoveMember,
+// DeleteOwnAccount), which only wait for their removal and which nobody in the team can
+// remove. A person whose sign-in was deleted (ForgetIdentity) may sign in again and have their
+// mailboxes back, so those keep their places. For checks and counts, as TenantAccounts.
 func (s *Store) PlacedAccounts(ctx context.Context, tenantID int64) ([]Account, error) {
 	ctx = WithTenant(ctx, tenantID)
 	return s.listAccounts(ctx, `SELECT `+accountCols+` FROM accounts a WHERE a.tenant_id = ? AND `+placedAccounts+` ORDER BY a.id`, tenantID)
 }
 
-// placedAccounts is the condition that an accounts row takes a mailbox place (PlacedAccounts).
-const placedAccounts = `user_id NOT IN (SELECT user_id FROM forgotten)`
+// placedAccounts is the condition that an accounts row takes a mailbox place (PlacedAccounts):
+// a forgotten user without an identity can never come back.
+const placedAccounts = `user_id NOT IN (SELECT user_id FROM forgotten WHERE user_id NOT IN (SELECT user_id FROM identities))`
 
 func (s *Store) listAccounts(ctx context.Context, query string, args ...any) ([]Account, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
