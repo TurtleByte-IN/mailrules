@@ -35,10 +35,10 @@ func (e *MailboxLimitError) Error() string {
 func (e *MailboxLimitError) Is(target error) bool { return target == ErrMailboxLimit }
 
 // CreateAccountWithin is CreateAccount for a tenant that may have at most max mailboxes
-// (NoLimit: any number). The count and the insert are one write transaction, which holds the
-// database's write lock (on Postgres, the tenant's) from its start, so two mailboxes added at
-// once cannot both take the last place. A tenant at or over max gets a *MailboxLimitError and
-// nothing is stored.
+// (NoLimit: any number), counted as PlacedAccounts lists them. The count and the insert are
+// one write transaction, which holds the database's write lock (on Postgres, the tenant's)
+// from its start, so two mailboxes added at once cannot both take the last place. A tenant at
+// or over max gets a *MailboxLimitError and nothing is stored.
 func (s *Store) CreateAccountWithin(ctx context.Context, a Account, secret string, max int) (Account, error) {
 	ctx = s.tenantFor(ctx, ofUser, a.UserID)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -49,7 +49,7 @@ func (s *Store) CreateAccountWithin(ctx context.Context, a Account, secret strin
 	if max >= 0 {
 		var n int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM accounts WHERE tenant_id = (SELECT tenant_id FROM users WHERE id = ?)`, a.UserID).Scan(&n); err != nil {
+			`SELECT COUNT(*) FROM accounts WHERE tenant_id = (SELECT tenant_id FROM users WHERE id = ?) AND `+placedAccounts, a.UserID).Scan(&n); err != nil {
 			return Account{}, fmt.Errorf("create account: count mailboxes: %w", err)
 		}
 		if n >= max {

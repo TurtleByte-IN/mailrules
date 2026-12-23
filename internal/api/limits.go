@@ -95,7 +95,7 @@ func (s *server) mailboxRoomFor(ctx context.Context, tenantID int64) (int, error
 	if err != nil || l.Mailboxes < 0 {
 		return l.Mailboxes, err
 	}
-	have, err := s.store.TenantAccounts(ctx, tenantID)
+	have, err := s.store.PlacedAccounts(ctx, tenantID)
 	if err != nil {
 		return 0, err
 	}
@@ -148,7 +148,7 @@ func (s *server) handleLimits(w http.ResponseWriter, r *http.Request) {
 		out.UpgradeURL = &upgrade
 	}
 	if l.Mailboxes >= 0 {
-		have, err := s.store.TenantAccounts(ctx, v.TenantID)
+		have, err := s.store.PlacedAccounts(ctx, v.TenantID)
 		if err != nil {
 			internalError(w, r, err)
 			return

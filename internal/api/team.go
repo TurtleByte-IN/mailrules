@@ -85,6 +85,28 @@ func (s *server) teamOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// teamOrEnded is teamOnly, but also serves h to an Owner whose plan has ended: they see who
+// is in the team and take people and invitations out of it, so that it fits a smaller plan.
+// Nothing else of the team is served to an ended plan.
+func (s *server) teamOrEnded(h http.HandlerFunc) http.HandlerFunc {
+	gated := s.teamOnly(h)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.team() == nil || s.billing() == nil || !allowed(r, store.RoleOwner) {
+			gated(w, r)
+			return
+		}
+		p, err := s.store.TenantPlan(r.Context(), viewer(r).TenantID, s.now().Unix())
+		switch {
+		case err != nil:
+			internalError(w, r, err)
+		case p.Ended():
+			h(w, r)
+		default:
+			gated(w, r)
+		}
+	}
+}
+
 // seatLimit is how many people a tenant on a plan may have, for the store's checks; nil in
 // a build that sells no plans.
 func (s *server) seatLimit() store.SeatLimit {

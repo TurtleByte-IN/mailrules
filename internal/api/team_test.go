@@ -581,3 +581,80 @@ func TestSelfHostIsOwner(t *testing.T) {
 	e.refuse(http.MethodPost, "/api/invitations", `{"email":"a@team.test","role":"member"}`, http.StatusNotFound, "not_available", "")
 	e.refuse(http.MethodGet, "/api/audit", "", http.StatusNotFound, "not_available", "")
 }
+
+// A Team plan that ended with people still in it (MAI-376): its Owner, and nobody else, makes
+// the team fit a smaller plan and buys it. Nobody goes unless the Owner removes them, and the
+// ended plan gets nothing else back.
+func TestEndedTeamMovesToSmallerPlan(t *testing.T) {
+	w := newTeamWorld(t)
+	o := w.owner
+	invited := o.call(http.MethodPost, "/api/invitations", `{"email":"later@team.test","role":"member"}`, http.StatusCreated)["invitation"].(map[string]any)
+	invitation := "/api/invitations/" + strconv.FormatInt(id(invited["id"]), 10)
+	add := func(b *env, name string) string {
+		a := b.call(http.MethodPost, "/api/accounts", strings.ReplaceAll(accountBody, "me@example.test", name+"@example.test"), http.StatusCreated)
+		return "/api/accounts/" + strconv.FormatInt(id(a["account"].(map[string]any)["id"]), 10)
+	}
+	mine := []string{add(o, "o1"), add(o, "o2"), add(o, "o3"), add(o, "o4")}
+	theirs := add(w.member, "m1")
+	if _, _, err := o.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, o.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	asked := len(w.fb.changes)
+	path := func(role string) string { return "/api/members/" + strconv.FormatInt(w.ids[role], 10) }
+	const pro = `{"plan":"pro","interval":"month"}`
+
+	// The Owner sees who is in the way.
+	p := o.call(http.MethodGet, "/api/plan", "", http.StatusOK)
+	conform(t, o.doc, "PlanInfo", p)
+	if p["seats"] != nil || p["seats_used"] != float64(4) {
+		t.Errorf("ended plan: seats %v, seats_used %v; want none and 4", p["seats"], p["seats_used"])
+	}
+	if l := o.call(http.MethodGet, "/api/members", "", http.StatusOK)["members"].([]any); len(l) != 3 {
+		t.Errorf("members = %v, want all 3 still there", l)
+	}
+	if l := o.call(http.MethodGet, "/api/invitations", "", http.StatusOK)["invitations"].([]any); len(l) != 1 {
+		t.Errorf("invitations = %v", l)
+	}
+	o.refuse(http.MethodPost, "/api/plan/checkout", pro, http.StatusConflict, "downgrade_refused", "")
+
+	// Nobody else may take anyone or anything away.
+	if p := w.admin.call(http.MethodGet, "/api/plan", "", http.StatusOK); p["seats_used"] != nil {
+		t.Errorf("seats_used an Admin sees = %v", p["seats_used"])
+	}
+	w.admin.refuse(http.MethodGet, "/api/members", "", http.StatusForbidden, "plan_required", "")
+	w.admin.refuse(http.MethodDelete, path("member"), "", http.StatusForbidden, "plan_ended", "")
+	w.admin.refuse(http.MethodDelete, invitation, "", http.StatusForbidden, "plan_ended", "")
+	w.member.refuse(http.MethodDelete, theirs, "", http.StatusForbidden, "plan_ended", "")
+
+	// The ended plan gives the Owner nothing else.
+	for _, c := range []struct{ method, path, body, code string }{
+		{http.MethodPost, "/api/invitations", `{"email":"new@team.test","role":"member"}`, "plan_ended"},
+		{http.MethodPatch, path("member"), `{"role":"admin"}`, "plan_ended"},
+		{http.MethodPatch, mine[0], `{"label":"x"}`, "plan_ended"},
+		{http.MethodPost, "/api/accounts", accountBody, "plan_ended"},
+		{http.MethodGet, "/api/audit", "", "plan_required"},
+	} {
+		o.refuse(c.method, c.path, c.body, http.StatusForbidden, c.code, "")
+	}
+	if f := o.call(http.MethodGet, "/api/settings", "", http.StatusOK)["features"].(map[string]any); f["team"] != false {
+		t.Errorf("features.team of an ended plan = %v", f["team"])
+	}
+
+	// The Owner removes them; the removed member's mailbox, waiting for its deletion, is not
+	// in the way, but the Owner's own fourth is until they remove it.
+	o.call(http.MethodDelete, path("member"), "", http.StatusNoContent)
+	o.call(http.MethodDelete, path("admin"), "", http.StatusNoContent)
+	o.call(http.MethodDelete, invitation, "", http.StatusNoContent)
+	r := o.do(http.MethodPost, "/api/plan/checkout", pro)
+	if r.status != http.StatusConflict || !strings.Contains(r.body.Error.Message, "and 4 are connected") || strings.Contains(r.body.Error.Message, "m1@") {
+		t.Errorf("checkout with a mailbox too many = %d %s", r.status, r.raw)
+	}
+	o.call(http.MethodDelete, mine[3], "", http.StatusNoContent)
+	o.call(http.MethodPost, "/api/plan/checkout", pro, http.StatusOK)
+	if len(w.fb.checkouts) != 1 || w.fb.checkouts[0].Plan != store.PlanPro || w.fb.checkouts[0].Seats != 0 || len(w.fb.changes) != asked {
+		t.Errorf("checkouts = %+v, changes %q; want one for Pro and no change of the ended subscription", w.fb.checkouts, w.fb.changes[asked:])
+	}
+	if p := o.call(http.MethodGet, "/api/plan", "", http.StatusOK); p["plan"] != "ended" || p["seats_used"] != float64(1) {
+		t.Errorf("plan before the purchase is reported = %v", p)
+	}
+}
