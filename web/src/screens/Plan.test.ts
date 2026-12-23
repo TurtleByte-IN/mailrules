@@ -382,11 +382,77 @@ describe('the notice that a purchase is not confirmed yet', () => {
     expect(within(await card('Personal')).getByRole('button', { name: 'Current plan' })).toBeTruthy();
   });
 
-  it('goes when another open tab’s change is what was reported', async () => {
-    const b = await buy(pro(withTeam), 'Personal', 'Switch to Personal');
+  it('stays when a freed seat is reported while a move from Team to Pro waits', async () => {
+    const b = await buy(team({ seats: 5 }), 'Pro', 'Switch to Pro');
     await waitFor(() => expect(notice()).toBeTruthy());
-    b.report(team()); // the other tab moved to Team after this one asked for Personal
+    b.report(team({ seats: 4 }));
+    expect(await screen.findByText(/Your plan has 4 seats/)).toBeTruthy();
+    expect(notice()).toBeTruthy();
+    b.report(pro(withTeam));
     await waitFor(() => expect(notice()).toBeNull());
+  });
+
+  it.each([
+    ['company sign-in waits for the add-on, not for a freed seat', { seats: 4 }, true],
+    ['company sign-in goes with the add-on', { company_sign_in: { allowed: true, add_on: true, included_seats: 10, ends_at: null } }, false],
+  ])('%s', async (_name, over, stays) => {
+    const sold = { ...teamTerms, company_sign_in: { included_seats: 10, prices: { month: '$180 a month', year: '$1,800 a year' } } };
+    const start = team({ seats: 5, plans: [...info().plans, sold], company_sign_in: { allowed: false, add_on: false, included_seats: 10, ends_at: null } });
+    let current = start;
+    daemon(() => current, (call) => (call === 'POST /api/plan/company-sign-in' ? [202, start] : [404]));
+    render(Plan);
+    const section = within(await screen.findByRole('group', { name: 'Company sign-in' }));
+    await fireEvent.click(section.getByRole('button', { name: 'Add company sign-in' }));
+    await waitFor(() => expect(notice()).toBeTruthy());
+    current = { ...start, ...over };
+    dispatch('plan.changed', {});
+    await waitFor(() => expect(plan.value).toEqual(current));
+    expect(!!notice()).toBe(stays);
+  });
+
+  describe('when what is reported is not what was asked for', () => {
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }));
+    afterEach(() => void vi.useRealTimers());
+    const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
+
+    it.each([
+      ['a checkout, with another seat count', ended, 'Team', 'Choose Team', team({ seats: 3 })],
+      ['a change, with another seat count', pro(withTeam), 'Team', 'Switch to Team', team({ seats: 3 })],
+      ['a change, with the plan another tab asked for', pro(withTeam), 'Personal', 'Switch to Personal', team()],
+    ])('does not stay for ever: %s', async (_what, start, name, button, reported) => {
+      const b = await buy(start, name, button);
+      if (!start.subscribed) b.completed();
+      await waitFor(() => expect(notice()).toBeTruthy());
+      b.report(reported);
+      await waitFor(() => expect(plan.value).toEqual(reported));
+      await minutes(4);
+      expect(notice()).toBeTruthy();
+      await minutes(2);
+      expect(notice()).toBeNull();
+    });
+
+    it('stays when the trial ends while a paid checkout is not confirmed', async () => {
+      const b = await buy(info(withTeam), 'Pro', 'Choose Pro');
+      b.completed();
+      await waitFor(() => expect(notice()).toBeTruthy());
+      b.report(ended);
+      await waitFor(() => expect(plan.value).toEqual(ended));
+      await minutes(60);
+      expect(notice()).toBeTruthy();
+      b.report(pro(withTeam));
+      await waitFor(() => expect(notice()).toBeNull());
+    });
+
+    it('a new purchase is not cut short by the one before it', async () => {
+      const b = await buy(team({ seats: 5 }), 'Pro', 'Switch to Pro');
+      await waitFor(() => expect(notice()).toBeTruthy());
+      b.report(team({ seats: 4 }));
+      await waitFor(() => expect(plan.value?.seats).toBe(4));
+      await minutes(4);
+      await fireEvent.click(within(await card('Personal')).getByRole('button', { name: 'Switch to Personal' }));
+      await minutes(2);
+      expect(notice()).toBeTruthy();
+    });
   });
 
   it('goes when the screen is opened again after the report was missed', async () => {
