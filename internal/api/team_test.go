@@ -347,7 +347,7 @@ func TestInvitationPastTheMostSeats(t *testing.T) {
 	}
 	asked, sent := len(w.fb.changes), len(w.ft.invited)
 	r := o.do(http.MethodPost, "/api/invitations", `{"email":"g@team.test","role":"member"}`)
-	if want := "Your plan has 6 seats, the most it can have, and all of them are taken by members and invitations waiting. Revoke an invitation or remove a member first."; r.status != http.StatusConflict || r.body.Error.Code != "seat_limit" || r.body.Error.Message != want {
+	if want := "Your plan has 6 seats, the most it can have, and all of them are taken by members and invitations waiting. Revoke an invitation or remove a member first. Need more than 6 seats? Write to support@mailrules.app."; r.status != http.StatusConflict || r.body.Error.Code != "seat_limit" || r.body.Error.Message != want {
 		t.Fatalf("invitation past the most seats = %d %s, want %q", r.status, r.raw, want)
 	}
 	if len(w.fb.changes) != asked || len(w.ft.invited) != sent {
@@ -578,5 +578,6 @@ func TestSelfHostIsOwner(t *testing.T) {
 		t.Errorf("self-host admin = %v, want an owner", u)
 	}
 	e.refuse(http.MethodGet, "/api/members", "", http.StatusNotFound, "not_available", "")
+	e.refuse(http.MethodPost, "/api/invitations", `{"email":"a@team.test","role":"member"}`, http.StatusNotFound, "not_available", "")
 	e.refuse(http.MethodGet, "/api/audit", "", http.StatusNotFound, "not_available", "")
 }
