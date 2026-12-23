@@ -13,7 +13,7 @@ const invitation = (id: number, email: string, role: Role = 'member'): Invitatio
 const people = [member(1, 'ana@example.com', 'owner'), member(2, 'ben@example.com', 'admin'), member(3, 'cy@example.com', 'member')];
 
 /** A daemon with this team and these seats; `other` answers every call besides the two lists. */
-function daemon(you: number, other: (call: string, body: unknown) => [number, unknown?] = () => [404], seats: { used: number; limit: number | null; price: string | null } = { used: 4, limit: 5, price: null }) {
+function daemon(you: number, other: (call: string, body: unknown) => [number, unknown?] = () => [404], seats: { used: number; limit: number | null; max: number | null; price: string | null } = { used: 4, limit: 5, max: null, price: null }) {
   const team = { members: people.map((m) => ({ ...m, you: m.id === you })), seats };
   auth.user = { id: you, email: people[you - 1].email, role: people[you - 1].role };
   return serve((call, body) => {
@@ -93,7 +93,7 @@ describe('an Admin', () => {
   });
 
   it('says an invitation past the paid seats adds one, at its price, and that removing gives it back', async () => {
-    const calls = daemon(2, (call) => (call === 'POST /api/invitations' ? [201, { invitation: invitation(10, 'eve@example.com') }] : [404]), { used: 5, limit: 5, price: '$8 a seat a month' });
+    const calls = daemon(2, (call) => (call === 'POST /api/invitations' ? [201, { invitation: invitation(10, 'eve@example.com') }] : [404]), { used: 5, limit: 5, max: 20, price: '$8 a seat a month' });
     render(Members);
     await list();
     const form = screen.getByRole('button', { name: 'Add a seat and send' }).closest('form')!;
@@ -107,8 +107,16 @@ describe('an Admin', () => {
     await waitFor(() => expect(calls.some((c) => c.call === 'POST /api/invitations')).toBe(true));
   });
 
+  it('offers no more seats once the team has the most its plan sells', async () => {
+    daemon(2, undefined, { used: 20, limit: 20, max: 20, price: '$8 a seat a month' });
+    render(Members);
+    await screen.findByText(/20 of 20 seats used/);
+    expect(screen.queryByRole('button', { name: 'Add a seat and send' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send invitation' }).closest('form')!.textContent).not.toContain('charged now');
+  });
+
   it('says nothing of adding a seat while one is free', async () => {
-    daemon(2, undefined, { used: 4, limit: 5, price: '$8 a seat a month' });
+    daemon(2, undefined, { used: 4, limit: 5, max: 20, price: '$8 a seat a month' });
     render(Members);
     await list();
     expect(screen.getByRole('button', { name: 'Send invitation' }).closest('form')!.textContent).toContain('The invitation takes a seat.');

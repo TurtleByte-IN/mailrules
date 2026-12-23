@@ -34,9 +34,10 @@
   let inviting = $state(false);
   let inviteError = $state('');
   // On a plan sold by the seat (the daemon gives its price), an invitation while every seat is
-  // taken buys one more at once; removing someone or revoking an invitation gives one back.
+  // taken buys one more at once, up to the most the plan sells; removing someone or revoking an
+  // invitation gives one back.
   const perSeat = $derived(team?.seats.price ?? null);
-  const addsSeat = $derived(!!team && perSeat !== null && team.seats.limit !== null && team.seats.used >= team.seats.limit);
+  const addsSeat = $derived(!!team && perSeat !== null && team.seats.limit !== null && team.seats.used >= team.seats.limit && team.seats.used < (team.seats.max ?? Infinity));
 
   async function load() {
     loadError = '';
