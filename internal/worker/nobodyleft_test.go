@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -132,13 +133,18 @@ func TestPlanEndMemberComesBackAfterTheSecretsWent(t *testing.T) {
 	}
 }
 
-// brokenFor fails every email to one address and hands the rest on.
+// brokenFor fails every email to one address, with err or a broken connection, and hands the
+// rest on.
 type brokenFor struct {
 	*mailertest.Sender
 	addr string
+	err  error
 }
 
 func (s brokenFor) Send(ctx context.Context, m mailer.Message) error {
+	if m.To == s.addr && s.err != nil {
+		return s.err
+	}
 	if m.To == s.addr {
 		return errors.New("connection refused")
 	}
@@ -159,7 +165,7 @@ func TestPlanEndBadTenantsHoldUpNobody(t *testing.T) {
 		return u.TenantID
 	}
 	failing, fine := signUp("failing"), signUp("fine")
-	j := w.job(brokenFor{w.sender, "failing@example.com"})
+	j := w.job(brokenFor{w.sender, "failing@example.com", nil})
 	w.now = time.Unix(w.end, 0)
 	warned := func(tenant int64) int {
 		p, err := w.st.EndedPlan(t.Context(), tenant, w.now.Unix())
@@ -225,6 +231,117 @@ func TestTrialReminderNobodyLeftToTell(t *testing.T) {
 		}
 	}
 	if got := subjects(sender); len(got) != 1 || !strings.HasPrefix(got[0], "owner@example.com: Your MailRules trial ends on ") {
+		t.Errorf("sent %q, want the reminder once", got)
+	}
+}
+
+// errNoSuchUser is a mail server's answer to an address that does not exist.
+var errNoSuchUser = fmt.Errorf("550 5.1.1 no such user: %w", mailer.ErrAddress)
+
+const unreachableLine = "nobody in a tenant can be emailed about its plan"
+
+// Members whose addresses take no email are reported once, however many ticks and restarts
+// follow; their plan ends, nothing of theirs is deleted and nobody else waits. Once an address
+// works the warning goes out and the deletion waits its notice (MAI-305).
+func TestPlanEndNoUsableAddress(t *testing.T) {
+	w := newPlanWorld(t)
+	fine, err := w.st.SignInIdentity(t.Context(), store.Identity{Provider: "workos", Subject: "fine",
+		Email: "fine@example.com", Tenant: "org_fine"}, planT0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The team is its owner alone, whose address is bad from the trial reminder on.
+	if _, err := w.st.ForgetIdentity(t.Context(), "workos", "user_mate", planT0+day); err != nil {
+		t.Fatal(err)
+	}
+	log := captureLog(t)
+	bad := brokenFor{w.sender, "owner@example.com", errNoSuchUser}
+	for _, d := range []float64{-3, -1, 0, 23, 30, 83, 90, 200} {
+		w.at(t, w.job(bad), d) // a new job each time: a restart
+		if d < 0 {
+			continue
+		}
+		if p := w.plan(t); !p.Ended() || p.Warned != 0 || p.SecretsDeleted || !w.teamExists(t) {
+			t.Fatalf("day %v: plan = %+v; want it ended, unwarned, with everything kept", d, p)
+		}
+		if w.running(w.teamBoxes[0].ID) {
+			t.Fatalf("day %v: the team's mailbox runs", d)
+		}
+	}
+	if s := log.String(); strings.Count(s, "level=ERROR") != 1 || strings.Count(s, unreachableLine) != 1 ||
+		strings.Contains(s, "level=WARN") || strings.Contains(s, "example.com") {
+		t.Errorf("log = %s\nwant the team reported once, without an address", s)
+	}
+	if _, err := w.st.TenantPlan(t.Context(), fine.TenantID, w.now.Unix()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the other tenant: %v, want it warned and removed on its days", err)
+	}
+	before := len(w.sender.Sent())
+	w.at(t, w.job(w.sender), 201)
+	want := "owner@example.com: MailRules will delete your data on " + date(w.end+208*day)
+	if got := subjects(w.sender)[before:]; !slices.Equal(got, []string{want}) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+	w.at(t, w.job(w.sender), 207.9)
+	if w.secretsKept(t) != 1 || !w.teamExists(t) {
+		t.Fatal("something was deleted sooner than the notice the warning gave")
+	}
+	w.at(t, w.job(w.sender), 208)
+	if w.teamExists(t) {
+		t.Error("the team was not removed after the notice")
+	}
+}
+
+// secretsKept counts the team's mailboxes that still have their password.
+func (w *planWorld) secretsKept(t *testing.T) (n int) {
+	t.Helper()
+	for _, a := range w.teamBoxes {
+		if _, err := w.st.AccountSecret(t.Context(), a.ID); err == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// Addresses that fail again after a warning was delivered are reported again; one member's bad
+// address with another's failed send is a failure of the job, tried again and reported.
+func TestPlanEndAddressesFailAgain(t *testing.T) {
+	w := newPlanWorld(t)
+	log := captureLog(t)
+	reports := func() int { return strings.Count(log.String(), unreachableLine) }
+	w.sender.SetErr(errNoSuchUser)
+	w.at(t, w.job(w.sender), 0)
+	w.sender.SetErr(nil)
+	w.at(t, w.job(w.sender), 1)
+	if p := w.plan(t); p.Warned != 1 || reports() != 1 {
+		t.Fatalf("warned %d, reported %d times; want 1 and 1", p.Warned, reports())
+	}
+	w.sender.SetErr(errNoSuchUser)
+	w.at(t, w.job(w.sender), 23)
+	if reports() != 2 {
+		t.Errorf("reported %d times, want again after a delivered warning", reports())
+	}
+	w.sender.SetErr(errors.New("connection refused"))
+	mixed := w.job(brokenFor{w.sender, "owner@example.com", errNoSuchUser})
+	for range 2 {
+		if _, err := mixed.Once(t.Context()); err == nil || !strings.Contains(err.Error(), "connection refused") {
+			t.Fatalf("err = %v, want the failed send every time", err)
+		}
+	}
+}
+
+// An owner whose address takes no email is reported once by the trial reminder too, and
+// reminded once it does.
+func TestTrialReminderNoUsableAddress(t *testing.T) {
+	w := newPlanWorld(t)
+	log := captureLog(t)
+	bad := brokenFor{w.sender, "owner@example.com", errNoSuchUser}
+	w.at(t, w.job(bad), -3)
+	w.at(t, w.job(bad), -2)
+	if s := log.String(); strings.Count(s, "level=ERROR") != 1 || !strings.Contains(s, unreachableLine) || strings.Contains(s, "level=WARN") {
+		t.Errorf("log = %s\nwant it reported once", s)
+	}
+	w.at(t, w.job(w.sender), -1)
+	if got := subjects(w.sender); len(got) != 1 || !strings.HasPrefix(got[0], "owner@example.com: Your MailRules trial ends on ") {
 		t.Errorf("sent %q, want the reminder once", got)
 	}
 }

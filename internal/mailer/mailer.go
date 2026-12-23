@@ -35,7 +35,8 @@ var (
 	ErrTLS = errors.New("the TLS handshake with the mail server failed")
 	// ErrRefused means the server refused the sender, the recipient or the message.
 	ErrRefused = errors.New("the mail server refused the email")
-	// ErrAddress means an address in the message cannot be used.
+	// ErrAddress means an address in the message cannot be used: it is not one, or the server
+	// refused the recipient as an address that does not exist (then ErrRefused too).
 	ErrAddress = errors.New("not a usable email address")
 )
 
@@ -139,7 +140,7 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 		return fmt.Errorf("send email: sender: %w", wrap(ctx, err))
 	}
 	if err := c.Rcpt(to.Address); err != nil {
-		return fmt.Errorf("send email: recipient: %w", wrap(ctx, err))
+		return fmt.Errorf("send email: recipient: %w", recipient(err, wrap(ctx, err)))
 	}
 	w, err := c.Data()
 	if err != nil {
@@ -225,6 +226,30 @@ func wrap(ctx context.Context, err error) error {
 		return fmt.Errorf("%w: %w", ErrConnection, err)
 	}
 }
+
+// noSuchAddress are the enhanced status codes (RFC 3463, RFC 7505) that say the recipient's
+// address itself is bad: no such mailbox, no such domain, bad syntax, moved away, a domain
+// that takes no mail. A refusal for any other reason (relaying, policy, a full mailbox) is not
+// about the address.
+var noSuchAddress = []string{"5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10"}
+
+// recipient is wrapped, the wrap of err, the server's answer to a recipient; it is ErrAddress
+// too when that answer says the address does not exist.
+func recipient(err, wrapped error) error {
+	var tp *textproto.Error
+	if errors.As(err, &tp) && tp.Code >= 500 {
+		if code, _, _ := strings.Cut(tp.Msg, " "); slices.Contains(noSuchAddress, code) {
+			return badRecipient{wrapped}
+		}
+	}
+	return wrapped
+}
+
+// badRecipient is a refusal that is ErrAddress too, and reads as it did.
+type badRecipient struct{ error }
+
+func (b badRecipient) Unwrap() error        { return b.error }
+func (b badRecipient) Is(target error) bool { return target == ErrAddress }
 
 // loginAuth is the LOGIN mechanism: the user name, then the password, each asked for. Like
 // smtp.PlainAuth it sends nothing over a connection that is not encrypted, except to this machine.

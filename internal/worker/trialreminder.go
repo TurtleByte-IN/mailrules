@@ -40,7 +40,8 @@ func (j PlanEnd) remindTrials(ctx context.Context, now time.Time) (int, error) {
 // recorded once at least one owner got it. A tenant gone or with a plan bought meanwhile
 // is passed over, and so is one with no owner left to tell (every member deleted their
 // sign-in), which is reminded if an owner signs in again before the trial ends. When no owner
-// got it, it returns an error and is tried again next tick.
+// got it, it is tried again next tick: with an error, or, when none of their addresses can
+// take an email, reported once (unreachable).
 func (j PlanEnd) remindTrial(ctx context.Context, tenantID int64, now time.Time) (bool, error) {
 	p, err := j.Store.TenantPlan(ctx, tenantID, now.Unix())
 	if errors.Is(err, store.ErrNotFound) {
@@ -60,30 +61,18 @@ func (j PlanEnd) remindTrial(ctx context.Context, tenantID int64, now time.Time)
 	if err != nil {
 		return false, err
 	}
-	sent := 0
-	var errs []error
-	for _, addr := range to {
-		msg.To = addr
-		switch err := j.Sender.Send(ctx, msg); {
-		case err == nil:
-			sent++
-		case errors.Is(err, mailer.ErrAddress):
-			slog.WarnContext(ctx, "an owner's address cannot take the trial reminder", "tenant_id", tenantID)
-		default:
-			errs = append(errs, err)
-		}
-	}
-	if sent == 0 {
+	got, unusable, errs := j.sendAll(ctx, to, msg)
+	if got == 0 {
 		if len(errs) == 0 {
-			return false, errors.New("send trial reminder: no owner could be sent it")
+			return false, j.unreachable(ctx, tenantID, p.TrialEnd)
 		}
 		return false, fmt.Errorf("send trial reminder: %w", errors.Join(errs...))
 	}
 	if err := j.Store.TrialReminded(ctx, tenantID, now.Unix()); err != nil {
 		return false, err
 	}
-	slog.InfoContext(ctx, "sent the trial reminder", "tenant_id", tenantID, "owners", sent, "failed", len(errs))
-	return true, nil
+	slog.InfoContext(ctx, "sent the trial reminder", "tenant_id", tenantID, "owners", got, "unusable_addresses", unusable, "failed", len(errs))
+	return true, j.Store.Reachable(ctx, tenantID)
 }
 
 // trialReminder renders the reminder, sent at now, that the trial ending at end ends soon.

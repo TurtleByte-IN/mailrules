@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 )
 
 // What a mailbox shows once the end-of-plan job deleted its secret (DeleteTenantSecrets). A
@@ -266,4 +267,38 @@ func (s *Store) TenantEmails(ctx context.Context, tenantID int64) ([]string, err
 		return nil, fmt.Errorf("list tenant emails: %w", err)
 	}
 	return out, nil
+}
+
+// settingPlanUnreachable is the tenant's setting that holds the end, unix seconds, of the
+// trial or plan about which it was reported that no address can take an email
+// (ReportUnreachable). It is the daemon's own: no route shows or changes it.
+const settingPlanUnreachable = "plan_unreachable"
+
+// ReportUnreachable records that none of the tenant's addresses can take the emails about the
+// trial or plan that ends, or ended, at end, and reports whether the caller is the first to
+// say so and is to report it: false when it was recorded for the same end before, by this
+// daemon or another, before a restart or after.
+func (s *Store) ReportUnreachable(ctx context.Context, tenantID, end int64) (bool, error) {
+	ctx = WithTenant(ctx, tenantID)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?)
+		ON CONFLICT (tenant_id, key) DO UPDATE SET value = excluded.value WHERE settings.value != excluded.value`,
+		tenantID, settingPlanUnreachable, strconv.FormatInt(end, 10))
+	if err != nil {
+		return false, fmt.Errorf("record an unreachable tenant: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("record an unreachable tenant: %w", err)
+	}
+	return n == 1, nil
+}
+
+// Reachable clears what ReportUnreachable recorded, once an email reached the tenant: should
+// its addresses fail again, that is reported again.
+func (s *Store) Reachable(ctx context.Context, tenantID int64) error {
+	ctx = WithTenant(ctx, tenantID)
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE tenant_id = ? AND key = ?`, tenantID, settingPlanUnreachable); err != nil {
+		return fmt.Errorf("clear an unreachable tenant: %w", err)
+	}
+	return nil
 }

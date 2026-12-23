@@ -48,7 +48,10 @@ const (
 // A tenant with nobody left to tell (every member deleted their sign-in, store.TenantEmails)
 // is not a failure: it is sent nothing, and its deletions come on their days without a
 // warning. Nothing is recorded as sent, so when one of them signs in again while they still
-// can, the latest warning due goes to them and the deletions wait its notice again.
+// can, the latest warning due goes to them and the deletions wait its notice again. A tenant
+// with members none of whose addresses can take an email is different: they were never warned,
+// so nothing of theirs is deleted. That is reported once (unreachable), and the warning is
+// tried again until an address takes it.
 type PlanEnd struct {
 	Store *store.Store
 	// Stop stops an account's supervisor and waits until it has; stopping one that is not
@@ -137,14 +140,18 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 			return steps, err
 		}
 		if len(to) > 0 {
-			if err := j.warn(ctx, tenantID, to, p.PlanState, due, now); err != nil {
-				return steps, err
+			ok, err := j.warn(ctx, tenantID, to, p.PlanState, due, now)
+			if err != nil || !ok {
+				return steps, err // no deletion either: one waits for the warning
 			}
 			if err := j.Store.PlanWarned(ctx, tenantID, p.EndedAt, due, at); err != nil {
 				return steps, err
 			}
 			p.Warned, p.WarnedAt = due, at
 			steps++
+			if err := j.Store.Reachable(ctx, tenantID); err != nil {
+				return steps, err
+			}
 		}
 	}
 	// announced is whether warning n went out NoticeDays ago or more, or there is nobody left
@@ -237,39 +244,59 @@ func dueWarning(endedAt, now int64) int {
 	return 0
 }
 
-// warn sends warning n to to, the tenant's members (at least one). It counts as given once at
-// least one member got it; an address that cannot be used is passed over. When nobody got it
-// (no mail server, every send failed), it returns an error and the warning is tried again
-// next tick: the schedule waits, and no deletion comes before a delivered warning.
-func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []string, p store.PlanState, n int, now time.Time) error {
+// warn sends warning n to to, the tenant's members (at least one), and reports whether at
+// least one got it, which is when it counts as given. When none of their addresses can take
+// it, that is reported once (unreachable) and is no error. When nobody got it for any other
+// reason (no mail server, a send that failed), it returns an error. Either way the warning is
+// tried again next tick and the schedule waits: no deletion comes before a delivered warning.
+func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []string, p store.PlanState, n int, now time.Time) (bool, error) {
 	if j.Sender == nil {
-		return fmt.Errorf("send end-of-plan warning %d: no mail server is set (MAILRULES_SMTP_*)", n)
+		return false, fmt.Errorf("send end-of-plan warning %d: no mail server is set (MAILRULES_SMTP_*)", n)
 	}
 	msg, err := warning(p, n, now, j.PublicURL)
 	if err != nil {
-		return err
+		return false, err
 	}
-	sent := 0
-	var errs []error
+	got, unusable, errs := j.sendAll(ctx, to, msg)
+	switch {
+	case got > 0:
+		// Some got it: the rest are not sent the same warning again and again.
+		slog.InfoContext(ctx, "sent an end-of-plan warning", "tenant_id", tenantID, "warning", n, "members", got,
+			"unusable_addresses", unusable, "failed", len(errs))
+		return true, nil
+	case len(errs) > 0:
+		return false, fmt.Errorf("send end-of-plan warning %d: %w", n, errors.Join(errs...))
+	}
+	return false, j.unreachable(ctx, tenantID, p.EndedAt)
+}
+
+// sendAll sends msg to each address, and returns how many got it, how many addresses cannot
+// be used (mailer.ErrAddress), and the other failures.
+func (j PlanEnd) sendAll(ctx context.Context, to []string, msg mailer.Message) (got, unusable int, errs []error) {
 	for _, addr := range to {
 		msg.To = addr
 		switch err := j.Sender.Send(ctx, msg); {
 		case err == nil:
-			sent++
+			got++
 		case errors.Is(err, mailer.ErrAddress):
-			slog.WarnContext(ctx, "a member's address cannot take the end-of-plan warning", "tenant_id", tenantID, "warning", n)
+			unusable++
 		default:
 			errs = append(errs, err)
 		}
 	}
-	// Some got it: the rest are not sent the same warning again and again.
-	if sent == 0 {
-		if len(errs) == 0 {
-			return fmt.Errorf("send end-of-plan warning %d: no member could be sent it", n)
-		}
-		return fmt.Errorf("send end-of-plan warning %d: %w", n, errors.Join(errs...))
+	return got, unusable, errs
+}
+
+// unreachable reports, once for the trial or plan that ends at end and across restarts
+// (store.ReportUnreachable), that no address of a tenant can take the emails about it. It has
+// a log line of its own, so that it never stands in for the job's failures.
+func (j PlanEnd) unreachable(ctx context.Context, tenantID, end int64) error {
+	first, err := j.Store.ReportUnreachable(ctx, tenantID, end)
+	if err != nil || !first {
+		return err
 	}
-	slog.InfoContext(ctx, "sent an end-of-plan warning", "tenant_id", tenantID, "warning", n, "members", sent, "failed", len(errs))
+	slog.ErrorContext(ctx, "nobody in a tenant can be emailed about its plan: none of their addresses takes email, so its data is kept until one does",
+		"tenant_id", tenantID)
 	return nil
 }
 

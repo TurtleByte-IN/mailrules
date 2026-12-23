@@ -297,25 +297,27 @@ func TestPlanEndBoughtAgain(t *testing.T) {
 
 // A warning nobody got is not recorded, and nothing is deleted until one was delivered: with
 // no mail server, or one that refuses every member's address, the plan stays ended with
-// everything kept, however long it waits. The mailboxes stay stopped.
+// everything kept, however long it waits. The mailboxes stay stopped. Only the addresses are
+// no failure of the job (TestPlanEndNoUsableAddress).
 func TestPlanEndDeletesNothingWithoutADeliveredWarning(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		sender func(w *planWorld) mailer.Sender
+		fails  bool
 	}{
-		{"no mail server", func(*planWorld) mailer.Sender { return nil }},
+		{"no mail server", func(*planWorld) mailer.Sender { return nil }, true},
 		{"every address refused", func(w *planWorld) mailer.Sender {
 			w.sender.SetErr(fmt.Errorf("550 no such user: %w", mailer.ErrAddress))
 			return w.sender
-		}},
+		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newPlanWorld(t)
 			j := w.job(c.sender(w))
 			for _, d := range []float64{0, 23, 30, 83, 90, 200} {
 				w.now = time.Unix(w.end+int64(d*day), 0)
-				if _, err := j.Once(t.Context()); err == nil {
-					t.Fatalf("day %v: an undelivered warning was not reported", d)
+				if _, err := j.Once(t.Context()); (err != nil) != c.fails {
+					t.Fatalf("day %v: err = %v, want a failure: %v", d, err, c.fails)
 				}
 				if p := w.plan(t); p.Warned != 0 || p.SecretsDeleted || w.secretsGone(t) || !w.teamExists(t) {
 					t.Fatalf("day %v: plan = %+v, secrets gone %v, team kept %v; want nothing recorded or deleted", d, p, w.secretsGone(t), w.teamExists(t))
