@@ -297,3 +297,171 @@ describe('company sign-in on the Team plan', () => {
     await waitFor(() => expect(calls.find((x) => x.call === 'POST /api/plan/change')?.body).toEqual({ plan: 'team', interval: 'month', seats: 4 }));
   });
 });
+
+describe('the notice that a purchase is not confirmed yet', () => {
+  const notice = () => screen.queryByText('Waiting for the billing service to confirm…');
+  const withTeam = { plans: [...info().plans, teamTerms] };
+  const ended = info({ plan: 'ended', trial_days_left: null, ended_at: trialEnd, read_only: true, ...withTeam });
+  const team = (over: Partial<PlanInfo> = {}) => pro({ plan: 'team', seats: 2, seats_used: 1, ...withTeam, ...over });
+
+  /** Opens the screen on `start` and buys from the card; `report` changes what the daemon answers and says so. */
+  async function buy(start: PlanInfo, name: string, button: string) {
+    let current = start;
+    daemon(() => current, (call) => (call === 'POST /api/plan/checkout' ? [200, { checkout: {}, script: '/api/m/billing/checkout.js' }] : call === 'POST /api/plan/change' ? [202, start] : [404]));
+    let done: (r: 'completed' | 'closed') => void = () => {};
+    const open = vi.fn((_c: unknown, d: typeof done) => void (done = d));
+    window.mailrulesCheckout = { open } as typeof window.mailrulesCheckout;
+    const screenOf = render(Plan);
+    await fireEvent.click(within(await card(name)).getByRole('button', { name: button }));
+    if (!start.subscribed) {
+      // An earlier test's load of the script is remembered; otherwise it loads now.
+      document.head.querySelector('script')?.dispatchEvent(new Event('load'));
+      await waitFor(() => expect(open).toHaveBeenCalled());
+    }
+    return {
+      screenOf,
+      completed: () => done('completed'),
+      report: (p: PlanInfo) => {
+        current = p;
+        dispatch('plan.changed', {});
+      },
+    };
+  }
+
+  it('never shows when the plan was reported before the checkout said it completed', async () => {
+    const b = await buy(info(), 'Personal', 'Choose Personal');
+    b.report(pro({ plan: 'personal' }));
+    expect(await within(await card('Personal')).findByRole('button', { name: 'Current plan' })).toBeTruthy();
+    b.completed();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notice()).toBeNull();
+  });
+
+  it('stays through a slow webhook and a late report about the old subscription, and goes with the plan bought', async () => {
+    const b = await buy(ended, 'Pro', 'Choose Pro');
+    b.completed();
+    await waitFor(() => expect(notice()).toBeTruthy());
+    b.report({ ...ended });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notice()).toBeTruthy();
+    b.report(pro(withTeam));
+    await waitFor(() => expect(notice()).toBeNull());
+  });
+
+  it.each([
+    ['another period', pro(), pro({ interval: 'year' }), 'Pro', 'Switch to Pro', 'Yearly', ''],
+    ['another seat count', team(), team({ seats: 5 }), 'Team', 'Change seats', '', '5'],
+  ])('goes when the same plan is reported with %s', async (_what, start, next, name, button, period, seats) => {
+    let current = start;
+    daemon(() => current, (call) => (call === 'POST /api/plan/change' ? [202, start] : [404]));
+    render(Plan);
+    const c = await card(name);
+    if (period) await fireEvent.click(screen.getByRole('button', { name: period }));
+    if (seats) await fireEvent.input(within(c).getByLabelText('Seats'), { target: { value: seats } });
+    await fireEvent.click(within(c).getByRole('button', { name: button }));
+    await waitFor(() => expect(notice()).toBeTruthy());
+    current = next;
+    dispatch('plan.changed', {});
+    await waitFor(() => expect(notice()).toBeNull());
+    expect(within(c).getByRole('button', { name: 'Current plan' })).toBeTruthy();
+  });
+
+  it('goes when a change is reported before its own request is answered', async () => {
+    let current = pro();
+    daemon(() => current, (call) => {
+      if (call !== 'POST /api/plan/change') return [404];
+      current = pro({ plan: 'personal' });
+      dispatch('plan.changed', {});
+      return [202, pro()]; // the plan as it was when the daemon was asked
+    });
+    render(Plan);
+    await fireEvent.click(within(await card('Personal')).getByRole('button', { name: 'Switch to Personal' }));
+    expect(await within(await card('Personal')).findByRole('button', { name: 'Current plan' })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notice()).toBeNull();
+    expect(within(await card('Personal')).getByRole('button', { name: 'Current plan' })).toBeTruthy();
+  });
+
+  it('stays when a freed seat is reported while a move from Team to Pro waits', async () => {
+    const b = await buy(team({ seats: 5 }), 'Pro', 'Switch to Pro');
+    await waitFor(() => expect(notice()).toBeTruthy());
+    b.report(team({ seats: 4 }));
+    expect(await screen.findByText(/Your plan has 4 seats/)).toBeTruthy();
+    expect(notice()).toBeTruthy();
+    b.report(pro(withTeam));
+    await waitFor(() => expect(notice()).toBeNull());
+  });
+
+  it.each([
+    ['company sign-in waits for the add-on, not for a freed seat', { seats: 4 }, true],
+    ['company sign-in goes with the add-on', { company_sign_in: { allowed: true, add_on: true, included_seats: 10, ends_at: null } }, false],
+  ])('%s', async (_name, over, stays) => {
+    const sold = { ...teamTerms, company_sign_in: { included_seats: 10, prices: { month: '$180 a month', year: '$1,800 a year' } } };
+    const start = team({ seats: 5, plans: [...info().plans, sold], company_sign_in: { allowed: false, add_on: false, included_seats: 10, ends_at: null } });
+    let current = start;
+    daemon(() => current, (call) => (call === 'POST /api/plan/company-sign-in' ? [202, start] : [404]));
+    render(Plan);
+    const section = within(await screen.findByRole('group', { name: 'Company sign-in' }));
+    await fireEvent.click(section.getByRole('button', { name: 'Add company sign-in' }));
+    await waitFor(() => expect(notice()).toBeTruthy());
+    current = { ...start, ...over };
+    dispatch('plan.changed', {});
+    await waitFor(() => expect(plan.value).toEqual(current));
+    expect(!!notice()).toBe(stays);
+  });
+
+  describe('when what is reported is not what was asked for', () => {
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }));
+    afterEach(() => void vi.useRealTimers());
+    const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
+
+    it.each([
+      ['a checkout, with another seat count', ended, 'Team', 'Choose Team', team({ seats: 3 })],
+      ['a change, with another seat count', pro(withTeam), 'Team', 'Switch to Team', team({ seats: 3 })],
+      ['a change, with the plan another tab asked for', pro(withTeam), 'Personal', 'Switch to Personal', team()],
+    ])('does not stay for ever: %s', async (_what, start, name, button, reported) => {
+      const b = await buy(start, name, button);
+      if (!start.subscribed) b.completed();
+      await waitFor(() => expect(notice()).toBeTruthy());
+      b.report(reported);
+      await waitFor(() => expect(plan.value).toEqual(reported));
+      await minutes(4);
+      expect(notice()).toBeTruthy();
+      await minutes(2);
+      expect(notice()).toBeNull();
+    });
+
+    it('stays when the trial ends while a paid checkout is not confirmed', async () => {
+      const b = await buy(info(withTeam), 'Pro', 'Choose Pro');
+      b.completed();
+      await waitFor(() => expect(notice()).toBeTruthy());
+      b.report(ended);
+      await waitFor(() => expect(plan.value).toEqual(ended));
+      await minutes(60);
+      expect(notice()).toBeTruthy();
+      b.report(pro(withTeam));
+      await waitFor(() => expect(notice()).toBeNull());
+    });
+
+    it('a new purchase is not cut short by the one before it', async () => {
+      const b = await buy(team({ seats: 5 }), 'Pro', 'Switch to Pro');
+      await waitFor(() => expect(notice()).toBeTruthy());
+      b.report(team({ seats: 4 }));
+      await waitFor(() => expect(plan.value?.seats).toBe(4));
+      await minutes(4);
+      await fireEvent.click(within(await card('Personal')).getByRole('button', { name: 'Switch to Personal' }));
+      await minutes(2);
+      expect(notice()).toBeTruthy();
+    });
+  });
+
+  it('goes when the screen is opened again after the report was missed', async () => {
+    const b = await buy(info(), 'Pro', 'Choose Pro');
+    b.completed();
+    await waitFor(() => expect(notice()).toBeTruthy());
+    b.screenOf.unmount();
+    daemon(() => pro());
+    render(Plan);
+    await waitFor(() => expect(notice()).toBeNull());
+  });
+});
