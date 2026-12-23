@@ -38,7 +38,9 @@ func (j PlanEnd) remindTrials(ctx context.Context, now time.Time) (int, error) {
 
 // remindTrial emails the tenant's owners that its trial ends in a few days, once: it is
 // recorded once at least one owner got it. A tenant gone or with a plan bought meanwhile
-// is passed over. When no owner got it, it returns an error and is tried again next tick.
+// is passed over, and so is one with no owner left to tell (every member deleted their
+// sign-in), which is reminded if an owner signs in again before the trial ends. When no owner
+// got it, it returns an error and is tried again next tick.
 func (j PlanEnd) remindTrial(ctx context.Context, tenantID int64, now time.Time) (bool, error) {
 	p, err := j.Store.TenantPlan(ctx, tenantID, now.Unix())
 	if errors.Is(err, store.ErrNotFound) {
@@ -47,12 +49,12 @@ func (j PlanEnd) remindTrial(ctx context.Context, tenantID int64, now time.Time)
 	if err != nil || p.Plan.Plan != store.PlanTrial {
 		return false, err
 	}
+	to, err := j.Store.TenantOwnerEmails(ctx, tenantID)
+	if err != nil || len(to) == 0 {
+		return false, err
+	}
 	if j.Sender == nil {
 		return false, errors.New("send trial reminder: no mail server is set (MAILRULES_SMTP_*)")
-	}
-	to, err := j.Store.TenantOwnerEmails(ctx, tenantID)
-	if err != nil {
-		return false, err
 	}
 	msg, err := trialReminder(p.TrialEnd, now, j.PublicURL)
 	if err != nil {

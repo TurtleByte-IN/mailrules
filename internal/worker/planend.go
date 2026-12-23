@@ -44,6 +44,11 @@ const (
 // announces both when 2 was skipped): a tenant first seen late is warned first, and its
 // deletions wait the notice the warning gives. The dates each warning states are the ones
 // the job will keep to.
+//
+// A tenant with nobody left to tell (every member deleted their sign-in, store.TenantEmails)
+// is not a failure: it is sent nothing, and its deletions come on their days without a
+// warning. Nothing is recorded as sent, so when one of them signs in again while they still
+// can, the latest warning due goes to them and the deletions wait its notice again.
 type PlanEnd struct {
 	Store *store.Store
 	// Stop stops an account's supervisor and waits until it has; stopping one that is not
@@ -122,18 +127,41 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		return 0, err
 	}
 	steps := 0
-	if due := dueWarning(p.EndedAt, at); p.Warned < due {
-		if err := j.warn(ctx, tenantID, p.PlanState, due, now); err != nil {
-			return steps, err
-		}
-		if err := j.Store.PlanWarned(ctx, tenantID, p.EndedAt, due, at); err != nil {
-			return steps, err
-		}
-		p.Warned, p.WarnedAt = due, at
-		steps++
+	due := dueWarning(p.EndedAt, at)
+	if due == 2 && p.SecretsDeleted {
+		due = 1 // what warning 2 announces is done: they went while nobody was left to tell
 	}
-	if !p.SecretsDeleted && at >= secretsAt(p.EndedAt) && p.Warned >= 2 && at >= p.WarnedAt+NoticeDays*day {
+	if p.Warned < due {
+		to, err := j.Store.TenantEmails(ctx, tenantID)
+		if err != nil {
+			return steps, err
+		}
+		if len(to) > 0 {
+			if err := j.warn(ctx, tenantID, to, p.PlanState, due, now); err != nil {
+				return steps, err
+			}
+			if err := j.Store.PlanWarned(ctx, tenantID, p.EndedAt, due, at); err != nil {
+				return steps, err
+			}
+			p.Warned, p.WarnedAt = due, at
+			steps++
+		}
+	}
+	// announced is whether warning n went out NoticeDays ago or more, or there is nobody left
+	// to give it to. It is asked right before a deletion, once the mailboxes have stopped, so
+	// that a member who came back meanwhile is warned first.
+	announced := func(n int) (bool, error) {
+		if p.Warned >= n {
+			return at >= p.WarnedAt+NoticeDays*day, nil
+		}
+		to, err := j.Store.TenantEmails(ctx, tenantID)
+		return err == nil && len(to) == 0, err
+	}
+	if !p.SecretsDeleted && at >= secretsAt(p.EndedAt) {
 		if err := j.stopAll(ctx, tenantID); err != nil {
+			return steps, err
+		}
+		if ok, err := announced(2); err != nil || !ok {
 			return steps, err
 		}
 		ids, err := j.Store.DeleteTenantSecrets(ctx, tenantID, p.EndedAt, at)
@@ -149,8 +177,11 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		slog.InfoContext(ctx, "deleted the secrets of a tenant whose plan ended", "tenant_id", tenantID, "mailboxes", len(ids))
 		steps++
 	}
-	if at >= removeAt(p.EndedAt) && p.Warned >= 3 && at >= p.WarnedAt+NoticeDays*day {
+	if at >= removeAt(p.EndedAt) {
 		if err := j.stopAll(ctx, tenantID); err != nil {
+			return steps, err
+		}
+		if ok, err := announced(3); err != nil || !ok {
 			return steps, err
 		}
 		gone, err := j.Store.RemoveEndedTenant(ctx, tenantID, p.EndedAt, at)
@@ -206,15 +237,11 @@ func dueWarning(endedAt, now int64) int {
 	return 0
 }
 
-// warn sends warning n to every member of the tenant. It counts as given once at least one
-// member got it; an address the mail server refuses is passed over. When nobody got it (no
-// mail server, no member, every send failed), it returns an error and the warning is tried
-// again next tick: the schedule waits, and no deletion comes before a delivered warning.
-func (j PlanEnd) warn(ctx context.Context, tenantID int64, p store.PlanState, n int, now time.Time) error {
-	to, err := j.Store.TenantEmails(ctx, tenantID)
-	if err != nil {
-		return err
-	}
+// warn sends warning n to to, the tenant's members (at least one). It counts as given once at
+// least one member got it; an address that cannot be used is passed over. When nobody got it
+// (no mail server, every send failed), it returns an error and the warning is tried again
+// next tick: the schedule waits, and no deletion comes before a delivered warning.
+func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []string, p store.PlanState, n int, now time.Time) error {
 	if j.Sender == nil {
 		return fmt.Errorf("send end-of-plan warning %d: no mail server is set (MAILRULES_SMTP_*)", n)
 	}
