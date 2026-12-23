@@ -33,7 +33,7 @@ export interface Screen {
 
 // Order and labels follow the prototype nav. Plan and billing shows only in a build that sells plans,
 // and only to an Owner; Add rules not to a Member. Members, not in the prototype, shows only while
-// the plan includes the team.
+// the plan includes the team, and to an Owner whose plan ended with people still in it (Nav).
 const all: Screen[] = [
   { path: '/', label: 'Overview', icon: 'M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z', component: Overview },
   { path: '/activity', label: 'Activity', icon: 'M3 12h4l3 8 4-16 3 8h4', component: Activity },

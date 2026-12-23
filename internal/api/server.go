@@ -107,11 +107,21 @@ type route struct {
 	// role is the least role the signed-in person needs (store.Role*); empty: any member.
 	// what says, for the refusal, what it is needed for.
 	role, what string
+	// shrinks: an Owner may still call it once the tenant's plan has ended (makesRoom).
+	shrinks bool
 }
 
 // need is the route served only to a person whose role is at least role.
 func (r route) need(role, what string) route {
 	r.role, r.what = role, what
+	return r
+}
+
+// makesRoom is the route served to an Owner also while the tenant's plan has ended: it takes
+// a person, an invitation or a mailbox away, and nothing else, so that the team fits a
+// smaller plan.
+func (r route) makesRoom() route {
+	r.shrinks = true
 	return r
 }
 
@@ -142,7 +152,7 @@ func (s *server) routes() []route {
 		on(post, "/api/accounts", s.handleAccountCreate),
 		on(get, "/api/accounts/{id}", s.handleAccount),
 		on(patch, "/api/accounts/{id}", s.handleAccountPatch),
-		on(del, "/api/accounts/{id}", s.handleAccountDelete),
+		on(del, "/api/accounts/{id}", s.handleAccountDelete).makesRoom(),
 		on(post, "/api/accounts/{id}/reconnect", s.handleAccountReconnect),
 		on(post, "/api/accounts/{id}/test", s.handleStoredAccountTest),
 		on(get, "/api/accounts/{id}/folders", s.handleAccountFolders),
@@ -216,12 +226,12 @@ func (s *server) routes() []route {
 
 		// The team: everyone sees who is in it; admins invite, change roles and remove (only
 		// an owner touches an owner: handlers), and download the audit log.
-		on(get, "/api/members", s.teamOnly(s.handleMembers)),
+		on(get, "/api/members", s.teamOrEnded(s.handleMembers)),
 		on(patch, "/api/members/{id}", s.teamOnly(s.handleMemberPatch)).need(admin, toManageMembers),
-		on(del, "/api/members/{id}", s.teamOnly(s.handleMemberDelete)).need(admin, toManageMembers),
-		on(get, "/api/invitations", s.teamOnly(s.handleInvitations)).need(admin, toManageMembers),
+		on(del, "/api/members/{id}", s.teamOrEnded(s.handleMemberDelete)).need(admin, toManageMembers).makesRoom(),
+		on(get, "/api/invitations", s.teamOrEnded(s.handleInvitations)).need(admin, toManageMembers),
 		on(post, "/api/invitations", s.teamOnly(s.handleInvitationCreate)).need(admin, toManageMembers),
-		on(del, "/api/invitations/{id}", s.teamOnly(s.handleInvitationDelete)).need(admin, toManageMembers),
+		on(del, "/api/invitations/{id}", s.teamOrEnded(s.handleInvitationDelete)).need(admin, toManageMembers).makesRoom(),
 		on(get, "/api/audit", s.teamOnly(s.handleAudit)).need(admin, toSeeAudit),
 
 		// Company sign-in: an owner or admin sees how it stands and opens the sign-in service's
@@ -276,14 +286,14 @@ func NewHandler(o Options) http.Handler {
 	} else {
 		mux.Handle("GET /metrics", s.Metrics.Handler())
 	}
-	// A tenant whose plan has ended changes nothing but its plan (readOnly). A route that
-	// needs a role refuses anyone with less first (requireRole).
+	// A tenant whose plan has ended changes nothing but its plan, and what an Owner takes
+	// away to fit a smaller one (readOnly). A route that needs a role refuses anyone with less first (requireRole).
 	for _, r := range s.routes() {
 		var h http.Handler = r.handler
 		if !r.public {
 			inner := r.handler
 			if !readOnlyExempt(r.path) {
-				inner = s.readOnly(r.handler).ServeHTTP
+				inner = s.readOnly(r.shrinks, r.handler).ServeHTTP
 			}
 			if r.role != "" {
 				inner = s.requireRole(r.role, r.what, inner)

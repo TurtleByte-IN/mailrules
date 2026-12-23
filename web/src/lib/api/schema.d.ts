@@ -207,7 +207,7 @@ export interface paths {
         post?: never;
         /**
          * Disconnect a mailbox and wipe everything stored about it
-         * @description Stops watching, then deletes the account with its password, folders, contacts, messages, decisions and actions. Nothing in the mailbox is touched. Every user's rules are kept, in the same transaction - a rule for this mailbox only is switched off, set to no mailbox and marked `mailbox_removed`; an `account` condition naming it is rewritten so the rule does what it did on the other mailboxes, and a rule that could then never act is switched off and marked instead, with this mailbox taken out of its conditions. Each such edit raises the rule's `version`.
+         * @description Stops watching, then deletes the account with its password, folders, contacts, messages, decisions and actions. Nothing in the mailbox is touched. Every user's rules are kept, in the same transaction - a rule for this mailbox only is switched off, set to no mailbox and marked `mailbox_removed`; an `account` condition naming it is rewritten so the rule does what it did on the other mailboxes, and a rule that could then never act is switched off and marked instead, with this mailbox taken out of its conditions. Each such edit raises the rule's `version`. An Owner may do this while the plan has ended.
          */
         delete: operations["deleteAccount"];
         options?: never;
@@ -1636,7 +1636,8 @@ export interface paths {
         /**
          * The people in the team, and its seats
          * @description Works with a module that invites people (`x-module`: the hosted build), for a tenant
-         *     whose plan includes the team (`features.team`; 403 `plan_required` otherwise). Every
+         *     whose plan includes the team (`features.team`; 403 `plan_required` otherwise), and for
+         *     an Owner whose plan has ended, who may remove people to fit a smaller plan. Every
          *     member sees who is in the team. `seats` counts the members still in the team and the
          *     invitations waiting (a removed member counts on no screen) against what the plan
          *     allows: the same count as `seats_used` on GET /api/plan and the downgrade check.
@@ -1676,7 +1677,8 @@ export interface paths {
          *     A person the sign-in service did not make cannot be removed (409 `not_removable`).
          *     Their seat is free at once; on a plan sold by the seat the daemon then has the billing
          *     service lower the paid seats to those used (never below `min_seats`), credited on the
-         *     next bill, retrying until it agrees. Recorded in the audit log.
+         *     next bill, retrying until it agrees. An Owner may do this while the plan has ended.
+         *     Recorded in the audit log.
          */
         delete: operations["removeMember"];
         options?: never;
@@ -1699,7 +1701,7 @@ export interface paths {
         };
         /**
          * The invitations waiting
-         * @description Those not yet used or expired, oldest first. Each holds a seat.
+         * @description Those not yet used or expired, oldest first. Each holds a seat. An Owner sees them while the plan has ended too.
          */
         get: operations["listInvitations"];
         put?: never;
@@ -1740,7 +1742,7 @@ export interface paths {
         post?: never;
         /**
          * Revoke an invitation
-         * @description It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. Recorded in the audit log.
+         * @description It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. An Owner may do this while the plan has ended. Recorded in the audit log.
          */
         delete: operations["revokeInvitation"];
         options?: never;
@@ -3176,7 +3178,7 @@ export interface components {
             period_end: number | null;
             /** @description The seats bought of a plan sold by the seat (Team), while it runs; null otherwise */
             seats: number | null;
-            /** @description With `seats`: the members still in the team and the invitations waiting, counted as GET /api/members counts them; null otherwise */
+            /** @description The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner once the plan has ended; null otherwise */
             seats_used: number | null;
             /** @description Where the tenant stands with company sign-in, for every role; null in a build that does not sell it (no sign-in module offers it, or the Team plan does not sell it) */
             company_sign_in: {

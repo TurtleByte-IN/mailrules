@@ -22,6 +22,12 @@ export async function load() {
 /** The plan has ended: nothing is sorted and the daemon refuses changes (403 plan_ended). */
 export const readOnly = () => plan.value?.read_only === true;
 
+/**
+ * An Owner's plan has ended with other people, or invitations, still in the team: Members is offered so
+ * that they can remove them, which a smaller plan needs (409 downgrade_refused until then).
+ */
+export const teamToShrink = () => readOnly() && (plan.value?.seats_used ?? 0) > 1;
+
 // The plan changed: what it allows (features in the settings, the limits) changed with it.
 subscribe('plan.changed', () => {
   plan.waiting = false;

@@ -56,7 +56,10 @@ info:
       403 `plan_required` to the others. Once a tenant's trial or plan has ended
       (`GET /api/plan`), nothing is sorted and the app is read-only: every request other than
       GET or HEAD answers 403 `plan_ended`, except signing out, the password, deleting the
-      account and the `/api/plan` routes that buy a plan.
+      account, the `/api/plan` routes that buy a plan and, for an Owner, what makes the team
+      fit a smaller plan: removing a member (DELETE /api/members/{id}), revoking an
+      invitation (DELETE /api/invitations/{id}) and removing one of their own mailboxes
+      (DELETE /api/accounts/{id}).
     - Every person has a role in their team (`user.role` in `GET /api/auth/me`): `owner` (the
       plan and billing, members, and everything an admin does), `admin` (the shared rules and
       sender rules, settings, notification destinations, members and invitations, the audit
@@ -367,7 +370,7 @@ paths:
       tags: [Accounts]
       operationId: deleteAccount
       summary: Disconnect a mailbox and wipe everything stored about it
-      description: Stops watching, then deletes the account with its password, folders, contacts, messages, decisions and actions. Nothing in the mailbox is touched. Every user's rules are kept, in the same transaction - a rule for this mailbox only is switched off, set to no mailbox and marked `mailbox_removed`; an `account` condition naming it is rewritten so the rule does what it did on the other mailboxes, and a rule that could then never act is switched off and marked instead, with this mailbox taken out of its conditions. Each such edit raises the rule's `version`.
+      description: Stops watching, then deletes the account with its password, folders, contacts, messages, decisions and actions. Nothing in the mailbox is touched. Every user's rules are kept, in the same transaction - a rule for this mailbox only is switched off, set to no mailbox and marked `mailbox_removed`; an `account` condition naming it is rewritten so the rule does what it did on the other mailboxes, and a rule that could then never act is switched off and marked instead, with this mailbox taken out of its conditions. Each such edit raises the rule's `version`. An Owner may do this while the plan has ended.
       responses:
         '204': { description: Deleted }
         '401': { $ref: '#/components/responses/Unauthenticated' }
@@ -1912,7 +1915,8 @@ paths:
       summary: The people in the team, and its seats
       description: |
         Works with a module that invites people (`x-module`: the hosted build), for a tenant
-        whose plan includes the team (`features.team`; 403 `plan_required` otherwise). Every
+        whose plan includes the team (`features.team`; 403 `plan_required` otherwise), and for
+        an Owner whose plan has ended, who may remove people to fit a smaller plan. Every
         member sees who is in the team. `seats` counts the members still in the team and the
         invitations waiting (a removed member counts on no screen) against what the plan
         allows: the same count as `seats_used` on GET /api/plan and the downgrade check.
@@ -1987,7 +1991,8 @@ paths:
         A person the sign-in service did not make cannot be removed (409 `not_removable`).
         Their seat is free at once; on a plan sold by the seat the daemon then has the billing
         service lower the paid seats to those used (never below `min_seats`), credited on the
-        next bill, retrying until it agrees. Recorded in the audit log.
+        next bill, retrying until it agrees. An Owner may do this while the plan has ended.
+        Recorded in the audit log.
       responses:
         '204': { description: Removed }
         '401': { $ref: '#/components/responses/Unauthenticated' }
@@ -2002,7 +2007,7 @@ paths:
       x-role: admin
       x-module: team
       summary: The invitations waiting
-      description: Those not yet used or expired, oldest first. Each holds a seat.
+      description: Those not yet used or expired, oldest first. Each holds a seat. An Owner sees them while the plan has ended too.
       responses:
         '200':
           description: Invitations
@@ -2072,7 +2077,7 @@ paths:
       x-role: admin
       x-module: team
       summary: Revoke an invitation
-      description: It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. Recorded in the audit log.
+      description: It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. An Owner may do this while the plan has ended. Recorded in the audit log.
       responses:
         '204': { description: Revoked }
         '401': { $ref: '#/components/responses/Unauthenticated' }
@@ -3375,7 +3380,7 @@ components:
         status: { type: [string, 'null'], enum: [active, past_due, cancels_at_period_end, null], description: '`past_due`: a renewal is unpaid and the billing service retries it, the plan runs; `cancels_at_period_end`: it ends at `period_end`' }
         period_end: { type: [integer, 'null'], format: int64, description: 'When the paid period ends (renews, or ends when cancelled)' }
         seats: { type: [integer, 'null'], description: 'The seats bought of a plan sold by the seat (Team), while it runs; null otherwise' }
-        seats_used: { type: [integer, 'null'], description: 'With `seats`: the members still in the team and the invitations waiting, counted as GET /api/members counts them; null otherwise' }
+        seats_used: { type: [integer, 'null'], description: 'The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner once the plan has ended; null otherwise' }
         company_sign_in:
           type: [object, 'null']
           description: 'Where the tenant stands with company sign-in, for every role; null in a build that does not sell it (no sign-in module offers it, or the Team plan does not sell it)'

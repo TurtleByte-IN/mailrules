@@ -4,13 +4,14 @@
   import { accounts, statuses } from '../state/accounts.svelte';
   import { auth, canManage, logout } from '../state/auth.svelte';
   import { badges } from '../state/badges.svelte';
+  import { teamToShrink } from '../state/plan.svelte';
   import { rules } from '../state/rules.svelte';
   import { settings, toggleDryRun } from '../state/settings.svelte';
   import Toggle from './Toggle.svelte';
 
   // Below md the nav is a bar with a Menu button that opens the rest; from md up it is the sidebar.
   let open = $state(false);
-  const screens = $derived(screensFor(settings.value.features, auth.user?.role));
+  const screens = $derived(screensFor({ ...settings.value.features, team: settings.value.features.team || teamToShrink() }, auth.user?.role));
   const count = (path: string) => (path === '/rules' ? rules.list.length : badges[path]);
 </script>
 
