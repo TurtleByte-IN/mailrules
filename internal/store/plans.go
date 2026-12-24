@@ -136,7 +136,7 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 	default:
 		st.Plan.Plan = plan.String
 		stored = st
-		for st.Plan.over(now) {
+		for st.over(now) {
 			end := st.PeriodEnd
 			if s.next != nil {
 				if next, ok := s.next(st.Record, end); ok && !next.over(end) {
