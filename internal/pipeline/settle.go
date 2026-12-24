@@ -89,6 +89,10 @@ type Outcome struct {
 	Unasked bool
 	// Model is the decision model that was asked, when one was.
 	Model models.Asked
+	// Fallback is the fallback model, when it was asked for a second opinion, and FallbackErr
+	// why it gave none: the answer is then the decision model's alone.
+	Fallback    *models.Asked
+	FallbackErr error
 	// Metered: a model on keys the operator holds decided the email, so it counts against the
 	// tenant's monthly allowance.
 	Metered bool
@@ -172,7 +176,8 @@ func (d Decider) Settle(ctx context.Context, sum message.Summary, rs []rules.Rul
 		return Outcome{}, fmt.Errorf("decide: %w: %w", ErrModel, err)
 	}
 	out := Outcome{Result: ev.Resolve(routed.RuleID, routed.Confidence), Reason: routed.Reason, Asked: true, Model: routed.Asked, Metered: metered,
-		Calls: routed.Calls, Usage: routed.Primary, Probabilities: routed.Probabilities}
+		Calls: routed.Calls, Usage: routed.Primary, Probabilities: routed.Probabilities,
+		Fallback: routed.AskedFallback, FallbackErr: routed.FallbackErr}
 	if out.Stage == rules.StageCondition {
 		out.Reason += fmt.Sprintf("; the default rule %q applied", names[out.RuleID])
 	}

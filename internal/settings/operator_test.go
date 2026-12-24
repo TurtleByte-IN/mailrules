@@ -99,6 +99,34 @@ func TestRoutersKnowTheOperatorsModels(t *testing.T) {
 	}
 }
 
+// The same for the fallback model, on the default router and on a rule's.
+func TestRoutersKnowTheOperatorsFallback(t *testing.T) {
+	for _, tt := range []struct {
+		name, mode, model string
+		want              bool
+	}{
+		{"cloud, the operator's model", "cloud", "", true},
+		{"cloud, a model the tenant set", "cloud", "priya0@example.com", false},
+		{"selfhost, the model in Settings", "selfhost", "claude-other", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := newSettings(t, map[string]string{"MAILRULES_MODE": tt.mode, "OPENROUTER_API_KEY": "sk-or-operator", "ANTHROPIC_API_KEY": "sk-ant-operator"})
+			if tt.model != "" {
+				if err := s.Apply(ctx, 1, Patch{FallbackModel: &tt.model}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			live, _ := s.Live(ctx, 1)
+			for name, r := range map[string]*models.Router{"Live": live, "RouterFor": s.RouterFor(ctx, 1, "jev")} {
+				if r == nil || r.Fallback == nil || r.OperatorFallback != tt.want {
+					t.Errorf("%s = %+v, want OperatorFallback %v", name, r, tt.want)
+				}
+			}
+		})
+	}
+}
+
 // A tenant's routers know which of their models run on the operator's keys, so that what
 // they decide counts against the tenant's allowance, and so that a tenant at its allowance
 // can still decide on its own keys. The default decider is Jev (OpenRouter) with Claude
