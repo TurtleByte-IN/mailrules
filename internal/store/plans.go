@@ -75,6 +75,7 @@ type PlanState struct {
 	// SeatsAgreed is how many seats the subscription has as far as is known: what the billing
 	// service last agreed to (Store.SetSeatsAgreed), or Seats, when that was reported since.
 	SeatsAgreed int
+	Made        int64 // when the tenant was made
 	// TrialEnd is when the tenant's trial ends (or ended): its creation plus TrialDays.
 	TrialEnd int64
 	// EndedAt is when the plan ended; 0 while one runs. A trial ends at TrialEnd, a plan
@@ -130,7 +131,7 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 	if err != nil {
 		return PlanState{}, PlanState{}, fmt.Errorf("read the tenant's plan: %w", err)
 	}
-	st.TrialEnd = created + TrialDays*day
+	st.Made, st.TrialEnd = created, created+TrialDays*day
 	st.PeriodEnd, st.CompanySignInEndsAt = periodEnd.Int64, ssoEnds.Int64
 	st.SeatsAgreed = st.Seats
 	if agreed.Valid {
