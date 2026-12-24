@@ -83,7 +83,7 @@ func (s *server) modelFail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusConflict, workspaceNeeded.Code, workspaceNeeded.Message, "")
 	case errors.Is(err, composer.ErrModel), errors.Is(err, pipeline.ErrModel):
 		slog.WarnContext(r.Context(), "model error", "method", r.Method, "path", r.URL.Path, "error", err.Error())
-		writeError(w, http.StatusBadGateway, "model_error", "The AI model could not be reached or gave an answer that cannot be used. Try again.", "")
+		writeError(w, statusUpstream, "model_error", "The AI model could not be reached or gave an answer that cannot be used. Try again.", "")
 	default:
 		fail(w, r, err, "account")
 	}

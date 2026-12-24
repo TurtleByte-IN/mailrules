@@ -192,7 +192,7 @@ describe('one-click unsubscribe', () => {
 
   it("a site that does not take it shows the daemon's reason and keeps the button", async () => {
     const reason = 'one.example answered 500 and did not confirm, so you may still be subscribed. Try again later, or choose Always trash.';
-    routes[UNSUB] = [502, { error: { code: 'unsubscribe_failed', message: reason } }];
+    routes[UNSUB] = [503, { error: { code: 'unsubscribe_failed', message: reason } }];
     render(Senders);
     await screen.findByText('One Weekly');
     await fireEvent.click(button());
