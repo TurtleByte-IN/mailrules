@@ -422,6 +422,9 @@ func CheckModules(mode string, modules []ext.Module) error {
 		if m.DeleteIdentity != nil && m.SignIn == "" {
 			return fmt.Errorf("module %s: DeleteIdentity is set without SignIn", m.Name)
 		}
+		if (m.DeleteIdentity == nil) != (m.IdentityDeleted == nil) {
+			return fmt.Errorf("module %s: DeleteIdentity and IdentityDeleted need each other", m.Name)
+		}
 		for field, path := range map[string]string{"SignIn": m.SignIn, "SignOut": m.SignOut} {
 			if path != "" && !publicGet[path] {
 				return fmt.Errorf("module %s: %s %q is not one of its Public GET routes", m.Name, field, path)
@@ -437,8 +440,8 @@ func CheckModules(mode string, modules []ext.Module) error {
 			billers = append(billers, m.Name)
 		}
 		if t := m.Team; t != nil {
-			if t.Invite == nil || t.Revoke == nil || t.RemoveMember == nil {
-				return fmt.Errorf("module %s: Team needs Invite, Revoke and RemoveMember", m.Name)
+			if t.Invite == nil || t.Revoke == nil || t.RemoveMember == nil || t.MemberRemoved == nil {
+				return fmt.Errorf("module %s: Team needs Invite, Revoke, RemoveMember and MemberRemoved", m.Name)
 			}
 			if (t.AdminPortal == nil) != (t.Connection == nil) {
 				return fmt.Errorf("module %s: Team needs AdminPortal and Connection together, or neither", m.Name)

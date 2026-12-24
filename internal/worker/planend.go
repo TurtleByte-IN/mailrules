@@ -142,7 +142,7 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 	if err := j.stopAll(ctx, tenantID); err != nil {
 		return 0, err
 	}
-	to, owners, err := j.Store.PlanReaders(ctx, tenantID, at)
+	to, owners, err := j.Store.PlanReaders(ctx, tenantID)
 	if err != nil {
 		return 0, err
 	}

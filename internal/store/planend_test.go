@@ -330,15 +330,16 @@ func TestPlanReaders(t *testing.T) {
 		{w.solo.TenantID, []PlanReader{{"solo@example.com", true}}, []string{"solo@example.com"}},
 		{9999, nil, nil},
 	} {
-		if got, owners, err := s.PlanReaders(ctx, c.tenant, fNow); err != nil || !slices.Equal(got, c.want) || !slices.Equal(owners, c.owners) {
+		if got, owners, err := s.PlanReaders(ctx, c.tenant); err != nil || !slices.Equal(got, c.want) || !slices.Equal(owners, c.owners) {
 			t.Errorf("PlanReaders(%d) = %v, %v, %v; want %v, %v", c.tenant, got, owners, err, c.want, c.owners)
 		}
 	}
 }
 
-// An owner who is leaving is still written to, but not named as someone to ask.
+// An owner who is leaving is still written to, but not named as someone to ask, however
+// long the service has not said what became of them. While a mark cannot be read nobody is named.
 func TestPlanReadersOwnerLeaving(t *testing.T) {
-	s, _ := open(t)
+	s, db := open(t)
 	ctx := t.Context()
 	var ids []int64
 	var tenant int64
@@ -352,16 +353,24 @@ func TestPlanReadersOwnerLeaving(t *testing.T) {
 	if err := s.SetRole(ctx, tenant, ids[0], ids[1], RoleOwner, fNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.StartRemoval(ctx, tenant, ids[0], ids[1], fNow); err != nil {
-		t.Fatal(err)
-	}
 	all := []PlanReader{{"ana@example.com", true}, {"bo@example.com", true}, {"cy@example.com", false}}
-	for at, want := range map[int64][]string{
-		fNow:                                   {"ana@example.com"},
-		fNow + int64(LeavingFor.Seconds()) + 1: {"ana@example.com", "bo@example.com"}, // the mark lapsed: they stayed
-	} {
-		if got, owners, err := s.PlanReaders(ctx, tenant, at); err != nil || !slices.Equal(got, all) || !slices.Equal(owners, want) {
-			t.Errorf("at %d: PlanReaders = %v, %v, %v; want %v, %v", at-fNow, got, owners, err, all, want)
+	check := func(when string, want ...string) {
+		t.Helper()
+		if got, owners, err := s.PlanReaders(ctx, tenant); err != nil || !slices.Equal(got, all) || !slices.Equal(owners, want) {
+			t.Errorf("%s: PlanReaders = %v, %v, %v; want %v, %v", when, got, owners, err, all, want)
 		}
 	}
+	l, err := s.StartRemoval(ctx, tenant, ids[0], ids[1], fNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("leaving", "ana@example.com")
+	if err := s.StopLeaving(ctx, l); err != nil {
+		t.Fatal(err)
+	}
+	check("stayed", "ana@example.com", "bo@example.com")
+	if _, err := db.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) VALUES (?, 'leaving.x', 'odd')`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	check("a mark that cannot be read")
 }

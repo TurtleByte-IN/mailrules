@@ -104,7 +104,7 @@ func identityUser(ctx context.Context, tx *txn, provider, subject string) (userI
 // error, and forgetting one again changes nothing, the removal time included. Only users
 // made from an identity are reached, so the self-host admin never is.
 func (s *Store) ForgetIdentity(ctx context.Context, provider, subject string, now int64) (Forget, error) {
-	return s.forget(ctx, provider, subject, now, forgetDeleted)
+	return s.forget(ctx, provider, subject, now, forgetDeleted, 0)
 }
 
 // RemoveMember is a member an owner or admin removed from their team: ForgetIdentity,
@@ -118,7 +118,7 @@ func (s *Store) ForgetIdentity(ctx context.Context, provider, subject string, no
 // Whether the person asking may remove them was decided by StartRemoval, before the sign-in
 // service was asked; it is not asked again here, where the service has let go of them.
 func (s *Store) RemoveMember(ctx context.Context, provider, subject string, now int64) (Forget, error) {
-	return s.forget(ctx, provider, subject, now, forgetRemoved)
+	return s.forget(ctx, provider, subject, now, forgetRemoved, 0)
 }
 
 // DeleteOwnAccount is a person who deleted their own account: ForgetIdentity, and in the
@@ -130,7 +130,7 @@ func (s *Store) RemoveMember(ctx context.Context, provider, subject string, now 
 // deletion notice for the identity afterwards reaches nobody. That a team keeps an owner was
 // decided by StartLeaving, before the sign-in service was asked.
 func (s *Store) DeleteOwnAccount(ctx context.Context, provider, subject string, now int64) (Forget, error) {
-	return s.forget(ctx, provider, subject, now, forgetOwn)
+	return s.forget(ctx, provider, subject, now, forgetOwn, 0)
 }
 
 // forgetHow is why a person is forgotten.
@@ -153,8 +153,9 @@ func (h forgetHow) detail() string {
 	return "their sign-in was deleted"
 }
 
-// forget is ForgetIdentity, DeleteOwnAccount or RemoveMember, as how says.
-func (s *Store) forget(ctx context.Context, provider, subject string, now int64, how forgetHow) (Forget, error) {
+// forget is ForgetIdentity, DeleteOwnAccount or RemoveMember, as how says. With only it
+// forgets that user and no other who has the identity by now.
+func (s *Store) forget(ctx context.Context, provider, subject string, now int64, how forgetHow, only int64) (Forget, error) {
 	ctx = s.tenantFor(ctx, ofIdentity, provider, subject)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -173,6 +174,9 @@ func (s *Store) forget(ctx context.Context, provider, subject string, now int64,
 	}
 	if err != nil {
 		return Forget{}, fmt.Errorf("forget identity: find user: %w", err)
+	}
+	if only != 0 && out.UserID != only {
+		return Forget{}, nil // nothing is committed
 	}
 	var email string
 	var again bool // forgotten before: nothing more to record

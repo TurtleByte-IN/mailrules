@@ -421,7 +421,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		}()
 	}
 
-	handler := api.NewHandler(api.Options{
+	opts := api.Options{
 		Store: st, SecureCookies: cfg.SecureCookies(), TrustedProxies: proxies, Hub: hub, Exec: exec, Settings: sett,
 		Metrics: metrics, NoMetricsEndpoint: !cfg.MetricsEndpoint, Version: version,
 		Connect: func(ctx context.Context, acct store.Account, password string) (mail.Mailbox, string, error) {
@@ -435,8 +435,17 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		StartAccount: watcher.Start, StopAccount: supervisors.Stop, WakeAccount: supervisors.Wake, Summary: sum,
 		StartCheck: supervisors.StartCheck, Checks: supervisors.Checks(), SortAll: supervisors.SortAll,
 		Modules: modules, SeatTurns: seatTurns,
-	})
-	srv := &http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	}
+	// Removals and account deletions whose outcome at the sign-in service is not known, as
+	// when this stopped in the middle of one, are finished or taken back: now, and then every
+	// minute.
+	settling := make(chan struct{})
+	defer func() { stopAll(); <-settling }()
+	go func() {
+		defer close(settling)
+		api.NewLeavingJob(opts).Run(ctx)
+	}()
+	srv := &http.Server{Addr: cfg.Listen, Handler: api.NewHandler(opts), ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	slog.Info("listening", "listen", cfg.Listen, "version", version, "dry_run", dryRun, "accounts", len(accounts))
