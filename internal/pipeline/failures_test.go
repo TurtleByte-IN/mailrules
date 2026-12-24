@@ -315,7 +315,7 @@ func TestFlappingModelDoesNotFlood(t *testing.T) {
 			f, now := &Failures{}, time.Unix(1_800_000_000, 0)
 			for i := range int(24 * time.Hour / tt.every) {
 				if tt.works(i) {
-					f.answered(asked)
+					f.answered(asked, now)
 				} else {
 					f.failed(t.Context(), bad, false, now)
 				}
@@ -337,7 +337,7 @@ func TestOwnKeyAnswerIsNoRecovery(t *testing.T) {
 	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
 	for range 3 {
 		f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(401)}, false, now)
-		f.answered(own)
+		f.answered(own, now)
 		now = now.Add(15 * time.Minute)
 	}
 	if got := lines(); len(got) != 1 {
@@ -345,18 +345,78 @@ func TestOwnKeyAnswerIsNoRecovery(t *testing.T) {
 	}
 }
 
-// Model names the operator did not choose are somebody's free text: none is in the line,
-// and thirty of them are one failure.
+// Model names the operator did not choose are somebody's free text: none is in a line, and
+// thirty of them are a few lines an hour.
 func TestTypedModelNamesAreNotReported(t *testing.T) {
 	lines := errorLines(t)
 	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
-	for i := range 30 {
-		name := fmt.Sprintf("clef:priya%d@example.com", i)
+	for i := range 300 {
+		name := fmt.Sprintf("clef:priya%d@example.com", i%30)
+		now = now.Add(time.Second)
 		f.failed(t.Context(), &models.AskError{Asked: models.Asked{Decider: "clef", Provider: "cloudflare", Model: name}, Err: status(404)}, false, now)
 	}
 	got := lines()
-	if len(got) != 1 || got[0]["model"] != models.OtherModel || strings.Contains(fmt.Sprint(got), "priya") {
+	if len(got) != typedLines || got[0]["model"] != models.OtherModel || strings.Contains(fmt.Sprint(got), "priya") {
 		t.Errorf("lines = %v", got)
+	}
+}
+
+// Two models with typed names are two: an answer from one is no recovery of the other, and
+// each failure has its own line.
+func TestTypedModelsAreToldApart(t *testing.T) {
+	typed := func(name string, fallback bool) models.Asked {
+		return models.Asked{Fallback: fallback, Decider: "clef", Provider: "cloudflare", Model: name}
+	}
+	for _, fallback := range []bool{false, true} {
+		one, other := typed("priya's", fallback), typed("asha's", fallback)
+		t.Run(fmt.Sprintf("an answer, fallback %t", fallback), func(t *testing.T) {
+			lines := errorLines(t)
+			f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+			for range 4 { // 45 minutes: a recovery in between would give a second line
+				f.failed(t.Context(), &models.AskError{Asked: one, Err: status(401)}, false, now)
+				f.answered(other, now)
+				now = now.Add(15 * time.Minute)
+			}
+			if got := lines(); len(got) != 1 {
+				t.Errorf("%d lines, want 1: %v", len(got), got)
+			}
+		})
+		t.Run(fmt.Sprintf("a second failure, fallback %t", fallback), func(t *testing.T) {
+			lines := errorLines(t)
+			f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+			for range 5 {
+				f.failed(t.Context(), &models.AskError{Asked: one, Err: status(401)}, false, now)
+				f.failed(t.Context(), &models.AskError{Asked: other, Err: status(401)}, false, now)
+			}
+			if got := lines(); len(got) != 2 || strings.Contains(fmt.Sprint(got), "priya") || strings.Contains(fmt.Sprint(got), "asha") {
+				t.Errorf("%d lines, want 2 without a name: %v", len(got), got)
+			}
+		})
+	}
+	t.Run("an outage", func(t *testing.T) {
+		lines := errorLines(t)
+		f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+		for range 31 {
+			f.answered(typed("asha's", true), now)
+			f.failed(t.Context(), &models.AskError{Asked: typed("priya's", true), Err: status(503)}, false, now)
+			now = now.Add(time.Minute)
+		}
+		if got := lines(); len(got) != 1 {
+			t.Errorf("%d lines after half an hour, want 1: %v", len(got), got)
+		}
+	})
+}
+
+// What typed names leave in memory goes a day after the last failure.
+func TestOldFailuresAreForgotten(t *testing.T) {
+	errorLines(t)
+	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+	for i := range 100 {
+		f.failed(t.Context(), &models.AskError{Asked: models.Asked{Provider: "cloudflare", Model: fmt.Sprint(i)}, Err: status(404)}, false, now)
+		now = now.Add(time.Hour)
+	}
+	if n := len(f.known); n > 25 {
+		t.Errorf("%d failures remembered, want a day's", n)
 	}
 }
 
