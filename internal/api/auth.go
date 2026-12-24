@@ -421,16 +421,22 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	// A team keeps an owner: its last one hands that on before leaving.
-	if last, err := s.store.LastOwner(r.Context(), u); err != nil {
+	// A team keeps an owner: its last one hands that on before leaving. Decided before the
+	// service is asked, it holds until they are gone.
+	leaving, err := s.store.StartLeaving(r.Context(), u.TenantID, u.ID, s.now().Unix())
+	switch {
+	case errors.Is(err, store.ErrNotFound): // removed from the team meanwhile
+		s.writeNoSession(w, r, err)
+		return
+	case err != nil && !errors.Is(err, store.ErrLastOwner):
 		internalError(w, r, err)
 		return
-	} else if last {
+	case err != nil:
 		writeError(w, http.StatusConflict, "last_owner", "You are your team's only Owner. Make someone else an Owner on Members first, then delete your account.", "")
 		return
 	}
 	if del := s.signIn().DeleteIdentity; del != nil {
-		if err := del(r.Context(), id.Provider, id.Subject); err != nil {
+		if err := s.letGo(r.Context(), leaving, func(ctx context.Context) error { return del(ctx, id.Provider, id.Subject) }); err != nil {
 			slog.ErrorContext(r.Context(), "the sign-in service did not delete an account; nothing was deleted", "user_id", u.ID, "error", err.Error())
 			writeError(w, http.StatusBadGateway, "sign_in_error", "The sign-in service could not delete your account, so nothing was deleted. Try again in a few minutes.", "")
 			return

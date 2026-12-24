@@ -94,9 +94,12 @@ export interface paths {
          *     case and surrounding spaces); another one is 400 `invalid_input` at `email` and changes
          *     nothing. When the sign-in module can delete people at its sign-in service
          *     (`ext.Module.DeleteIdentity`), the service deletes them first: when it fails, the answer
-         *     is 502 `sign_in_error` and nothing is deleted. Without it, their login at the service
-         *     stays and only their MailRules account is deleted. Then, at once, every session of
-         *     theirs ends, their email is free to sign up again as a new user, their mailboxes stop
+         *     is 502 `sign_in_error` and nothing is deleted. That a team keeps an owner (409
+         *     `last_owner`) is decided before the service is asked, not counting an owner who is
+         *     being removed or deleting their own account at that moment. Without
+         *     `DeleteIdentity`, their login at the service stays and only their MailRules account is
+         *     deleted. Then, at once, every session of theirs ends, their email is free to sign up
+         *     again as a new user, their mailboxes stop
          *     and the mailboxes' passwords and sign-in tokens are deleted, and, when they are their
          *     team's only member, its stored model API keys and the addresses of its notification
          *     destinations. The rest (rules, activity, settings) is removed 30 days later; a member of
@@ -1671,7 +1674,11 @@ export interface paths {
         /**
          * Remove a member from the team
          * @description The sign-in service takes them out of the team's organisation first; when it cannot,
-         *     nothing is removed (502 `sign_in_error`). Then they are removed as a person the
+         *     nothing is removed (502 `sign_in_error`). Before it is asked the daemon decides whether
+         *     the removal may happen, by the role the caller has at that moment, and that holds until
+         *     the member is gone: from then on the member counts as gone from the team, so of two
+         *     owners who remove each other at once one is refused (403 `role_required`) and stays at
+         *     the sign-in service too. Then they are removed as a person the
          *     service deleted is: their sessions end at once, the mailboxes they own (shared or not)
          *     stop and lose their passwords at once and go 30 days later, and the team keeps its
          *     rules and the rest. Unlike a deleted person they never get their data back: signing
@@ -1692,7 +1699,9 @@ export interface paths {
          * Change a member's role
          * @description Takes effect on the member's next request. Only an owner makes someone an owner or
          *     changes an owner's role (403 `role_required`), and the team keeps at least one owner
-         *     (409 `last_owner`). Recorded in the audit log.
+         *     (409 `last_owner`). Both are read again as the change is written, and someone whose own
+         *     removal is under way (DELETE on this path) counts as gone: they change no role, and are
+         *     not the owner a team is left with. Recorded in the audit log.
          */
         patch: operations["updateMember"];
         trace?: never;
@@ -3714,8 +3723,8 @@ export interface components {
         /**
          * @description The billing service refused the request, failed or did not answer (`billing_error`); the
          *     message says what did not happen. A change may have been made all the same, and asking
-         *     for it again is safe. Not a 502: Cloudflare, in front of the hosted build, replaces the
-         *     body of a 502 or 504 with a page of its own.
+         *     for it again is safe. Not a 502: Cloudflare, in front of the hosted build, probably
+         *     replaces the body of a 502 or 504 with a page of its own.
          */
         BillingFailed: {
             headers: {

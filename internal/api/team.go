@@ -228,8 +228,12 @@ func (s *server) handleMemberPatch(w http.ResponseWriter, r *http.Request) {
 		roleRequired(w, store.RoleOwner, "make someone an Owner or change an Owner's role")
 		return
 	}
-	err := s.store.SetRole(r.Context(), viewer(r).TenantID, m.UserID, in.Role, s.now().Unix())
+	err := s.store.SetRole(r.Context(), viewer(r).TenantID, user(r).ID, m.UserID, in.Role, s.now().Unix())
+	var refused *store.RoleError
 	switch {
+	case errors.As(err, &refused): // their own role went while this was under way
+		memberRole(w, refused, "make someone an Owner or change an Owner's role")
+		return
 	case errors.Is(err, store.ErrLastOwner):
 		lastOwner(w)
 		return
@@ -244,6 +248,16 @@ func (s *server) handleMemberPatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"member": memberJSON{ID: m.UserID, Email: m.Email, Role: m.Role, JoinedAt: m.JoinedAt, You: m.UserID == user(r).ID}})
 }
 
+// memberRole answers for a change to a member that the store refused by role: 403
+// role_required, naming toOwner when it needs an owner.
+func memberRole(w http.ResponseWriter, e *store.RoleError, toOwner string) {
+	if e.Need == store.RoleOwner {
+		roleRequired(w, e.Need, toOwner)
+		return
+	}
+	roleRequired(w, e.Need, toManageMembers)
+}
+
 // lastOwner answers 409 last_owner.
 func lastOwner(w http.ResponseWriter) {
 	writeError(w, http.StatusConflict, "last_owner", "Your team needs at least one Owner. Make someone else an Owner first.", "")
@@ -252,7 +266,8 @@ func lastOwner(w http.ResponseWriter) {
 // handleMemberDelete removes a member from the team: the sign-in service takes them out of
 // the team's organisation first (ext.Team.RemoveMember), then they are forgotten as a
 // person the service deleted is, their mailboxes going with them, except that they never
-// get their data back (store.RemoveMember).
+// get their data back (store.RemoveMember). Whether the person asking may do it is decided
+// before the service is asked, and holds until the member is gone (store.StartRemoval).
 func (s *server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.member(w, r)
 	if !ok {
@@ -281,7 +296,22 @@ func (s *server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	if err := s.team().RemoveMember(r.Context(), me.TenantID, ext.Identity{Provider: id.Provider, Subject: id.Subject, Email: m.Email, Tenant: org}); err != nil {
+	leaving, err := s.store.StartRemoval(r.Context(), me.TenantID, me.ID, m.UserID, s.now().Unix())
+	var refused *store.RoleError
+	switch {
+	case errors.As(err, &refused): // they lost their role, or are being removed themselves
+		memberRole(w, refused, "remove an Owner")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		notFound(w, "member")
+		return
+	case err != nil:
+		internalError(w, r, err)
+		return
+	}
+	if err := s.letGo(r.Context(), leaving, func(ctx context.Context) error {
+		return s.team().RemoveMember(ctx, me.TenantID, ext.Identity{Provider: id.Provider, Subject: id.Subject, Email: m.Email, Tenant: org})
+	}); err != nil {
 		slog.ErrorContext(r.Context(), "the sign-in service did not remove a member; nothing was removed", "user_id", m.UserID, "error", err.Error())
 		writeError(w, http.StatusBadGateway, "sign_in_error", "The sign-in service could not remove this member, so nothing was removed. Try again in a few minutes.", "")
 		return
@@ -292,6 +322,27 @@ func (s *server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// letGoTimeout is how long the sign-in service has to let go of a person: less than
+// store.LeavingFor, so that what was decided about the team still holds when it has.
+const letGoTimeout = 2 * time.Minute
+
+// letGo has the sign-in service let go of a person marked as leaving, with ask, and takes the
+// mark back when it does not. It goes on when the browser goes away: the service may have
+// done it by then, and the person must then be forgotten here too.
+func (s *server) letGo(ctx context.Context, l store.Leaving, ask func(ctx context.Context) error) error {
+	ctx = context.WithoutCancel(ctx)
+	asking, cancel := context.WithTimeout(ctx, letGoTimeout)
+	defer cancel()
+	err := ask(asking)
+	if err == nil {
+		return nil
+	}
+	if serr := s.store.StopLeaving(ctx, l); serr != nil { // it lapses by itself (store.LeavingFor)
+		slog.ErrorContext(ctx, "could not take back that a person is leaving", "error", serr.Error())
+	}
+	return err
 }
 
 // handleInvitations lists the invitations waiting.

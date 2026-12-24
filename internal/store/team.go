@@ -128,10 +128,12 @@ func (s *Store) Members(ctx context.Context, tenantID int64) ([]Member, error) {
 	return out, nil
 }
 
-// SetRole gives one of the tenant's members role. It fails, changing nothing, with
-// ErrNotFound for a user who is not a member, ErrBadRole, and ErrLastOwner when it would
-// leave the tenant with no owner.
-func (s *Store) SetRole(ctx context.Context, tenantID, userID int64, role string, now int64) error {
+// SetRole gives one of the tenant's members role, for the member by. It fails, changing
+// nothing, with ErrNotFound for a user who is not a member, ErrBadRole, a *RoleError when by
+// is not an admin or owner of the team any more, is leaving it (StartRemoval), or is not an
+// owner and userID is one or would become one, and ErrLastOwner when it would leave the
+// tenant with no owner.
+func (s *Store) SetRole(ctx context.Context, tenantID, by, userID int64, role string, now int64) error {
 	if RoleRank(role) == 0 {
 		return ErrBadRole
 	}
@@ -145,49 +147,28 @@ func (s *Store) SetRole(ctx context.Context, tenantID, userID int64, role string
 		if err != nil {
 			return fmt.Errorf("set role: %w", err)
 		}
+		t, err := readTeam(ctx, tx, tenantID, now)
+		if err != nil {
+			return err
+		}
+		need := RoleAdmin
+		if was == RoleOwner || role == RoleOwner {
+			need = RoleOwner
+		}
+		if err := t.may(by, need); err != nil {
+			return err
+		}
 		if was == role {
 			return nil
 		}
-		if was == RoleOwner {
-			if err := keepAnOwner(ctx, tx, tenantID, userID); err != nil {
-				return err
-			}
+		if _, owner := t.without(userID); was == RoleOwner && !owner {
+			return ErrLastOwner
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET role = ? WHERE id = ?`, role, userID); err != nil {
 			return fmt.Errorf("set role: %w", err)
 		}
 		return record(ctx, tx, tenantID, now, AuditMemberRoleChanged, email, RoleName(was)+" to "+RoleName(role))
 	})
-}
-
-// keepAnOwner answers ErrLastOwner, read in tx, when the tenant has no owner but userID.
-func keepAnOwner(ctx context.Context, tx *txn, tenantID, userID int64) error {
-	var others int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE tenant_id = ? AND role = ? AND id != ? AND `+activeUsers,
-		tenantID, RoleOwner, userID).Scan(&others); err != nil {
-		return fmt.Errorf("count owners: %w", err)
-	}
-	if others == 0 {
-		return ErrLastOwner
-	}
-	return nil
-}
-
-// LastOwner reports whether the user is the only owner of a tenant that has other members:
-// a team that would be left with nobody to manage its plan and members.
-func (s *Store) LastOwner(ctx context.Context, u User) (bool, error) {
-	if u.Role != RoleOwner {
-		return false, nil
-	}
-	ctx = WithTenant(ctx, u.TenantID)
-	var owners, others int
-	if err := s.db.QueryRowContext(ctx, `SELECT
-		  (SELECT COUNT(*) FROM users WHERE tenant_id = ?1 AND role = ?2 AND id != ?3 AND `+activeUsers+`),
-		  (SELECT COUNT(*) FROM users WHERE tenant_id = ?1 AND id != ?3 AND `+activeUsers+`)`,
-		u.TenantID, RoleOwner, u.ID).Scan(&owners, &others); err != nil {
-		return false, fmt.Errorf("count owners: %w", err)
-	}
-	return owners == 0 && others > 0, nil
 }
 
 // promoteHeir makes, in tx, the longest-standing remaining member an owner when userID, who
@@ -198,7 +179,16 @@ func promoteHeir(ctx context.Context, tx *txn, tenantID, userID, now int64) erro
 	if err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, userID).Scan(&role); err != nil {
 		return fmt.Errorf("read role: %w", err)
 	}
-	if role != RoleOwner || !errors.Is(keepAnOwner(ctx, tx, tenantID, userID), ErrLastOwner) {
+	if role != RoleOwner {
+		return nil
+	}
+	// An owner who is leaving is still one: the next is made as they go, if they do.
+	var owners int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE tenant_id = ? AND role = ? AND id != ? AND `+activeUsers,
+		tenantID, RoleOwner, userID).Scan(&owners); err != nil {
+		return fmt.Errorf("count owners: %w", err)
+	}
+	if owners > 0 {
 		return nil
 	}
 	var heir int64
@@ -448,7 +438,7 @@ func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email stri
 		}
 		if was != role {
 			if was == RoleOwner {
-				if err := keepAnOwner(ctx, tx, tenantID, userID); err != nil {
+				if err := keepAnOwner(ctx, tx, tenantID, userID, now); err != nil {
 					return err
 				}
 			}

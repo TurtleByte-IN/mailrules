@@ -182,18 +182,19 @@ func TestSetRoleKeepsAnOwner(t *testing.T) {
 		{"the first owner steps down", tm.owner.ID, RoleMember, nil},
 		{"the last owner again", mate.ID, RoleMember, ErrLastOwner},
 	}
+	// The first owner makes every change but the last, which their own step down keeps from them.
+	by := func(user int64) int64 {
+		if u, err := s.User(ctx, tm.owner.ID); err != nil || u.Role != RoleOwner {
+			return user
+		}
+		return tm.owner.ID
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := s.SetRole(ctx, tm.tenant, tt.user, tt.role, 200); !errors.Is(err, tt.want) {
+			if err := s.SetRole(ctx, tm.tenant, by(tt.user), tt.user, tt.role, 200); !errors.Is(err, tt.want) {
 				t.Errorf("SetRole = %v, want %v", err, tt.want)
 			}
 		})
-	}
-	if last, err := s.LastOwner(ctx, User{ID: mate.ID, TenantID: tm.tenant, Role: RoleOwner}); err != nil || !last {
-		t.Errorf("LastOwner of the only owner = %v, %v; want true", last, err)
-	}
-	if last, err := s.LastOwner(ctx, User{ID: tm.owner.ID, TenantID: tm.tenant, Role: RoleMember}); err != nil || last {
-		t.Errorf("LastOwner of a member = %v, %v; want false", last, err)
 	}
 	got := audited(t, s, tm.tenant)
 	want := []string{
@@ -522,7 +523,7 @@ func TestRemovalRecordsAndKeepsAnOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRole(ctx, tm.tenant, admin.ID, RoleAdmin, 120); err != nil {
+	if err := s.SetRole(ctx, tm.tenant, tm.owner.ID, admin.ID, RoleAdmin, 120); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RemoveMember(as(ctx, tm.owner), "workos", "user_member", 200); err != nil {
