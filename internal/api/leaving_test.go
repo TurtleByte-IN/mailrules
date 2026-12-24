@@ -262,8 +262,13 @@ func TestTeamKeepsAnOwnerWhileOneLeaves(t *testing.T) {
 				a := c.first(w)
 				a.by = tab(a.by) // the same person may send both requests
 				go func() { first <- a.do() }()
-				if sub := <-asked; sub != "user_a" {
-					t.Errorf("the service was asked to let go of %s first", sub)
+				select {
+				case sub := <-asked:
+					if sub != "user_a" {
+						t.Errorf("the service was asked to let go of %s first", sub)
+					}
+				case r := <-first:
+					t.Fatalf("the first = %d %s, before the service was asked anything", r.status, r.raw)
 				}
 				r := c.second(w).do()
 				close(held)

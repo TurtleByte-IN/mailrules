@@ -77,6 +77,19 @@ var setup struct {
 // Callers check DSN first: Open fails the test when it is empty.
 func Open(t testing.TB) *DB {
 	t.Helper()
+	return open(t, func() string { return setup.tpl })
+}
+
+// OpenEmpty is Open with nothing migrated: an empty database of mailrules_owner's, for a test
+// of the migrations themselves. The roles exist, as the template's migration made them.
+func OpenEmpty(t testing.TB) *DB {
+	t.Helper()
+	return open(t, func() string { return "template1" })
+}
+
+// open makes the test's database as a copy of the one template names once setup is done.
+func open(t testing.TB, template func() string) *DB {
+	t.Helper()
 	if DSN() == "" {
 		t.Fatalf("pgtest: %s is not set", EnvDSN)
 	}
@@ -88,7 +101,7 @@ func Open(t testing.TB) *DB {
 	_, _ = rand.Read(b[:])
 	name := "mailrules_t_" + hex.EncodeToString(b[:])
 	ctx := t.Context()
-	if _, err := setup.super.ExecContext(ctx, "CREATE DATABASE "+name+" TEMPLATE "+setup.tpl+" OWNER "+ownerRole); err != nil {
+	if _, err := setup.super.ExecContext(ctx, "CREATE DATABASE "+name+" TEMPLATE "+template()+" OWNER "+ownerRole); err != nil {
 		t.Fatalf("pgtest: create database: %v", err)
 	}
 	// Cleanups run last first: the connections close before the database is dropped.
@@ -127,8 +140,13 @@ const (
 
 // URL is a postgres:// URL to the test's database signed in as role (AsApp, AsWorker or
 // AsOwner): what the daemon is given in MAILRULES_*DATABASE_URL.
-func (d *DB) URL(role string) string {
-	u := url.URL{Scheme: "postgres", User: url.UserPassword(role, password),
+func (d *DB) URL(role string) string { return d.url(role, password) }
+
+// SuperURL is URL signed in as the DSN's superuser.
+func (d *DB) SuperURL() string { return d.url(setup.base.User, setup.base.Password) }
+
+func (d *DB) url(user, pass string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass),
 		Host: net.JoinHostPort(setup.base.Host, strconv.Itoa(int(setup.base.Port))), Path: "/" + d.Name}
 	if setup.base.TLSConfig == nil {
 		u.RawQuery = "sslmode=disable"

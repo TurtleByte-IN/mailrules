@@ -59,7 +59,12 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 				}},
 				{Method: http.MethodPost, Path: teamAccept, Public: true, Webhook: true, Handler: func(w http.ResponseWriter, r *http.Request) {
 					tenant, _ := strconv.ParseInt(r.URL.Query().Get("tenant"), 10, 64)
-					if err := h.AcceptInvitation(r.Context(), tenant, r.URL.Query().Get("email")); err != nil {
+					q := r.URL.Query()
+					err := h.AcceptInvitation(r.Context(), tenant, q.Get("email"))
+					if q.Has("record") { // that invitation alone
+						err = h.AcceptInvitationSent(r.Context(), tenant, q.Get("email"), q.Get("record"))
+					}
+					if err != nil {
 						h.WriteJSON(w, http.StatusOK, map[string]string{"failed": err.Error()})
 						return
 					}
@@ -165,6 +170,7 @@ func newTeamWorldOf(t *testing.T, build func(*fakeTeam, *fakeBilling) []ext.Modu
 			w.member = b
 		}
 	}
+	w.fb.changes, w.fb.seatsOnly = nil, nil // asked for the invitations above
 	return w
 }
 
@@ -501,7 +507,7 @@ func TestRemovedMemberSignsInAgain(t *testing.T) {
 func TestFreedSeatsGoBack(t *testing.T) {
 	w := newTeamWorld(t)
 	o, ctx := w.owner, t.Context()
-	lower := LowerSeats(o.st, w.modules)
+	lower := lowerOnly(o.st, w.modules, o.turns)
 	tenant := strconv.FormatInt(w.tenant, 10)
 	paid := func(n int) {
 		t.Helper()

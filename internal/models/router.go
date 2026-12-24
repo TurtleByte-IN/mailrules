@@ -42,6 +42,8 @@ type Router struct {
 	// OperatorModel: the primary's model name is a default or one the operator set, and so may
 	// be named to the operator (Asked.ReportedModel). A tenant's or a rule's may not.
 	OperatorModel bool
+	// OperatorFallback is OperatorModel for the fallback's model name.
+	OperatorFallback bool
 }
 
 // For returns a copy of the router whose calls are recorded under purpose.
@@ -104,12 +106,14 @@ const ReadTries = 3
 // Result is a routed decision with what each model call cost.
 type Result struct {
 	Decision
-	Escalated   bool   // the fallback was asked
-	Primary     Usage  // always set; summed over the primary's calls
-	Asked       Asked  // the primary: which model it is and whose key it runs on
-	Fallback    *Usage // set when the fallback answered; summed over its calls
-	FallbackErr error  // set when the fallback was asked and failed; Decision is then the primary's
-	Calls       int    // model calls made, counting each retry of an unreadable answer
+	Escalated bool   // the fallback was asked
+	Primary   Usage  // always set; summed over the primary's calls
+	Asked     Asked  // the primary: which model it is and whose key it runs on
+	Fallback  *Usage // set when the fallback answered; summed over its calls
+	// AskedFallback is Asked for the fallback; nil when it was not asked.
+	AskedFallback *Asked
+	FallbackErr   error // set when the fallback was asked and failed, an *AskError; Decision is then the primary's
+	Calls         int   // model calls made, counting each retry of an unreadable answer
 	// Probabilities is what the primary gave each candidate, by rule id (0 = none of
 	// them), when it is a Spreader; nil otherwise. It stays the primary's when the
 	// fallback answers: it is why the fallback was asked.
@@ -155,11 +159,13 @@ func (r *Router) Route(ctx context.Context, req DecideRequest) (Result, error) {
 	res.Escalated = true
 	fd, _, fu, calls, err := r.ask(ctx, r.Fallback, req, "escalate")
 	res.Calls += calls
+	res.AskedFallback = &Asked{Fallback: true, Decider: r.Fallback.Name(), Provider: fu.Provider, Model: fu.Model,
+		OwnKey: r.ownKey(r.Fallback), OperatorModel: r.OperatorFallback}
 	if err != nil {
 		// Keep the primary's answer; its confidence is already below the
 		// escalation threshold, and the reason says nobody double-checked it.
 		slog.WarnContext(ctx, "fallback model failed; keeping the primary answer", "fallback", r.Fallback.Name(), "error", err.Error())
-		res.FallbackErr = err
+		res.FallbackErr = &AskError{Asked: *res.AskedFallback, Err: err}
 		res.Reason = strings.TrimSuffix(res.Reason, ".") + " (low confidence; fallback failed)"
 		return res, nil
 	}
@@ -170,8 +176,11 @@ func (r *Router) Route(ctx context.Context, req DecideRequest) (Result, error) {
 // asked describes the primary, whose calls cost u.
 func (r *Router) asked(u Usage) Asked {
 	return Asked{Decider: r.Primary.Name(), Provider: u.Provider, Model: u.Model,
-		OwnKey: r.Hosted && !r.metered(r.Primary), OperatorModel: r.OperatorModel}
+		OwnKey: r.ownKey(r.Primary), OperatorModel: r.OperatorModel}
 }
+
+// ownKey reports whether d's calls go out on a key a hosted tenant saved (Asked.OwnKey).
+func (r *Router) ownKey(d Decider) bool { return r.Hosted && !r.metered(d) }
 
 // ask puts one question to one model, asking again while its answer cannot be read, at
 // most ReadTries calls in all. Every answered call goes on the ledger under purpose; the

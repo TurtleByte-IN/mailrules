@@ -73,8 +73,9 @@ type Pipeline struct {
 	// Override returns the tenant's router for a rule's own model (rules.Rule.Model), or nil
 	// when that model cannot be used (settings.Settings.RouterFor). nil = rules' models are ignored.
 	Override func(ctx context.Context, tenantID int64, spec string) *models.Router
-	// Failures logs a decision model that cannot be asked; the daemon's pipelines share one.
-	// nil = every failure that would be logged is.
+	// Failures logs a decision model or a fallback model that cannot be asked; the daemon's
+	// pipelines share one. nil = every failure that would be logged is, save an outage of the
+	// fallback, since nothing knows how long it has lasted.
 	Failures *Failures
 
 	// Batch is the batch the actions belong to. 0 = the day's live batch; a cleanup run
@@ -287,7 +288,8 @@ func (p *Pipeline) attempt(ctx context.Context, m *store.Message) error {
 	}
 	res := out.Result
 	if out.Asked {
-		p.Failures.answered(out.Model)
+		p.Failures.answered(out.Model, p.now())
+		p.fallbackAsked(ctx, out)
 		p.Hub.Publish(p.Account.TenantID, 0, events.UsageUpdated, nil)
 		u := out.Usage
 		if p.Spent != nil {
@@ -302,6 +304,18 @@ func (p *Pipeline) attempt(ctx context.Context, m *store.Message) error {
 		}
 	}
 	return p.finish(ctx, m, dec, res)
+}
+
+// fallbackAsked takes note of how asking for a second opinion went, when it was asked for.
+// An answer that could not be read is an answer: the model can be asked.
+func (p *Pipeline) fallbackAsked(ctx context.Context, out Outcome) {
+	switch {
+	case out.Fallback == nil || ctx.Err() != nil: // stopping is no failure of the model
+	case out.FallbackErr == nil || errors.Is(out.FallbackErr, models.ErrBadOutput):
+		p.Failures.answered(*out.Fallback, p.now())
+	default:
+		p.Failures.failed(ctx, out.FallbackErr, false, p.now())
+	}
 }
 
 // cameBack reports whether m, a row MailRules has done nothing with yet, is an email it

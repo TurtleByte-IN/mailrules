@@ -154,13 +154,16 @@ it('shows a Member the team read-only, and asks for no invitations', async () =>
   expect(calls.some((c) => c.call === 'GET /api/invitations')).toBe(false);
 });
 
-describe('an Owner whose plan has ended', () => {
+describe.each([
+  ['has ended', { plan: 'ended', read_only: true, seats: null, seats_used: 4 }],
+  ['is for one person, with more people in it', { plan: 'pro', read_only: false, seats: null, seats_used: 4 }],
+] as const)('an Owner whose plan %s', (_what, current) => {
   afterEach(() => {
     plan.value = null;
   });
 
   it('can remove people and revoke invitations, and is offered nothing else', async () => {
-    plan.value = { plan: 'ended', read_only: true, seats_used: 4 } as typeof plan.value;
+    plan.value = current as unknown as typeof plan.value;
     const calls = daemon(1, (call) => (call.startsWith('DELETE ') ? [204] : [404]), { used: 4, limit: 1, max: null, price: null });
     render(Members);
     const region = await list();

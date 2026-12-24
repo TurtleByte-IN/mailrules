@@ -126,7 +126,7 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		}
 		role, how := RoleOwner, "made the team"
 		if !newTenant {
-			if role, how, err = joinRole(ctx, tx, tenantID, id, now, seats); err != nil {
+			if role, how, err = s.joinRole(ctx, tx, tenantID, id, now, seats); err != nil {
 				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 			}
 		}
@@ -204,6 +204,18 @@ func (s *Store) EndIdentitySessions(ctx context.Context, provider, subject strin
 		`DELETE FROM sessions WHERE user_id IN (SELECT user_id FROM identities WHERE provider = ? AND subject = ?)`,
 		provider, subject); err != nil {
 		return fmt.Errorf("end identity sessions: %w", err)
+	}
+	return nil
+}
+
+// EndIdentitySessionsBefore deletes the sessions of the identity's user that started at before
+// or earlier, and leaves the later ones. An identity nobody has is not an error.
+func (s *Store) EndIdentitySessionsBefore(ctx context.Context, provider, subject string, before int64) error {
+	ctx = s.tenantFor(ctx, ofIdentity, provider, subject)
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE created_at <= ? AND user_id IN (SELECT user_id FROM identities WHERE provider = ? AND subject = ?)`,
+		before, provider, subject); err != nil {
+		return fmt.Errorf("end earlier identity sessions: %w", err)
 	}
 	return nil
 }

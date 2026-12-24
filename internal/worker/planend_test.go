@@ -473,3 +473,32 @@ func TestSupervisorStopsWhenThePlanEnds(t *testing.T) {
 	defer stop()
 	eventually(t, "the held email sorted after a plan is bought", func() bool { return e.state(t, held) == store.StateActed })
 }
+
+// A plan that ended by the clock while another subscription runs on has not ended: no mailbox
+// stops, nobody is warned, and the plan it is on now is stored.
+func TestPlanEndFollowedByAnother(t *testing.T) {
+	w := newPlanWorld(t)
+	w.st = w.st.WithNextPlan(func(record string, _ int64) (store.Plan, bool) {
+		return store.Plan{Plan: store.PlanPro, Interval: store.IntervalYear, Status: store.StatusActive, Record: "second"}, record == "first"
+	})
+	if _, _, err := w.st.SetPlan(t.Context(), w.team, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
+		Status: store.StatusCancelsAtPeriodEnd, PeriodEnd: w.end, Record: "first"}, planT0); err != nil {
+		t.Fatal(err)
+	}
+	stop := w.m.Stop
+	j := w.job(w.sender)
+	j.Stop = func(id int64) { t.Errorf("mailbox %d was stopped", id); stop(id) }
+	_, told, done := w.hub.Subscribe(0)
+	defer done()
+	w.at(t, j, 0)
+	w.at(t, j, 95)
+	if n := len(w.sender.Sent()); n != 0 {
+		t.Errorf("%d warnings sent", n)
+	}
+	if p := w.plan(t); p.Ended() || p.Record != "second" {
+		t.Errorf("plan = %+v, want the second", p)
+	}
+	if n := len(told); n != 1 {
+		t.Errorf("the open screens were told %d times, want once", n)
+	}
+}

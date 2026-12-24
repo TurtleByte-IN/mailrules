@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/composer"
@@ -255,6 +256,15 @@ func (h host) SignIn(w http.ResponseWriter, r *http.Request, id ext.Identity) (i
 // EndSessions ends every session of the identity's user (ext.Host).
 func (h host) EndSessions(ctx context.Context, provider, subject string) error {
 	return h.s.store.EndIdentitySessions(ctx, provider, subject)
+}
+
+// EndSessionsBefore ends the sessions of the identity's user that started at before or earlier
+// (ext.Host).
+func (h host) EndSessionsBefore(ctx context.Context, provider, subject string, before time.Time) error {
+	if before.IsZero() {
+		return errors.New("end sessions: no time to end them before")
+	}
+	return h.s.store.EndIdentitySessionsBefore(ctx, provider, subject, before.Unix())
 }
 
 // ForgetIdentity ends the identity's sessions, frees its email, deletes its secrets and

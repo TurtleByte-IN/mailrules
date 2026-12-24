@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,17 @@ func signInModule() ext.Module {
 					http.Redirect(w, r, "/", http.StatusSeeOther)
 				}},
 				{Method: http.MethodPost, Path: webhookPath, Public: true, Webhook: true, Handler: func(w http.ResponseWriter, r *http.Request) {
-					if err := h.EndSessions(r.Context(), testProvider, r.URL.Query().Get("sub")); err != nil {
+					sub, end := r.URL.Query().Get("sub"), h.EndSessions
+					if at := r.URL.Query().Get("before"); at != "" { // seconds; "0" is no time at all
+						end = func(ctx context.Context, provider, subject string) error {
+							var before time.Time
+							if secs, _ := strconv.ParseInt(at, 10, 64); secs != 0 {
+								before = time.Unix(secs, 0)
+							}
+							return h.EndSessionsBefore(ctx, provider, subject, before)
+						}
+					}
+					if err := end(r.Context(), testProvider, sub); err != nil {
 						h.Fail(w, r, err)
 						return
 					}

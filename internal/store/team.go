@@ -230,11 +230,11 @@ func seatsUsed(ctx context.Context, q querier, tenantID, now int64) (int, error)
 
 // takeSeat answers a *SeatLimitError, read in tx, when the tenant has no seat left for one
 // more person.
-func takeSeat(ctx context.Context, tx *txn, tenantID, now int64, seats SeatLimit) error {
+func (s *Store) takeSeat(ctx context.Context, tx *txn, tenantID, now int64, seats SeatLimit) error {
 	if seats == nil {
 		return nil
 	}
-	p, err := tenantPlan(ctx, tx, tenantID, now)
+	p, err := s.tenantPlan(ctx, tx, tenantID, now)
 	if err != nil {
 		return err
 	}
@@ -329,7 +329,7 @@ func (s *Store) CreateInvitation(ctx context.Context, tenantID int64, inv Invita
 		if waiting {
 			return ErrAlreadyInvited
 		}
-		if err := takeSeat(ctx, tx, tenantID, now, seats); err != nil {
+		if err := s.takeSeat(ctx, tx, tenantID, now, seats); err != nil {
 			return err
 		}
 		inv.TenantID, inv.CreatedAt, inv.ExpiresAt = tenantID, now, now+InvitationDays*day
@@ -440,12 +440,28 @@ func (s *Store) takeInvitation(ctx context.Context, tenantID, id, now int64, why
 // its role. ErrNotFound when the tenant has no invitation for the address that has not
 // expired.
 func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email string, now int64) error {
+	return s.acceptInvitation(ctx, tenantID, email, "", now)
+}
+
+// AcceptInvitationSent is AcceptInvitation for the invitation with the module's record alone
+// (SetInvitationRecord): ErrNotFound when the one waiting for the address is another. One
+// accepted already is left as it is, how long it waits included.
+func (s *Store) AcceptInvitationSent(ctx context.Context, tenantID int64, email, record string, now int64) error {
+	if record == "" { // an invitation has none until the service has sent it
+		return ErrNotFound
+	}
+	return s.acceptInvitation(ctx, tenantID, email, record, now)
+}
+
+// acceptInvitation is AcceptInvitation, or with a record AcceptInvitationSent.
+func (s *Store) acceptInvitation(ctx context.Context, tenantID int64, email, rec string, now int64) error {
 	return s.change(ctx, tenantID, "accept invitation", func(ctx context.Context, tx *txn) error {
 		var id int64
-		var role string
-		err := tx.QueryRowContext(ctx, `SELECT id, role FROM invitations WHERE tenant_id = ? AND lower(email) = lower(?) AND expires_at > ?`,
-			tenantID, email, now).Scan(&id, &role)
-		if errors.Is(err, sql.ErrNoRows) {
+		var role, sent string
+		var accepted sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT id, role, record, accepted_at FROM invitations WHERE tenant_id = ? AND lower(email) = lower(?) AND expires_at > ?`,
+			tenantID, email, now).Scan(&id, &role, &sent, &accepted)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && rec != "" && sent != rec {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -457,6 +473,9 @@ func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email stri
 			tenantID, email).Scan(&userID, &was)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			if rec != "" && accepted.Valid {
+				return nil
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE invitations SET accepted_at = ?, expires_at = ? WHERE id = ?`,
 				now, now+InvitationDays*day, id); err != nil {
 				return fmt.Errorf("accept invitation: %w", err)
@@ -488,7 +507,7 @@ func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email stri
 // invitation, else ErrRemovedMember; joining with one, it is no longer a removed one. how is
 // the audit log's detail of the join: the inviter is named by their user id, never their
 // address (no audit detail holds one).
-func joinRole(ctx context.Context, tx *txn, tenantID int64, id Identity, now int64, seats SeatLimit) (role, how string, err error) {
+func (s *Store) joinRole(ctx context.Context, tx *txn, tenantID int64, id Identity, now int64, seats SeatLimit) (role, how string, err error) {
 	var removed bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM removed_identities WHERE tenant_id = ? AND provider = ? AND subject = ?)`,
 		tenantID, id.Provider, id.Subject).Scan(&removed); err != nil {
@@ -502,7 +521,7 @@ func joinRole(ctx context.Context, tx *txn, tenantID int64, id Identity, now int
 		if removed {
 			return "", "", ErrRemovedMember
 		}
-		if err := takeSeat(ctx, tx, tenantID, now, seats); err != nil {
+		if err := s.takeSeat(ctx, tx, tenantID, now, seats); err != nil {
 			return "", "", err
 		}
 		return RoleMember, "as " + RoleName(RoleMember) + ", without an invitation", nil

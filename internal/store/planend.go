@@ -76,7 +76,7 @@ func (s *Store) EndedPlan(ctx context.Context, tenantID, now int64) (EndedPlan, 
 		return EndedPlan{}, fmt.Errorf("read the tenant's plan: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	st, err := tenantPlan(ctx, tx, tenantID, now)
+	st, err := s.tenantPlan(ctx, tx, tenantID, now)
 	if err != nil {
 		return EndedPlan{}, err
 	}
@@ -106,7 +106,7 @@ func (s *Store) EndTrial(ctx context.Context, tenantID, now int64) (bool, error)
 		return false, fmt.Errorf("end trial: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
-	st, err := tenantPlan(ctx, tx, tenantID, now)
+	st, err := s.tenantPlan(ctx, tx, tenantID, now)
 	if err != nil {
 		return false, err
 	}
@@ -226,7 +226,7 @@ func (s *Store) endedStep(ctx context.Context, tenantID, endedAt, now int64, day
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
-	st, err := tenantPlan(ctx, tx, tenantID, now)
+	st, err := s.tenantPlan(ctx, tx, tenantID, now)
 	if err != nil {
 		return err
 	}

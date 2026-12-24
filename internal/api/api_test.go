@@ -55,6 +55,7 @@ type env struct {
 	metered func(provider string) bool
 	dialed  store.Account // what the last login was asked to reach
 	doc     map[string]any
+	turns   *SeatTurns         // the API's, for a seat worker beside it
 	summary *summary.Service   // the summary email, sending to mail
 	mail    *mailertest.Sender // what the summary email sent
 	logins  *atomic.Int64      // how many times a supervisor logged in to a mailbox
@@ -103,7 +104,7 @@ func newEnvWith(t *testing.T, tweak func(*Options), modules ...ext.Module) *env 
 	}
 	e := &env{t: t, db: db, st: st, ck: &clock{t: time.Unix(1_800_000_000, 0)}, hub: events.NewHub(),
 		mb: mailtest.New(1), boxes: map[string]*mailtest.Mailbox{}, mgr: &worker.Manager{}, decider: &models.Fake{NameValue: "fake"}, doc: spec(t),
-		logins: &atomic.Int64{}}
+		logins: &atomic.Int64{}, turns: &SeatTurns{}}
 	for name, role := range map[string]string{"Trash": mail.RoleTrash, "Archive": mail.RoleArchive, "Sent": mail.RoleSent} {
 		e.mb.AddFolder(name, role)
 	}
@@ -139,7 +140,7 @@ func newEnvWith(t *testing.T, tweak func(*Options), modules ...ext.Module) *env 
 			}
 			return e.box(acct), acct.Username, nil
 		},
-		StartAccount: start, StopAccount: e.mgr.Stop, WakeAccount: e.mgr.Wake, Modules: modules, Summary: e.summary,
+		StartAccount: start, StopAccount: e.mgr.Stop, WakeAccount: e.mgr.Wake, Modules: modules, Summary: e.summary, SeatTurns: e.turns,
 	}
 	if tweak != nil {
 		tweak(&opts)

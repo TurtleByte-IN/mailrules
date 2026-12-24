@@ -191,6 +191,8 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	// Every secret is sealed and opened under its tenant's key, which the keyring unwraps:
 	// one keyring for both pools, so a tenant's key is unwrapped once for both.
 	st, wst = st.WithKeyring(k.ring), wst.WithKeyring(k.ring)
+	next := api.NextPlan(modules)
+	st, wst = st.WithNextPlan(next), wst.WithNextPlan(next)
 	if err := upgradeKeys(ctx, cfg, st, k); err != nil {
 		return err
 	}
@@ -369,11 +371,12 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	// Seats a team freed are given back at the billing module (MAI-247): those waiting now,
 	// then each within seconds. It runs in every build, so a check no module can handle is
 	// dropped.
+	seatTurns := &api.SeatTurns{} // the API's too, below
 	seating := make(chan struct{})
 	defer func() { stopAll(); <-seating }()
 	go func() {
 		defer close(seating)
-		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules)}).Run(ctx)
+		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules, seatTurns)}).Run(ctx)
 	}()
 	dryRun, err := st.DryRun(ctx, store.SelfHostTenant, cfg.DryRun)
 	if err != nil {
@@ -431,7 +434,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		ConnectOAuth: logins.open,
 		StartAccount: watcher.Start, StopAccount: supervisors.Stop, WakeAccount: supervisors.Wake, Summary: sum,
 		StartCheck: supervisors.StartCheck, Checks: supervisors.Checks(), SortAll: supervisors.SortAll,
-		Modules: modules,
+		Modules: modules, SeatTurns: seatTurns,
 	}
 	// Removals and account deletions whose outcome at the sign-in service is not known, as
 	// when this stopped in the middle of one, are finished or taken back: now, and then every

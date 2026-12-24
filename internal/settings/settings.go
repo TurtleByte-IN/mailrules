@@ -215,6 +215,12 @@ func (s *Settings) operatorModel(cfg *config.Config, spec string) bool {
 	return model == "" || spec == s.Env.DeciderSpec() || !s.cloud() && spec == cfg.DeciderSpec()
 }
 
+// operatorFallback is operatorModel for the fallback model in force: the one in the
+// environment or, self-hosted, any.
+func (s *Settings) operatorFallback(cfg *config.Config) bool {
+	return !s.cloud() || cfg.FallbackModel == s.Env.FallbackModel
+}
+
 // ledger books a tenant's model calls, marking those made on an operator key.
 func (s *Settings) ledger(tenantID int64, rows map[string]string, k crypto.TenantKey) store.Ledger {
 	return store.Ledger{Store: s.Store, TenantID: tenantID, Operator: s.operator(rows, k)}
@@ -660,7 +666,8 @@ func (s *Settings) live(ctx context.Context, tenantID int64) (*routers, map[stri
 		slog.WarnContext(ctx, "could not set up the decision model", "tenant", tenantID, "error", err.Error())
 		t.router = nil
 	} else {
-		t.router.Metered, t.router.Hosted, t.router.OperatorModel = s.operator(rows, k), s.cloud(), s.operatorModel(&cfg, cfg.DeciderSpec())
+		t.router.Metered, t.router.Hosted = s.operator(rows, k), s.cloud()
+		t.router.OperatorModel, t.router.OperatorFallback = s.operatorModel(&cfg, cfg.DeciderSpec()), s.operatorFallback(&cfg)
 	}
 	if t.router != nil {
 		// One line each time the settings change, not per email: this runs only on a rebuild.
@@ -714,7 +721,8 @@ func (s *Settings) RouterFor(ctx context.Context, tenantID int64, spec string) *
 		slog.WarnContext(ctx, "a rule's model cannot be used; the default decides instead", "model", spec, "error", err.Error())
 		r = nil
 	} else {
-		r.Metered, r.Hosted, r.OperatorModel = s.operator(rows, k), s.cloud(), s.operatorModel(&t.cfg, spec)
+		r.Metered, r.Hosted = s.operator(rows, k), s.cloud()
+		r.OperatorModel, r.OperatorFallback = s.operatorModel(&t.cfg, spec), s.operatorFallback(&t.cfg)
 	}
 	t.overrides[spec] = r
 	return r
