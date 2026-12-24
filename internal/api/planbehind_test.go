@@ -385,7 +385,7 @@ func TestMailboxesOf(t *testing.T) {
 	}
 	team := terms(2)
 	team.PerSeat, team.MinSeats, team.MaxSeats = true, 2, 6
-	b := &ext.Billing{Plans: map[string]ext.PlanTerms{store.PlanTrial: terms(1), store.PlanPersonal: terms(3), store.PlanPro: terms(store.NoLimit), store.PlanTeam: team}}
+	b := &ext.Billing{Plans: map[string]ext.PlanTerms{store.PlanTrial: terms(4), store.PlanPersonal: terms(3), store.PlanPro: terms(store.NoLimit), store.PlanTeam: team}}
 	on := func(plan string, seats int) store.PlanState {
 		return store.PlanState{Plan: store.Plan{Plan: plan, Seats: seats, Status: store.StatusActive}, SeatsAgreed: seats}
 	}
@@ -400,7 +400,7 @@ func TestMailboxesOf(t *testing.T) {
 		{"a freed seat", store.MailboxPlan{PlanState: on(store.PlanTeam, 5), SeatFreed: true, SeatsUsed: 3}, 6},
 		{"the least number of seats", store.MailboxPlan{PlanState: on(store.PlanTeam, 3), SeatFreed: true, SeatsUsed: 1}, 4},
 		{"more people than the plan sells seats", store.MailboxPlan{PlanState: on(store.PlanTeam, 9), SeatFreed: true, SeatsUsed: 7}, 18},
-		{"an ended plan", store.MailboxPlan{PlanState: ended, Asked: []store.PlanAsked{{Plan: store.PlanTrial}, {Plan: store.PlanTeam, Seats: 0}}}, 1},
+		{"an ended plan, whatever was asked for", store.MailboxPlan{PlanState: ended, Asked: small}, 4},
 		{"no limit", store.MailboxPlan{PlanState: on(store.PlanPro, 0)}, store.NoLimit},
 		{"no limit, on the way to one", store.MailboxPlan{PlanState: on(store.PlanPro, 0), Asked: small}, 3},
 		{"on the way to none", store.MailboxPlan{PlanState: on(store.PlanPersonal, 0), Asked: []store.PlanAsked{{Plan: store.PlanPro}}}, 3},
