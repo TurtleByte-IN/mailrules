@@ -213,9 +213,44 @@ While `mailrules migrate` runs, copies of the previous version that are already 
 
 Four database functions work across teams, such as the one that finds the team an email address belongs to at sign-in. Schema version 38 closes them to everyone but `mailrules_app` and `mailrules_worker`. Before that, every login that could connect to the database could call them, unless a superuser had run the migrations. Version 38 does not take back a right to call them that someone gave another login directly: `\df+ mailrules_*` in `psql` lists who has one.
 
+### Going back from schema version 40
+
+The version before schema 40 does not start on a database at 40 ("it is at version 40, from a newer build than this one (39)"), and no `mailrules` command undoes a migration. This takes the database back to 39, in one transaction, without a restore.
+
+1. Stop every copy of the newer version. It cannot work without what step 3 removes.
+2. Take a backup, as in step 2 of [Going back from schema version 39](#going-back-from-schema-version-39).
+3. Run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`. Put it in a file and run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f back-to-39.sql`:
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '10s';
+   ALTER TABLE plan_ends NO FORCE ROW LEVEL SECURITY;
+   DO $$
+   BEGIN
+     IF (SELECT max(version_id) FROM goose_db_version) <> 40 THEN
+       RAISE EXCEPTION 'the schema is not at version 40: nothing was changed';
+     END IF;
+     IF EXISTS (SELECT FROM plan_ends WHERE next_at IS NOT NULL) THEN
+       RAISE EXCEPTION 'plans of deleted teams are still to be ended at the billing service: nothing was changed';
+     END IF;
+   END
+   $$;
+   DROP TABLE plan_ends;
+   DELETE FROM goose_db_version WHERE version_id = 40;
+   COMMIT;
+   ```
+
+4. Start the previous version.
+
+If it says that plans are still to be ended, those teams were deleted and may still be charged, and the previous version would never cancel them. Start the newer version again and wait until it has. A team stays on that list for three days after its plan ended, while MailRules looks for a late payment. To go back sooner, cancel their subscriptions at the billing service by hand (`SELECT tenant_id, records FROM plan_ends WHERE next_at IS NOT NULL` names them, as a login that bypasses row security), then leave the second check out.
+
+What is lost: which teams were deleted. A payment that was under way when a team was deleted is then no longer cancelled if it goes through later. The previous version also does not end the plans of teams deleted while it runs. The function `mailrules_tenants` keeps a line about the removed table, which no earlier version uses.
+
+To upgrade again, run `mailrules migrate` with the newer version as before. A self-hosted MailRules on SQLite goes back as from version 39.
+
 ### Going back from schema version 39
 
-The version before schema 39 does not start on a database at 39 ("it is at version 39, from a newer build than this one (38)"), and no `mailrules` command undoes a migration. This takes the database back to 38, in one transaction, without a restore.
+The version before schema 39 does not start on a database at 39 ("it is at version 39, from a newer build than this one (38)"), and no `mailrules` command undoes a migration. This takes the database back to 38, in one transaction, without a restore. A database at 40 goes back to 39 first, as above.
 
 1. Stop every copy of the newer version. It cannot work without what step 3 removes, and it would write what the previous version misreads.
 2. Take a backup as a login that bypasses row security: a superuser, or the owner after a superuser has run `ALTER ROLE mailrules_owner BYPASSRLS;`. Without that right the owner's `pg_dump` stops with "query would be affected by row-level security policy".

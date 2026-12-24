@@ -57,6 +57,8 @@ MailRules asks you to type the email address you sign in with, and the button st
 - **Right away**, you are signed out on every device, every mailbox stops being sorted, and its app password or sign-in token is deleted. If you are the only person in your team, your saved model API keys and the addresses of your notification destinations are deleted too. Your email address is free at once.
 - **Within 30 days**, everything else MailRules kept is deleted: your rules, sender rules, activity, settings and usage. If you are part of a team, your mailboxes and what MailRules recorded of them go, and the team keeps its rules and settings.
 
+If you are the only person in your team and have a paid plan, the plan ends at once too and won't renew. MailRules cancels it at the payment service and keeps trying until the service confirms it. If a payment is already being taken, we'll refund it. To ask for a refund within 14 days of your first payment, write to support@mailrules.app. A team that stays keeps its plan. MailRules keeps your team's number, and the reference of a payment to refund, but no name or address, so that a payment that comes in late can still be stopped.
+
 It cannot be undone. Signing in again, with the same login or a new one, starts a new, empty account; your old one never comes back.
 
 Your login at the hosted sign-in service is deleted with your account when the hosted service supports it. If the service then fails to delete it, MailRules says so and deletes nothing; try again a few minutes later. Where the service does not support it, your login stays and only your MailRules account is deleted.
