@@ -2,16 +2,38 @@
 -- Plans to end (MAI-412), as sqlite/0040_plan_ends.sql describes them, kept to their tenant like
 -- every table (0023). No foreign key: the row outlives the tenant.
 CREATE TABLE plan_ends (
-  tenant_id     BIGINT PRIMARY KEY DEFAULT mailrules_tenant(),
-  at_period_end BOOLEAN NOT NULL,
-  since         BIGINT NOT NULL,
-  records       TEXT NOT NULL DEFAULT '[]',
-  state         TEXT NOT NULL DEFAULT '',
-  version       BIGINT NOT NULL DEFAULT 0,
-  attempts      BIGINT NOT NULL DEFAULT 0,
-  next_at       BIGINT
+  tenant_id BIGINT PRIMARY KEY DEFAULT mailrules_tenant(),
+  made      BIGINT NOT NULL,
+  wish      TEXT NOT NULL,
+  since     BIGINT NOT NULL,
+  gone_at   BIGINT,
+  came_back BOOLEAN NOT NULL DEFAULT FALSE,
+  records   TEXT NOT NULL DEFAULT '[]',
+  state     TEXT NOT NULL DEFAULT '',
+  attempts  BIGINT NOT NULL DEFAULT 0,
+  next_at   BIGINT
 );
 CREATE INDEX plan_ends_next ON plan_ends(next_at);
+
+ALTER TABLE tenants ADD COLUMN checkout TEXT;
+
+-- The owner sets FORCE aside for the rows, as in 0033.
+ALTER TABLE tenants NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE forgotten NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE plans NO FORCE ROW LEVEL SECURITY;
+UPDATE tenants SET checkout = '' WHERE id <> 1;
+INSERT INTO plan_ends (tenant_id, made, wish, since, gone_at, records, next_at)
+SELECT t.id, t.created_at, '', f.at * 1000 + 999, CASE WHEN t.external_id IS NULL THEN f.at * 1000 + 999 END,
+  CASE WHEN p.record <> '' THEN json_build_array(p.record)::text ELSE '[]' END, CASE WHEN p.record <> '' THEN f.at END
+FROM tenants t
+JOIN (SELECT tenant_id, MAX(forgotten_at) AS at FROM forgotten GROUP BY tenant_id) f ON f.tenant_id = t.id
+LEFT JOIN plans p ON p.tenant_id = t.id
+WHERE t.id <> 1 AND NOT EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.id NOT IN (SELECT user_id FROM forgotten));
+ALTER TABLE plans FORCE ROW LEVEL SECURITY;
+ALTER TABLE forgotten FORCE ROW LEVEL SECURITY;
+ALTER TABLE users FORCE ROW LEVEL SECURITY;
+ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE plan_ends ENABLE ROW LEVEL SECURITY;
 ALTER TABLE plan_ends FORCE ROW LEVEL SECURITY;
@@ -67,4 +89,5 @@ $$;
 -- +goose StatementEnd
 RESET ROLE;
 REVOKE CREATE ON SCHEMA public FROM mailrules_definer;
+ALTER TABLE tenants DROP COLUMN checkout;
 DROP TABLE plan_ends;

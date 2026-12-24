@@ -236,6 +236,7 @@ The version before schema 40 does not start on a database at 40 ("it is at versi
    END
    $$;
    DROP TABLE plan_ends;
+   ALTER TABLE tenants DROP COLUMN checkout;
    DELETE FROM goose_db_version WHERE version_id = 40;
    COMMIT;
    ```
@@ -244,7 +245,7 @@ The version before schema 40 does not start on a database at 40 ("it is at versi
 
 If it says that plans are still to be ended, those teams were deleted and may still be charged, and the previous version would never cancel them. Start the newer version again and wait until it has. A team stays on that list for three days after its plan ended, while MailRules looks for a late payment. To go back sooner, cancel their subscriptions at the billing service by hand (`SELECT tenant_id, records FROM plan_ends WHERE next_at IS NOT NULL` names them, as a login that bypasses row security), then leave the second check out.
 
-What is lost: which teams were deleted. A payment that was under way when a team was deleted is then no longer cancelled if it goes through later. The previous version also does not end the plans of teams deleted while it runs. The function `mailrules_tenants` keeps a line about the removed table, which no earlier version uses.
+What is lost: which teams were deleted, and the billing service's numbers of the checkouts opened. A payment that was under way when a team was deleted is then no longer cancelled if it goes through later. The previous version also does not end the plans of teams deleted while it runs. The function `mailrules_tenants` keeps a line about the removed table, which no earlier version uses.
 
 To upgrade again, run `mailrules migrate` with the newer version as before. A self-hosted MailRules on SQLite goes back as from version 39.
 

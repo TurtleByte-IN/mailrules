@@ -555,8 +555,14 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Email: who.Email, Plan: c.plan, Interval: c.interval,
-		Seats: c.seats, Record: p.Record, OwnerEmails: owners})
+	opened, err := s.store.Checkout(r.Context(), who.TenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Made: time.Unix(p.Made, 0), Email: who.Email,
+		Plan: c.plan, Interval: c.interval, Seats: c.seats, Record: p.Record, OwnerEmails: owners, Opened: opened,
+		Keep: func(ctx context.Context, opened string) error { return s.store.KeepCheckout(ctx, who.TenantID, opened) }})
 	if errors.Is(err, ext.ErrPaymentPending) {
 		writeError(w, http.StatusConflict, "payment_pending",
 			"A payment for this workspace is already going through. Your plan changes here once it is confirmed, so please don't pay again.", "")
@@ -717,8 +723,12 @@ func (h host) SetPlan(ctx context.Context, tenantID int64, p ext.Plan) error {
 }
 
 // EndPlan has a reported subscription of a tenant nobody is left in ended (ext.Host).
-func (h host) EndPlan(ctx context.Context, tenantID int64, record string) (bool, error) {
-	return h.s.store.EndReportedPlan(ctx, tenantID, record, h.s.now().Unix())
+func (h host) EndPlan(ctx context.Context, tenantID int64, record string) (time.Time, bool, error) {
+	made, left, err := h.s.store.EndReportedPlan(ctx, tenantID, record, h.s.now().Unix())
+	if err != nil || !left {
+		return time.Time{}, false, err
+	}
+	return time.Unix(made, 0), true, nil
 }
 
 // Plan returns the tenant's plan as the daemon has it now (ext.Host), with whether it may use
@@ -742,7 +752,7 @@ func (h host) Plan(ctx context.Context, tenantID int64) (ext.PlanState, error) {
 		return time.Unix(sec, 0)
 	}
 	return ext.PlanState{Plan: ext.Plan{Plan: p.Plan.Plan, Interval: p.Interval, Status: p.Status, PeriodEnd: t(p.PeriodEnd), Record: p.Record,
-		Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}, TrialEnd: t(p.TrialEnd), EndedAt: t(p.EndedAt),
+		Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}, Made: t(p.Made), TrialEnd: t(p.TrialEnd), EndedAt: t(p.EndedAt),
 		CompanySignIn: h.s.portalTeam() != nil && companySignInAllowed(h.s.billing(), p), CompanySignInEnds: t(companySignInEnds(p))}, nil
 }
 

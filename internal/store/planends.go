@@ -2,42 +2,52 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // Plans to end (MAI-412). When the last person of a tenant goes, what the tenant pays for has to
 // end at the billing service as well, or it goes on being charged with nobody there. The
 // transaction that lets the person go queues it, so that a restart loses none, and the row keeps
-// the billing module's record of the plan, which goes with the tenant's data. The worker asks the
-// module until it says that nothing can be charged any more, for as long as that takes.
+// the billing module's records of the plan and of the checkouts opened, which go with the tenant's
+// data. The worker asks the module until it says that nothing can be charged any more, for as long
+// as that takes.
 //
 // The row then stays, without the records, as the mark that the tenant was left: a payment under
-// way at that moment may be reported as a subscription later (EndReportedPlan). Tenant numbers are
-// never given twice, so it can never be about another tenant.
+// way at that moment may be reported as a subscription later (EndReportedPlan). A tenant that
+// never opened a checkout has nothing to come and gets no row.
+//
+// Somebody whose sign-in was deleted may come back. The row then has the module undo what it
+// stopped, and goes when that is done.
 
 // PlanEnd is a tenant nobody is left in, whose plan is to end at the billing service.
 type PlanEnd struct {
 	TenantID int64
-	// AtPeriodEnd is whether somebody may still come back (ForgetIdentity): the plan only stops
-	// renewing. Else it ends at once.
-	AtPeriodEnd bool
-	Since       int64    // when the tenant was left
-	Records     []string // the billing module's records of its plan (Plan.Record), each once
-	State       string   // the module's own, as it last returned it
-	Version     int64    // goes up each time it is queued again
-	Attempts    int      // the module's failures in a row
+	Made     int64 // when the tenant was made: a number may be given again after an old backup is restored
+	// Wish is another one each time the end is queued: an answer to an earlier one settles nothing.
+	Wish  string
+	Since int64 // when the tenant was left, in milliseconds
+	// Gone is since when nobody can come back, in milliseconds: everything ends at once. 0 while
+	// somebody may (ForgetIdentity): the plan only stops renewing.
+	Gone int64
+	// CameBack is that somebody did: what was stopped is to go on.
+	CameBack bool
+	Records  []string // the billing module's records of its plan (Plan.Record) and checkouts, each once
+	State    string   // the module's own, as it last gave it
+	Attempts int      // the module's failures in a row
 }
 
-const planEndCols = `tenant_id, at_period_end, since, records, state, version, attempts`
+const planEndCols = `tenant_id, made, wish, since, COALESCE(gone_at, 0), came_back, records, state, attempts`
 
 func scanPlanEnd(row interface{ Scan(...any) error }, more ...any) (PlanEnd, error) {
 	var e PlanEnd
 	var records string
-	if err := row.Scan(append([]any{&e.TenantID, &e.AtPeriodEnd, &e.Since, &records, &e.State, &e.Version, &e.Attempts}, more...)...); err != nil {
+	if err := row.Scan(append([]any{&e.TenantID, &e.Made, &e.Wish, &e.Since, &e.Gone, &e.CameBack, &records, &e.State, &e.Attempts}, more...)...); err != nil {
 		return PlanEnd{}, err
 	}
 	if err := json.Unmarshal([]byte(records), &e.Records); err != nil {
@@ -55,90 +65,153 @@ func planEnd(ctx context.Context, q querier, tenantID int64) (PlanEnd, error) {
 	return e, err
 }
 
+// moment is now, a unix second, in milliseconds. A payment is told from the deletion by it, so
+// within that second it is the clock's; later, or for a second given by hand, it is the second's
+// end: a payment of the same second then counts as one from before.
+func moment(now int64) int64 {
+	if at := time.Now(); at.Unix() == now {
+		return at.UnixMilli()
+	}
+	return now*1000 + 999
+}
+
 // queuePlanEnd queues, in tx, the end of the tenant's plan at the billing service, due at now: at
-// once, or atPeriodEnd. A tenant that never bought anything only gets its mark: there is nothing
-// to ask about. One queued already keeps its records and is asked about again; what is to end at
-// once stays so. The self-host tenant has no plan and is never marked.
-func queuePlanEnd(ctx context.Context, tx *txn, tenantID, now int64, atPeriodEnd bool) error {
+// once, or, while somebody may come back, with its period. A tenant that never opened a checkout
+// has nothing to end and gets no row. One queued already keeps its records and is asked about
+// again; what is to end at once stays so. The self-host tenant has no plan and is never marked.
+func queuePlanEnd(ctx context.Context, tx *txn, tenantID, now int64, mayComeBack bool) error {
 	if tenantID == SelfHostTenant {
 		return nil
 	}
+	var made int64
 	var record string
-	if err := tx.QueryRowContext(ctx, `SELECT record FROM plans WHERE tenant_id = ?`, tenantID).Scan(&record); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var checkout sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT t.created_at, t.checkout, COALESCE(p.record, '') FROM tenants t LEFT JOIN plans p ON p.tenant_id = t.id WHERE t.id = ?`,
+		tenantID).Scan(&made, &checkout, &record); err != nil {
 		return fmt.Errorf("queue the end of a plan: %w", err)
 	}
 	e, err := planEnd(ctx, tx, tenantID)
 	switch {
-	case errors.Is(err, ErrNotFound):
-		e = PlanEnd{TenantID: tenantID, AtPeriodEnd: atPeriodEnd, Since: now}
-	case err != nil:
+	case errors.Is(err, ErrNotFound) && record == "" && !checkout.Valid:
+		return nil
+	case err != nil && !errors.Is(err, ErrNotFound):
 		return fmt.Errorf("queue the end of a plan: %w", err)
-	case e.AtPeriodEnd && !atPeriodEnd:
-		e.AtPeriodEnd, e.Since = false, now
+	case err != nil:
+		e = PlanEnd{TenantID: tenantID, Made: made, Since: moment(now)}
+	case e.CameBack: // and leaves again
+		e.CameBack, e.Since = false, moment(now)
 	}
-	return writePlanEnd(ctx, tx, e, record, now)
+	if !mayComeBack && e.Gone == 0 {
+		e.Gone = moment(now)
+	}
+	return writePlanEnd(ctx, tx, e, now, record, checkout.String)
 }
 
-// writePlanEnd stores, in tx, e with record added, due at now when there is anything to ask about.
-func writePlanEnd(ctx context.Context, tx *txn, e PlanEnd, record string, now int64) error {
-	if record != "" && !slices.Contains(e.Records, record) {
-		e.Records = append(e.Records, record)
+// writePlanEnd stores, in tx, e with records added, due at now when there is anything to ask about.
+func writePlanEnd(ctx context.Context, tx *txn, e PlanEnd, now int64, records ...string) error {
+	for _, r := range records {
+		if r != "" && !slices.Contains(e.Records, r) {
+			e.Records = append(e.Records, r)
+		}
 	}
-	var next any
+	var next, gone any
 	if len(e.Records) > 0 {
 		next = now
 	}
-	records, err := json.Marshal(append([]string{}, e.Records...))
+	if e.Gone != 0 {
+		gone = e.Gone
+	}
+	raw, err := json.Marshal(append([]string{}, e.Records...))
 	if err != nil {
 		return fmt.Errorf("queue the end of a plan: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO plan_ends (tenant_id, at_period_end, since, records, state, next_at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (tenant_id) DO UPDATE SET at_period_end = excluded.at_period_end, since = excluded.since, records = excluded.records,
-		  version = plan_ends.version + 1, attempts = 0, next_at = excluded.next_at`,
-		e.TenantID, e.AtPeriodEnd, e.Since, string(records), e.State, next); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plan_ends (tenant_id, made, wish, since, gone_at, records, state, next_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (tenant_id) DO UPDATE SET wish = excluded.wish, since = excluded.since, gone_at = excluded.gone_at, came_back = FALSE,
+		  records = excluded.records, attempts = 0, next_at = excluded.next_at`,
+		e.TenantID, e.Made, rand.Text(), e.Since, gone, string(raw), e.State, next); err != nil {
 		return fmt.Errorf("queue the end of a plan: %w", err)
 	}
 	return nil
 }
 
 // keepPlan calls off, in tx, the end of the plan of a tenant somebody signed in to: one that was
-// only to stop renewing because everyone's sign-in was deleted. What the billing service was asked
-// already stays: the plan ends with its period, which Plan and billing shows.
-func keepPlan(ctx context.Context, tx *txn, tenantID int64) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plan_ends WHERE tenant_id = ? AND at_period_end = TRUE`, tenantID); err != nil {
+// only to stop renewing because everyone's sign-in was deleted. The module may have stopped it
+// already, or be doing so at this moment, so it is asked to undo that, due at now.
+func keepPlan(ctx context.Context, tx *txn, tenantID, now int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE plan_ends SET came_back = TRUE, wish = ?, attempts = 0, next_at = ?
+		WHERE tenant_id = ? AND gone_at IS NULL AND came_back = FALSE`, rand.Text(), now, tenantID); err != nil {
 		return fmt.Errorf("keep the plan: %w", err)
 	}
 	return nil
 }
 
-// EndReportedPlan is for a subscription the billing service reports: when nobody is left in the
-// tenant it queues the end of the plan with record as well, due at now, and answers true, also once
-// the tenant's data is removed. An empty record only asks. A tenant with somebody in it, or one
-// there never was, is false, and nothing changes.
-func (s *Store) EndReportedPlan(ctx context.Context, tenantID int64, record string, now int64) (bool, error) {
+// KeepCheckout keeps the billing module's record of the checkouts the tenant opened, in place of
+// the one kept before. ErrNotFound when nobody is left in the tenant: what is opened now would not
+// be ended with the rest.
+func (s *Store) KeepCheckout(ctx context.Context, tenantID int64, checkout string) error {
 	ctx = WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("end a reported plan: %w", err)
+		return fmt.Errorf("keep a checkout: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op after Commit
+	res, err := tx.ExecContext(ctx, `UPDATE tenants SET checkout = ? WHERE id = ? AND EXISTS (SELECT 1 FROM users WHERE tenant_id = ? AND `+activeUsers+`)`,
+		checkout, tenantID, tenantID)
+	if err != nil {
+		return fmt.Errorf("keep a checkout: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("keep a checkout: %w", err)
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("keep a checkout: %w", err)
+	}
+	return nil
+}
+
+// Checkout is what KeepCheckout last kept for the tenant; empty for none.
+func (s *Store) Checkout(ctx context.Context, tenantID int64) (string, error) {
+	var checkout sql.NullString
+	err := s.db.QueryRowContext(WithTenant(ctx, tenantID), `SELECT checkout FROM tenants WHERE id = ?`, tenantID).Scan(&checkout)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the checkouts kept: %w", err)
+	}
+	return checkout.String, nil
+}
+
+// EndReportedPlan is for a subscription the billing service reports: when nobody is left in the
+// tenant it queues the end of the plan with record as well, due at now, and answers true with when
+// the tenant was made, also once the tenant's data is removed. An empty record only asks. A tenant
+// with somebody in it, or one that has no mark, is false, and nothing changes.
+func (s *Store) EndReportedPlan(ctx context.Context, tenantID int64, record string, now int64) (made int64, left bool, err error) {
+	ctx = WithTenant(ctx, tenantID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("end a reported plan: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
 	e, err := planEnd(ctx, tx, tenantID)
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
+	if errors.Is(err, ErrNotFound) || err == nil && e.CameBack {
+		return 0, false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("end a reported plan: %w", err)
+		return 0, false, fmt.Errorf("end a reported plan: %w", err)
 	}
 	if record == "" {
-		return true, nil
+		return e.Made, true, nil
 	}
-	if err := writePlanEnd(ctx, tx, e, record, now); err != nil {
-		return false, err
+	if err := writePlanEnd(ctx, tx, e, now, record); err != nil {
+		return 0, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("end a reported plan: %w", err)
+		return 0, false, fmt.Errorf("end a reported plan: %w", err)
 	}
-	return true, nil
+	return e.Made, true, nil
 }
 
 // WaitingPlanEnds lists at most limit plans to end that are due by now, the longest due first.
@@ -167,29 +240,56 @@ func (s *Store) WaitingPlanEnds(ctx context.Context, now int64, limit int) ([]Pl
 	return firstDue(waiting, limit), nil
 }
 
-// PlanEnded records that the billing module ended e, with the state it returned. It is asked once
-// more at again; at 0 there is nothing left to ask, and the records go. One queued again since e
-// was listed stays due, with the state.
-func (s *Store) PlanEnded(ctx context.Context, e PlanEnd, state string, again int64) error {
-	ctx = WithTenant(ctx, e.TenantID)
-	var next any
-	records := `records`
-	if again > 0 {
-		next = again
-	} else {
-		records = `'[]'`
+// DuePlanEnd is the tenant's plan to end as it is now, when it is due by now; else ErrNotFound: the
+// list it was on may be minutes old.
+func (s *Store) DuePlanEnd(ctx context.Context, tenantID, now int64) (PlanEnd, error) {
+	e, err := scanPlanEnd(s.db.QueryRowContext(WithTenant(ctx, tenantID), `SELECT `+planEndCols+` FROM plan_ends WHERE tenant_id = ? AND next_at <= ?`, tenantID, now))
+	if errors.Is(err, sql.ErrNoRows) {
+		return PlanEnd{}, ErrNotFound
 	}
-	return s.planEndAsked(ctx, e, state, `attempts = 0, next_at = CAST(? AS BIGINT), records = `+records, next)
+	if err != nil {
+		return PlanEnd{}, fmt.Errorf("read a plan to end: %w", err)
+	}
+	return e, nil
 }
 
-// PlanEndRetry records that the billing module could not end e yet, with the state it returned; it
-// is asked again at next, unless e was queued again since it was listed: that one is due.
+// KeepPlanEndState stores the billing module's state while it works on e; ErrNotFound, storing
+// nothing, when e is no longer what is wanted: somebody came back, or it was queued again.
+func (s *Store) KeepPlanEndState(ctx context.Context, e PlanEnd, state string) error {
+	res, err := s.db.ExecContext(WithTenant(ctx, e.TenantID), `UPDATE plan_ends SET state = ? WHERE tenant_id = ? AND wish = ?`, state, e.TenantID, e.Wish)
+	if err != nil {
+		return fmt.Errorf("keep the state of a plan to end: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("keep the state of a plan to end: %w", err)
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// PlanEnded records that the billing module did what e asks, with the state it returned. It is
+// asked once more at again; at 0 there is nothing left to ask: the records go, and the row too when
+// somebody came back. One queued again since e was read stays due, with the state.
+func (s *Store) PlanEnded(ctx context.Context, e PlanEnd, state string, again int64) error {
+	switch {
+	case e.CameBack:
+		return s.planEndAsked(ctx, e, state, `DELETE FROM plan_ends`)
+	case again > 0:
+		return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = 0, next_at = ?`, again)
+	}
+	return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = 0, next_at = NULL, records = '[]'`)
+}
+
+// PlanEndRetry records that the billing module could not do what e asks yet, with the state it
+// returned; it is asked again at next, unless e was queued again since it was read: that one is due.
 func (s *Store) PlanEndRetry(ctx context.Context, e PlanEnd, state string, next int64) error {
-	return s.planEndAsked(WithTenant(ctx, e.TenantID), e, state, `attempts = attempts + 1, next_at = CAST(? AS BIGINT)`, next)
+	return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = attempts + 1, next_at = ?`, next)
 }
 
-// planEndAsked stores the state of the module, and set with next while e is as it was listed.
-func (s *Store) planEndAsked(ctx context.Context, e PlanEnd, state, set string, next any) error {
+// planEndAsked stores the state of the module, and runs change on the row while its wish is e's.
+func (s *Store) planEndAsked(ctx context.Context, e PlanEnd, state, change string, args ...any) error {
+	ctx = WithTenant(ctx, e.TenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("record the end of a plan: %w", err)
@@ -198,7 +298,7 @@ func (s *Store) planEndAsked(ctx context.Context, e PlanEnd, state, set string, 
 	if _, err := tx.ExecContext(ctx, `UPDATE plan_ends SET state = ? WHERE tenant_id = ?`, state, e.TenantID); err != nil {
 		return fmt.Errorf("record the end of a plan: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE plan_ends SET `+set+` WHERE tenant_id = ? AND version = ?`, next, e.TenantID, e.Version); err != nil {
+	if _, err := tx.ExecContext(ctx, change+` WHERE tenant_id = ? AND wish = ?`, append(args, e.TenantID, e.Wish)...); err != nil {
 		return fmt.Errorf("record the end of a plan: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

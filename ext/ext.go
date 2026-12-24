@@ -548,8 +548,11 @@ type Billing struct {
 	// customer may pay for both. The daemon asks from the moment the person is gone, across
 	// restarts and with growing pauses of at most an hour, until End returns no error, so what
 	// has ended already counts as done, and an error means that something may still be charged.
-	// It runs beside Host.SetPlan and the module's other calls. What End returns with an error
-	// is kept too (PlanEndAnswer.State).
+	// It runs beside Host.SetPlan and the module's other calls, for one tenant at a time. What End
+	// returns with an error is kept too (PlanEndAnswer.State). With a *BusyError the daemon asks
+	// for no tenant until its time is over.
+	//
+	// When the person comes back (PlanEnd.CameBack) End undoes what it did for later.
 	End func(ctx context.Context, e PlanEnd) (PlanEndAnswer, error)
 	// Script is the path of the module's Public GET route that serves the checkout script.
 	// Plan and billing loads it (same origin) and calls what it defines:
@@ -569,18 +572,41 @@ type Billing struct {
 // PlanEnd is a tenant nobody is left in, whose plan is to end at the billing service (Billing.End).
 type PlanEnd struct {
 	TenantID int64
-	// Records are the tenant's Plan.Record as it was left, and those given to Host.EndPlan since.
-	// There is at least one.
+	// Made is when the tenant was made. After an old backup is restored a new tenant can get a number
+	// the billing service knows as another's, whose plan must not end: only what names both is this
+	// tenant's.
+	Made time.Time
+	// Records are the tenant's Plan.Record as it was left, what CheckoutRequest.Keep kept, and those
+	// given to Host.EndPlan since. There is at least one, unless CameBack.
 	Records []string
 	// AtPeriodEnd is set while the person may still come back to their data (Host.ForgetIdentity):
 	// the plan is to stop renewing, and what is paid for stays theirs. Unset, everything ends at
 	// once. When the person does not come back, End is called again without it as the data goes.
 	AtPeriodEnd bool
-	// Since is when the tenant was left. A payment taken later was not wanted.
+	// CameBack is set when somebody came back to a tenant End was, or may have been, called for with
+	// AtPeriodEnd: whatever End stopped for later is to go on, and nothing else changes.
+	CameBack bool
+	// Since is when the tenant was left: what is billed later was not wanted.
 	Since time.Time
-	// State is what End last returned for this tenant, empty at first.
+	// Gone is since when nobody can come back: no payment taken later was wanted, whenever it was
+	// billed. Zero with AtPeriodEnd.
+	Gone time.Time
+	// State is what End last returned or kept for this tenant, empty at first.
 	State string
+	// Keep keeps State now, before End does what it would have to undo or tell of. It fails, and End
+	// must then change nothing more, when this is no longer wanted: somebody came back meanwhile.
+	Keep func(ctx context.Context, state string) error
 }
+
+// BusyError is Billing.End's answer when the billing service takes no more requests for a while:
+// the daemon asks for no plan to be ended before After has passed.
+type BusyError struct {
+	After time.Duration
+	Err   error
+}
+
+func (e *BusyError) Error() string { return e.Err.Error() }
+func (e *BusyError) Unwrap() error { return e.Err }
 
 // PlanEndAnswer is what Billing.End leaves to be kept.
 type PlanEndAnswer struct {
@@ -673,6 +699,16 @@ type CheckoutRequest struct {
 	// OwnerEmails are the addresses of all the tenant's owners, the signed-in person's among
 	// them: whoever else may have opened a checkout for this tenant.
 	OwnerEmails []string
+	// Made is when the tenant was made (PlanState.Made): what the module sells names the tenant by
+	// it as well as by its number, which another tenant may have had (PlanEnd.Made).
+	Made time.Time
+	// Opened is what the module last kept with Keep for this tenant, empty at first.
+	Opened string
+	// Keep keeps the module's record of the checkouts opened for the tenant, in place of Opened. It
+	// is one of PlanEnd.Records when nobody is left in the tenant, so that a checkout still open then
+	// is ended too: keep what finds it before it can be paid, and open nothing when Keep fails, as it
+	// does once everyone has left.
+	Keep func(ctx context.Context, opened string) error
 }
 
 // PlanChange is a subscribed tenant's move to another plan, interval or number of seats
@@ -762,6 +798,8 @@ type Plan struct {
 // PlanState is a tenant's plan as the daemon has it (Host.Plan).
 type PlanState struct {
 	Plan
+	// Made is when the tenant was made.
+	Made time.Time
 	// TrialEnd is when the tenant's trial ends or ended: its creation plus TrialDays.
 	TrialEnd time.Time
 	// EndedAt is when the plan ended (Plan.Plan is PlanEnded); zero while one runs.
@@ -1607,10 +1645,12 @@ type Host interface {
 
 	// EndPlan is for a subscription the billing service reports of a tenant that may have nobody
 	// left: left is true when that is so, also once the tenant's data is removed and Plan answers
-	// ErrNoTenant. With a record, one that names the subscription as Plan.Record does, the module
-	// is then asked to end it too (Billing.End), within seconds. An empty record only asks. For a
-	// tenant with people in it, or one there never was, left is false and nothing changes.
-	EndPlan(ctx context.Context, tenantID int64, record string) (left bool, err error)
+	// ErrNoTenant, and made is when that tenant was made: a subscription that names another moment
+	// is not its (PlanEnd.Made). With a record, one that names the subscription as Plan.Record does,
+	// the module is then asked to end it too (Billing.End), within seconds. An empty record only
+	// asks. For a tenant with people in it, one that never opened a checkout, or one there never
+	// was, left is false and nothing changes.
+	EndPlan(ctx context.Context, tenantID int64, record string) (made time.Time, left bool, err error)
 
 	// AcceptInvitation records that the person invited to the tenant at email accepted at
 	// the sign-in service (Module.Team), such as from the module's webhook route. Their
