@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -259,4 +260,153 @@ func TestAnswerAboutAnotherSubscription(t *testing.T) {
 			t.Errorf("%d seats agreed to after %d calls, %v; want the answer's 4 after one", p.SeatsAgreed, len(w.svc.asked), err)
 		}
 	})
+}
+
+// stands has the billing service report the subscription with status.
+func (w seatWorld) stands(t *testing.T, status string) {
+	t.Helper()
+	_, seats := w.svc.stands()
+	p := store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: status, Record: "sub_t", Seats: seats}
+	if status == store.StatusCancelsAtPeriodEnd {
+		p.PeriodEnd = w.owner.ck.t.Add(20 * 24 * time.Hour).Unix()
+	}
+	if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, p, w.owner.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A cancelled or past-due subscription keeps a freed seat, and so the team its mailbox places. Once
+// the plan is active again the seat is given back, and mailboxes connected meanwhile are left alone,
+// as whenever a team's seats go down (MAI-455).
+func TestMailboxOnAFreedSeatThatStays(t *testing.T) {
+	for status, refusal := range map[string]error{store.StatusCancelsAtPeriodEnd: ext.ErrCancellationScheduled, store.StatusPastDue: ext.ErrPaymentDue} {
+		t.Run(status, func(t *testing.T) {
+			w := newSeatWorld(t) // 3 seats, 2 mailboxes each
+			want := func(when string, limit, seats int) {
+				t.Helper()
+				if n := w.limit(t); n != limit {
+					t.Errorf("%s: %d mailboxes allowed, want %d", when, n, limit)
+				}
+				if _, n := w.svc.stands(); n != seats {
+					t.Errorf("%s: %d seats paid for, want %d", when, n, seats)
+				}
+			}
+			full := func(when string) {
+				t.Helper()
+				if r := w.connect("more"); r.status != http.StatusConflict || r.body.Error.Code != "mailbox_limit" {
+					t.Errorf("%s, one more mailbox = %d %s, want 409 mailbox_limit", when, r.status, r.raw)
+				}
+			}
+			w.stands(t, status)
+			w.remove("member")
+			w.svc.set(func(s *seatService) { s.err = refusal })
+			var held SeatsHeld
+			if err := lowerOnly(w.owner.st, w.modules, w.owner.turns)(t.Context(), w.tenant, w.owner.ck.t); !errors.As(err, &held) {
+				t.Fatalf("giving the seat back = %v, want it held", err)
+			}
+			want("the seat stays", 6, 3)
+			for i := range 6 {
+				if r := w.connect(fmt.Sprint("m", i)); r.status != http.StatusCreated {
+					t.Fatalf("mailbox %d of the 6 paid for = %d %s", i+1, r.status, r.raw)
+				}
+			}
+			full("the 6 paid for connected")
+
+			w.svc.set(func(s *seatService) { s.err = nil })
+			w.stands(t, store.StatusActive)
+			want("active again", 4, 3)
+			full("active again")
+			w.seatWorker(t)
+			want("given back", 4, 2)
+			if have, err := w.owner.st.PlacedAccounts(t.Context(), w.tenant); err != nil || len(have) != 6 {
+				t.Errorf("%d mailboxes, %v; want all 6 left alone", len(have), err)
+			}
+		})
+	}
+}
+
+// A mailbox whose secret was deleted is held to the smaller plan asked for too (MAI-407).
+func TestSignInAgainBesideASmallerPlan(t *testing.T) {
+	w := newSeatWorld(t)
+	theirs := w.member.call(http.MethodPost, "/api/accounts", accountBody, http.StatusCreated)["account"].(map[string]any)["id"]
+	w.remove("admin")
+	w.seatsStay(t)
+	if r := w.owner.do(http.MethodPost, teamForget+"?sub=user_m", ""); r.status != http.StatusNoContent {
+		t.Fatalf("forget = %d %s", r.status, r.raw)
+	}
+	w.seatsStay(t)
+	for i := range 4 {
+		if r := w.connect(fmt.Sprint("m", i)); r.status != http.StatusCreated {
+			t.Fatalf("mailbox = %d %s", r.status, r.raw)
+		}
+	}
+	w.svc.set(func(s *seatService) { s.err = errLost })
+	if r := w.switchTo(monthlyFor2); r.status != http.StatusServiceUnavailable {
+		t.Fatalf("change = %d %s", r.status, r.raw)
+	}
+	w.member.teamSignIn("user_m", "member@team.test")
+	again := func() reply {
+		return w.member.do(http.MethodPatch, fmt.Sprint("/api/accounts/", id(theirs)), `{"password":"again"}`)
+	}
+	if r := again(); r.status != http.StatusConflict {
+		t.Errorf("a password for a fifth mailbox on the way to 4 = %d %s, want 409", r.status, r.raw)
+	}
+	w.owner.ck.t = w.owner.ck.t.Add(store.AskedFor)
+	if r := again(); r.status != http.StatusOK {
+		t.Errorf("once the change was not made = %d %s", r.status, r.raw)
+	}
+}
+
+// "This is your plan already" settles a smaller plan asked for before with no answer: it was not
+// made, and its limit ends then (MAI-455).
+func TestSamePlanEndsASmallerOne(t *testing.T) {
+	w := newSeatWorld(t)
+	w.alone(t, 3)
+	w.svc.set(func(s *seatService) { s.err = errLost })
+	if r := w.switchTo(toPro); r.status != http.StatusServiceUnavailable {
+		t.Fatalf("change = %d %s", r.status, r.raw)
+	}
+	if n := w.limit(t); n != 3 {
+		t.Fatalf("%d mailboxes on the way to Pro, want 3", n)
+	}
+	w.svc.set(func(s *seatService) { s.err = nil })
+	if r := w.switchTo(`{"plan":"team","interval":"month","seats":3}`); r.status != http.StatusConflict || r.body.Error.Code != "same_plan" {
+		t.Fatalf("the current plan again = %d %s, want 409 same_plan", r.status, r.raw)
+	}
+	if n := w.limit(t); n != 6 {
+		t.Errorf("%d mailboxes, want the 6 of the plan it is", n)
+	}
+}
+
+// How many mailboxes each plan gives that a tenant may be on, at the edges.
+func TestMailboxesOf(t *testing.T) {
+	terms := func(mailboxes int) ext.PlanTerms {
+		return ext.PlanTerms{Limits: ext.Limits{Mailboxes: mailboxes, Seats: 1}}
+	}
+	team := terms(2)
+	team.PerSeat, team.MinSeats, team.MaxSeats = true, 2, 6
+	b := &ext.Billing{Plans: map[string]ext.PlanTerms{store.PlanTrial: terms(1), store.PlanPersonal: terms(3), store.PlanPro: terms(store.NoLimit), store.PlanTeam: team}}
+	on := func(plan string, seats int) store.PlanState {
+		return store.PlanState{Plan: store.Plan{Plan: plan, Seats: seats, Status: store.StatusActive}, SeatsAgreed: seats}
+	}
+	ended := on(store.PlanEnded, 0)
+	ended.EndedAt = 1
+	small := []store.PlanAsked{{Plan: store.PlanPersonal}}
+	for _, c := range []struct {
+		name string
+		p    store.MailboxPlan
+		want int
+	}{
+		{"a freed seat", store.MailboxPlan{PlanState: on(store.PlanTeam, 5), SeatFreed: true, SeatsUsed: 3}, 6},
+		{"the least number of seats", store.MailboxPlan{PlanState: on(store.PlanTeam, 3), SeatFreed: true, SeatsUsed: 1}, 4},
+		{"more people than the plan sells seats", store.MailboxPlan{PlanState: on(store.PlanTeam, 9), SeatFreed: true, SeatsUsed: 7}, 18},
+		{"an ended plan", store.MailboxPlan{PlanState: ended, Asked: []store.PlanAsked{{Plan: store.PlanTrial}, {Plan: store.PlanTeam, Seats: 0}}}, 1},
+		{"no limit", store.MailboxPlan{PlanState: on(store.PlanPro, 0)}, store.NoLimit},
+		{"no limit, on the way to one", store.MailboxPlan{PlanState: on(store.PlanPro, 0), Asked: small}, 3},
+		{"on the way to none", store.MailboxPlan{PlanState: on(store.PlanPersonal, 0), Asked: []store.PlanAsked{{Plan: store.PlanPro}}}, 3},
+	} {
+		if n := mailboxesOf(b, c.p); n != c.want {
+			t.Errorf("%s: %d mailboxes, want %d", c.name, n, c.want)
+		}
+	}
 }

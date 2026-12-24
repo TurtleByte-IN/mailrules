@@ -694,7 +694,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		same, seats, err = false, c.seats, nil
 	}
 	if err != nil {
-		if same || seatsRefused(err) {
+		if seatsRefused(err) {
 			notMade()
 		}
 		if keeps && (same || seatsRefused(err)) { // it was not made; one asked for before may have been
@@ -703,6 +703,10 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if same {
+			// It is on that plan now, so none asked for before is still to come (MAI-455).
+			if _, err := s.store.SetPlanAgreed(context.WithoutCancel(ctx), tenantID, about(s.billing(), p.Record), c.plan, c.seats, s.now()); err != nil {
+				slog.ErrorContext(ctx, "could not store the plan the billing service has", "error", err.Error())
+			}
 			writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
 			return
 		}
