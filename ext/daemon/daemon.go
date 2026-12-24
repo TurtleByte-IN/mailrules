@@ -191,6 +191,8 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	// Every secret is sealed and opened under its tenant's key, which the keyring unwraps:
 	// one keyring for both pools, so a tenant's key is unwrapped once for both.
 	st, wst = st.WithKeyring(k.ring), wst.WithKeyring(k.ring)
+	next := api.NextPlan(modules)
+	st, wst = st.WithNextPlan(next), wst.WithNextPlan(next)
 	if err := upgradeKeys(ctx, cfg, st, k); err != nil {
 		return err
 	}

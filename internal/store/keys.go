@@ -66,7 +66,7 @@ func (s *Store) WithKeys(p crypto.KeyProvider) *Store {
 
 // WithKeyring is the store sealing and opening secrets with k. It shares the database of s.
 func (s *Store) WithKeyring(k *Keyring) *Store {
-	return &Store{db: s.db, keys: k}
+	return &Store{db: s.db, keys: k, next: s.next}
 }
 
 // legacy is what opens the secrets sealed before tenant keys, nil when nothing does.

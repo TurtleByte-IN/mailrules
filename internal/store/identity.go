@@ -126,7 +126,7 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		}
 		role, how := RoleOwner, "made the team"
 		if !newTenant {
-			if role, how, err = joinRole(ctx, tx, tenantID, id, now, seats); err != nil {
+			if role, how, err = s.joinRole(ctx, tx, tenantID, id, now, seats); err != nil {
 				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 			}
 		}

@@ -1569,6 +1569,11 @@ paths:
         is called with `completed` or `closed`. The plan changes when the billing service
         reports it (the `plan.changed` event), not when checkout closes. Works while the plan
         has ended: it is how a tenant subscribes again.
+
+        Only the newest checkout of a tenant can be paid: asking for another, in a second tab or
+        by another owner, ends the one before, so a checkout closed without paying never stops
+        a new one. Once a payment is made or being processed, and until the billing service
+        reports the plan, another is refused (409 `payment_pending`).
       requestBody:
         required: true
         content:
@@ -1589,7 +1594,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotAvailable' }
-        '409': { $ref: '#/components/responses/Conflict' } # subscribed: change the plan instead (POST /api/plan/change); downgrade_refused: more mailboxes than the plan allows (the message says which to remove), or more members and invitations than its seats
+        '409': { $ref: '#/components/responses/Conflict' } # subscribed: change the plan instead (POST /api/plan/change); payment_pending: paid already, or the payment is being processed: wait for `plan.changed`; downgrade_refused: more mailboxes than the plan allows (the message says which to remove), or more members and invitations than its seats
         '503': { $ref: '#/components/responses/BillingFailed' } # billing_error
   /api/plan/change:
     post:

@@ -250,3 +250,86 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 		})
 	}
 }
+
+// A freed seat waits out the cancellation of the tenant's first subscription, and the second
+// takes over as that ends (ext.Billing.Next): the seat is given back on the second, at its
+// interval, whether the seat worker or the end-of-plan job looks first. A second one that is not
+// sold by the seat is asked for nothing.
+func TestSeatWorkerAfterATakeover(t *testing.T) {
+	const paidUntil = 5_000_000
+	team := store.Plan{Plan: store.PlanTeam, Interval: store.IntervalYear, Status: store.StatusActive, Record: "sub_b", Seats: 5}
+	pro := store.Plan{Plan: store.PlanPro, Interval: store.IntervalYear, Status: store.StatusActive, Record: "sub_b"}
+	for _, c := range []struct {
+		name     string
+		second   store.Plan
+		jobFirst bool
+		asked    int
+	}{
+		{"team, the seat worker first", team, false, 1},
+		{"team, the end-of-plan job first", team, true, 1},
+		{"pro, the seat worker first", pro, false, 0},
+		{"pro, the end-of-plan job first", pro, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _ := storetest.New(t)
+			st = st.WithNextPlan(func(record string, _ int64) (store.Plan, bool) { return c.second, record == "sub_a" })
+			u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: "owner", Email: "owner@team.test", Tenant: "org_team"}, 1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := st.SetPlan(ctx, u.TenantID, store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusCancelsAtPeriodEnd,
+				PeriodEnd: paidUntil, Record: "sub_a", Seats: 4}, 3); err != nil {
+				t.Fatal(err)
+			}
+			var asked []ext.PlanChange
+			billing := &ext.Billing{
+				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}, store.PlanPro: {Name: "Pro"}},
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+					asked = append(asked, ch)
+					if ch.Record == "sub_a" {
+						return ext.ErrCancellationScheduled
+					}
+					return nil
+				},
+			}
+			now := time.Unix(1000, 0)
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			run := func() {
+				t.Helper()
+				if err := w.once(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := st.QueueSeatCheck(ctx, u.TenantID, 1000); err != nil {
+				t.Fatal(err)
+			}
+			run()
+			if len(asked) != 1 || asked[0].Record != "sub_a" {
+				t.Fatalf("before the end asked %+v, want the first subscription", asked)
+			}
+			asked, now = nil, time.Unix(paidUntil, 0)
+			follow := func() {
+				t.Helper()
+				if ok, err := st.FollowPlan(ctx, u.TenantID, paidUntil); err != nil || !ok {
+					t.Fatalf("FollowPlan = %t, %v", ok, err)
+				}
+			}
+			if c.jobFirst {
+				follow()
+			}
+			run()
+			if !c.jobFirst {
+				follow()
+			}
+			run()
+			want := ext.PlanChange{TenantID: u.TenantID, Record: "sub_b", Plan: store.PlanTeam, Interval: store.IntervalYear, Seats: 2, SeatsOnly: ext.SeatsFreed}
+			if len(asked) != c.asked || c.asked > 0 && asked[0] != want {
+				t.Errorf("after the takeover asked %+v, want %d of %+v", asked, c.asked, want)
+			}
+			if cs, err := st.WaitingSeatChecks(ctx, 2*paidUntil, 10); err != nil || len(cs) != 0 {
+				t.Errorf("still waiting: %+v, %v", cs, err)
+			}
+		})
+	}
+}

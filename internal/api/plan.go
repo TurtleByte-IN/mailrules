@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
@@ -513,6 +514,21 @@ func billingFailed(w http.ResponseWriter, r *http.Request, what, message string,
 	}
 }
 
+// ownerEmails are the addresses of the tenant's owners, the only people who may buy a plan.
+func (s *server) ownerEmails(ctx context.Context, tenantID int64) ([]string, error) {
+	members, err := s.store.Members(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range members {
+		if m.Role == store.RoleOwner {
+			out = append(out, m.Email)
+		}
+	}
+	return out, nil
+}
+
 func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.readChoice(w, r)
 	if !ok {
@@ -530,7 +546,18 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who := user(r)
-	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Email: who.Email, Plan: c.plan, Interval: c.interval, Seats: c.seats})
+	owners, err := s.ownerEmails(r.Context(), who.TenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Email: who.Email, Plan: c.plan, Interval: c.interval,
+		Seats: c.seats, Record: p.Record, OwnerEmails: owners})
+	if errors.Is(err, ext.ErrPaymentPending) {
+		writeError(w, http.StatusConflict, "payment_pending",
+			"A payment for this workspace is already going through. Your plan changes here once it is confirmed, so please don't pay again.", "")
+		return
+	}
 	if err != nil {
 		billingFailed(w, r, "checkout", "Checkout could not start. Try again later, or write to support@mailrules.app if it keeps failing.", err)
 		return
@@ -605,18 +632,47 @@ func (s *server) applyPlan(ctx context.Context, tenantID int64, before, after st
 	s.Hub.Publish(tenantID, 0, events.PlanChanged, nil)
 }
 
+// storedPlan is a module's plan as the store keeps it.
+func storedPlan(p ext.Plan) store.Plan {
+	out := store.Plan{Plan: p.Plan, Interval: p.Interval, Status: p.Status, Record: p.Record, Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}
+	if !p.PeriodEnd.IsZero() {
+		out.PeriodEnd = p.PeriodEnd.Unix()
+	}
+	return out
+}
+
+// NextPlan is the build's ext.Billing.Next as the store asks it (store.WithNextPlan), or nil. The
+// store asks at every look at the tenant, so an answer that cannot be a plan is reported once for
+// each record.
+func NextPlan(modules []ext.Module) store.NextPlan {
+	b := billingOf(modules)
+	if b == nil || b.Next == nil {
+		return nil
+	}
+	var reported sync.Map // the records reported
+	return func(record string, at int64) (store.Plan, bool) {
+		next, ok := b.Next(record, time.Unix(at, 0))
+		p := storedPlan(next)
+		if !ok {
+			return p, false
+		}
+		if err := p.Check(); err != nil {
+			if _, told := reported.LoadOrStore(record, true); !told {
+				slog.Error("a plan ended, and the one the billing module says follows it cannot be used: the tenant's plan has ended", "error", err.Error())
+			}
+			return p, false
+		}
+		return p, true
+	}
+}
+
 // SetPlan records the tenant's plan as the billing module reports it and acts on it (ext.Host).
 // The change is recorded in the audit log under the billing service.
 func (h host) SetPlan(ctx context.Context, tenantID int64, p ext.Plan) error {
-	var end int64
-	if !p.PeriodEnd.IsZero() {
-		end = p.PeriodEnd.Unix()
-	}
 	if _, ok := store.ActorOf(ctx); !ok {
 		ctx = store.WithActor(ctx, store.Actor{Name: "Billing service"})
 	}
-	before, after, err := h.s.store.SetPlan(ctx, tenantID, store.Plan{Plan: p.Plan, Interval: p.Interval, Status: p.Status,
-		PeriodEnd: end, Record: p.Record, Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}, h.s.now().Unix())
+	before, after, err := h.s.store.SetPlan(ctx, tenantID, storedPlan(p), h.s.now().Unix())
 	if errors.Is(err, store.ErrNotFound) {
 		return ext.ErrNoTenant
 	}
