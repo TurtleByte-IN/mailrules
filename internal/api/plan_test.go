@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -20,7 +22,8 @@ import (
 // fakeBilling is the billing service a test's module talks to: it records what it was asked.
 type fakeBilling struct {
 	checkouts []ext.CheckoutRequest
-	changes   []string // "tenant record plan interval [seats] [sso]"; sso: the company sign-in add-on is kept
+	changes   []string         // "tenant record plan interval [seats] [sso]"; sso: the company sign-in add-on is kept
+	seatsOnly []ext.SeatChange // of each change: which are of the seats alone
 	addOns    []ext.CompanySignInChange
 	err       error
 }
@@ -83,6 +86,7 @@ func billingModule(fb *fakeBilling, plans map[string]ext.PlanTerms) ext.Module {
 					change = append(change, "sso")
 				}
 				fb.changes = append(fb.changes, strings.Join(change, " "))
+				fb.seatsOnly = append(fb.seatsOnly, c.SeatsOnly)
 				return fb.err
 			},
 			Portal: func(_ context.Context, _ int64, record string) (string, error) {
@@ -305,14 +309,12 @@ func TestPlanTrialCheckoutAndChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.call(http.MethodPost, "/api/plan/change", `{"plan":"personal","interval":"month"}`, http.StatusAccepted)
-	if !slices.Equal(fb.changes, []string{"1 sub_9 personal month"}) {
-		t.Errorf("changes asked = %v", fb.changes)
+	if !slices.Equal(fb.changes, []string{"1 sub_9 personal month"}) || fb.seatsOnly[0] != "" {
+		t.Errorf("changes asked = %v, of the seats alone %q; want the plan the Owner chose", fb.changes, fb.seatsOnly)
 	}
 	if u := e.call(http.MethodGet, "/api/plan/portal", "", http.StatusOK)["url"]; u != "https://billing.example/portal/sub_9" {
 		t.Errorf("portal = %v", u)
 	}
-	fb.err = errors.New("service down")
-	e.refuse(http.MethodGet, "/api/plan/portal", "", http.StatusBadGateway, "billing_error", "")
 	if len(started) != 0 || len(stopped) != 0 {
 		t.Errorf("a plan that kept running started %v and stopped %v", started, stopped)
 	}
@@ -469,5 +471,63 @@ func TestPlanGatesFeatures(t *testing.T) {
 	e.call(http.MethodGet, "/api/notifications", "", http.StatusOK)
 	if PlanFeature(e.st, nil, "notifications")(t.Context(), 1) != true {
 		t.Error("a build that sells no plans gates nothing")
+	}
+}
+
+// A billing failure says what did not happen (MAI-299), and a change the billing service
+// refuses while the subscription stands as it does gives the reason (MAI-375). None is a 502
+// or 504: Cloudflare, in front of the hosted build, replaces the body of those.
+func TestBillingFailureSaysWhy(t *testing.T) {
+	fb := &fakeBilling{}
+	e := newEnv(t, billingModule(fb, salePlans()), ext.Module{Name: "suggest"})
+	e.signIn()
+	const pro, personal = `{"plan":"pro","interval":"month"}`, `{"plan":"personal","interval":"month"}`
+	check := func(method, path, body string, err error, status int, code, message string) {
+		t.Helper()
+		fb.err = err
+		r := e.do(method, path, body)
+		if r.status != status || r.body.Error.Code != code || r.body.Error.Message != message {
+			t.Errorf("%s %s with %v = %d %s %q, want %d %s %q", method, path, err, r.status, r.body.Error.Code, r.body.Error.Message, status, code, message)
+		}
+	}
+	down := errors.New("paddle: forbidden")
+	check(http.MethodPost, "/api/plan/checkout", pro, down, http.StatusServiceUnavailable, "billing_error",
+		"Checkout could not start. Try again later, or write to support@mailrules.app if it keeps failing.")
+	e.onPlan(store.PlanPro)
+	check(http.MethodPost, "/api/plan/change", personal, down, http.StatusServiceUnavailable, "billing_error",
+		"The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.")
+	check(http.MethodPost, "/api/plan/change", personal, fmt.Errorf("billing: %w", ext.ErrPauseScheduled), http.StatusServiceUnavailable, "billing_error",
+		"The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.")
+	check(http.MethodGet, "/api/plan/portal", "", down, http.StatusServiceUnavailable, "billing_error",
+		"Manage billing could not be opened. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.")
+	check(http.MethodPost, "/api/plan/change", personal, fmt.Errorf("billing: %w", ext.ErrCancellationScheduled), http.StatusConflict, "cancellation_scheduled",
+		"You cancelled this plan, so it can't move to a cheaper plan or fewer seats before it ends. Choose the smaller plan once it has ended, or write to support@mailrules.app to undo the cancellation first.")
+	check(http.MethodPost, "/api/plan/change", personal, fmt.Errorf("billing: %w", ext.ErrPaymentDue), http.StatusConflict, "payment_due",
+		"Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again.")
+}
+
+// A plan that cannot be used, as what follows one that ended, is reported once, however often the
+// store asks; another tenant's is reported too.
+func TestNextPlanReportsABadOneOnce(t *testing.T) {
+	var log bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(was)
+	next := NextPlan([]ext.Module{{Name: "plans", Billing: &ext.Billing{Next: func(record string, _ time.Time) (ext.Plan, bool) {
+		if record == "good" {
+			return ext.Plan{Plan: ext.PlanPro, Record: "second"}, true
+		}
+		return ext.Plan{Plan: "gold"}, true
+	}}}})
+	if p, ok := next("good", 100); !ok || p.Record != "second" {
+		t.Errorf("a good plan = %+v, %t", p, ok)
+	}
+	for _, record := range []string{"a", "a", "b", "a"} {
+		if p, ok := next(record, 100); ok {
+			t.Errorf("a bad plan is used: %+v", p)
+		}
+	}
+	if n := strings.Count(log.String(), "level=ERROR"); n != 2 {
+		t.Errorf("%d reports, want one for each record:\n%s", n, log.String())
 	}
 }

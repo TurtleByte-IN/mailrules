@@ -12,7 +12,8 @@ import (
 // the seats the tenant then uses, never fewer than the plan's least. The transaction that
 // frees the seat queues the check, so a restart loses none, and the worker keeps it until
 // the module agrees: at least once, and asking for a number of seats rather than one fewer,
-// so asking twice changes nothing.
+// so asking twice changes nothing. A check the module refuses for as long as the subscription
+// stands as it does waits until the module reports the plan active (reportedSeats).
 
 // SeatCheck is a tenant whose paid seats may be more than it uses (WaitingSeatChecks).
 type SeatCheck struct {
@@ -30,6 +31,25 @@ func queueSeatCheck(ctx context.Context, q querier, tenantID, now int64) error {
 		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, attempts = 0, next_at = excluded.next_at`,
 		now, now, tenantID); err != nil {
 		return fmt.Errorf("queue a seat check: %w", err)
+	}
+	return nil
+}
+
+// reportedSeats brings, with q, a waiting seat check of the tenant in line with its plan as
+// just reported: due at now once the plan is active, since what refused it may be over, and
+// gone with a plan that has no seats, so that it never lowers seats bought later. It queues
+// none: seats an Owner bought for people still to come are theirs to keep.
+func reportedSeats(ctx context.Context, q querier, tenantID, now int64, p Plan) error {
+	var err error
+	switch {
+	case p.Seats == 0:
+		_, err = q.ExecContext(ctx, `DELETE FROM seat_checks WHERE tenant_id = ?`, tenantID)
+	case p.Status == StatusActive:
+		// The version goes up so that a refusal the worker is just getting does not put it off.
+		_, err = q.ExecContext(ctx, `UPDATE seat_checks SET version = version + 1, attempts = 0, next_at = ? WHERE tenant_id = ?`, now, tenantID)
+	}
+	if err != nil {
+		return fmt.Errorf("seat check of a reported plan: %w", err)
 	}
 	return nil
 }

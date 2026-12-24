@@ -139,7 +139,7 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 		for st.over(now) {
 			end := st.PeriodEnd
 			if s.next != nil {
-				if next, ok := s.next(st.Record, end); ok && !next.over(end) {
+				if next, ok := s.next(st.Record, end); ok && next.Check() == nil && !next.over(end) {
 					st.Plan = next
 					continue
 				}
@@ -150,6 +150,18 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 		return st, stored, nil
 	}
 	return st, st, nil
+}
+
+// Check returns ErrBadPlan, saying what p is, for a plan that cannot be a tenant's (SetPlan).
+func (p Plan) Check() error {
+	if !slices.Contains([]string{PlanPersonal, PlanPro, PlanTeam, PlanEnded}, p.Plan) ||
+		!slices.Contains([]string{"", IntervalMonth, IntervalYear}, p.Interval) ||
+		!slices.Contains([]string{"", StatusActive, StatusPastDue, StatusCancelsAtPeriodEnd}, p.Status) ||
+		(p.Plan == PlanTeam) != (p.Seats > 0) || p.Seats < 0 || p.CompanySignInAddOn && p.Plan != PlanTeam {
+		return fmt.Errorf("plan %q, interval %q, status %q, seats %d, company sign-in add-on %t: %w",
+			p.Plan, p.Interval, p.Status, p.Seats, p.CompanySignInAddOn, ErrBadPlan)
+	}
+	return nil
 }
 
 // over reports whether p has ended at now with no report of it: cancelled, and its period over.
@@ -186,12 +198,8 @@ func (s *Store) FollowPlan(ctx context.Context, tenantID, now int64) (bool, erro
 // setPlan is SetPlan, which changes nothing when onlyAfter is given and is not the record of the
 // plan stored.
 func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, onlyAfter *string) (before, after PlanState, err error) {
-	if !slices.Contains([]string{PlanPersonal, PlanPro, PlanTeam, PlanEnded}, p.Plan) ||
-		!slices.Contains([]string{"", IntervalMonth, IntervalYear}, p.Interval) ||
-		!slices.Contains([]string{"", StatusActive, StatusPastDue, StatusCancelsAtPeriodEnd}, p.Status) ||
-		(p.Plan == PlanTeam) != (p.Seats > 0) || p.Seats < 0 || p.CompanySignInAddOn && p.Plan != PlanTeam {
-		return PlanState{}, PlanState{}, fmt.Errorf("set plan %q, interval %q, status %q, seats %d, company sign-in add-on %t: %w",
-			p.Plan, p.Interval, p.Status, p.Seats, p.CompanySignInAddOn, ErrBadPlan)
+	if err := p.Check(); err != nil {
+		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
 	}
 	ctx = WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -201,9 +209,6 @@ func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, 
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
 	if _, before, err = s.planAt(ctx, tx, tenantID, now); err != nil {
 		return PlanState{}, PlanState{}, err
-	}
-	if onlyAfter != nil && before.Record != *onlyAfter {
-		return before, before, nil
 	}
 	stillEnded := p.over(now)
 	keep := stillEnded && before.Ended() // the end-of-plan job's progress stays
@@ -218,6 +223,10 @@ func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, 
 	if keep {
 		warned, deleted = before.Warned, before.SecretsDeleted
 	}
+	var expected string
+	if onlyAfter != nil {
+		expected = *onlyAfter
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO plans (tenant_id, plan, interval, status, period_end, record, ended_at, warned, secrets_deleted, updated_at, seats, company_sign_in)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -228,12 +237,15 @@ func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, 
 		   company_sign_in = excluded.company_sign_in
 		 WHERE ? OR plans.record = ?`,
 		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep,
-		onlyAfter == nil, before.Record)
+		onlyAfter == nil, expected)
 	if err != nil {
 		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return before, before, err
+	}
+	if err := reportedSeats(ctx, tx, tenantID, now, p); err != nil {
+		return PlanState{}, PlanState{}, err
 	}
 	if after, err = s.tenantPlan(ctx, tx, tenantID, now); err != nil {
 		return PlanState{}, PlanState{}, err

@@ -408,6 +408,9 @@ func TestInvitationAddsSeat(t *testing.T) {
 	if want := []string{tenant + " sub_t team month 4"}; !slices.Equal(w.fb.changes, want) || len(w.ft.invited) != 3 {
 		t.Fatalf("changes = %q, invited = %d; want %q and the invitation sent", w.fb.changes, len(w.ft.invited), want)
 	}
+	if w.fb.seatsOnly[0] != ext.SeatsAdded {
+		t.Errorf("the seat was asked for as %q, want of the seats alone (MAI-386)", w.fb.seatsOnly[0])
+	}
 	// Before the billing service reports the fourth seat, the next invitation asks for five.
 	a.call(http.MethodPost, "/api/invitations", `{"email":"fifth@team.test","role":"member"}`, http.StatusCreated)
 	if want := []string{tenant + " sub_t team month 4", tenant + " sub_t team month 5"}; !slices.Equal(w.fb.changes, want) {
@@ -518,6 +521,9 @@ func TestFreedSeatsGoBack(t *testing.T) {
 		for _, c := range checks {
 			if err := lower(ctx, c.TenantID, now); err != nil {
 				t.Fatal(err)
+			}
+			if got := w.fb.seatsOnly[len(w.fb.seatsOnly)-1]; got != ext.SeatsFreed {
+				t.Errorf("a freed seat was given back as %q, want a change of the seats alone (MAI-386)", got)
 			}
 			if err := o.st.SeatCheckDone(ctx, c); err != nil {
 				t.Fatal(err)

@@ -1595,7 +1595,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotAvailable' }
         '409': { $ref: '#/components/responses/Conflict' } # subscribed: change the plan instead (POST /api/plan/change); payment_pending: paid already, or the payment is being processed: wait for `plan.changed`; downgrade_refused: more mailboxes than the plan allows (the message says which to remove), or more members and invitations than its seats
-        '502': { $ref: '#/components/responses/Upstream' } # billing_error: the billing service could not be reached
+        '503': { $ref: '#/components/responses/BillingFailed' } # billing_error
   /api/plan/change:
     post:
       tags: [Plan]
@@ -1609,6 +1609,11 @@ paths:
         mailboxes than the tenant has is refused (409 `downgrade_refused`, the message says
         which to remove). The answer is the plan as it stands; the change shows once the
         billing service reports it (the `plan.changed` event).
+
+        While the plan is cancelled and runs to the end of its paid period, a cheaper plan or
+        fewer seats at the same interval is refused (409 `cancellation_scheduled`): there is no
+        next bill to credit. A dearer plan, more seats or the other interval still goes
+        through. While a renewal is unpaid every change is refused (409 `payment_due`).
 
         The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
         move to any other plan. Fewer seats than company sign-in comes with
@@ -1629,8 +1634,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotAvailable' }
-        '409': { $ref: '#/components/responses/Conflict' } # not_subscribed: buy a plan first (POST /api/plan/checkout); same_plan; downgrade_refused
-        '502': { $ref: '#/components/responses/Upstream' } # billing_error
+        '409': { $ref: '#/components/responses/Conflict' } # not_subscribed: buy a plan first (POST /api/plan/checkout); same_plan; downgrade_refused; cancellation_scheduled; payment_due
+        '503': { $ref: '#/components/responses/BillingFailed' } # billing_error
   /api/plan/portal:
     get:
       tags: [Plan]
@@ -1653,7 +1658,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotAvailable' }
         '409': { $ref: '#/components/responses/Conflict' } # not_subscribed
-        '502': { $ref: '#/components/responses/Upstream' } # billing_error
+        '503': { $ref: '#/components/responses/BillingFailed' } # billing_error
   /api/plan/company-sign-in:
     post:
       tags: [Plan]
@@ -1695,8 +1700,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotAvailable' }
-        '409': { $ref: '#/components/responses/Conflict' } # not_subscribed; team_only: the plan is not Team; same_plan: the add-on is there already, or is not there to remove; included: the seats include company sign-in already
-        '502': { $ref: '#/components/responses/Upstream' } # billing_error
+        '409': { $ref: '#/components/responses/Conflict' } # not_subscribed; payment_due; cancellation_scheduled; team_only: the plan is not Team; same_plan: the add-on is there already, or is not there to remove; included: the seats include company sign-in already
+        '503': { $ref: '#/components/responses/BillingFailed' } # billing_error
   /api/settings:
     get:
       tags: [Settings]
@@ -2378,6 +2383,15 @@ components:
         (loopback, a private network, link-local, carrier-grade NAT and the like). It is
         refused before anything is dialed, with the same message whatever listens there. A
         mailbox a module added is on the module's server and is not refused.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    BillingFailed:
+      description: |
+        The billing service refused the request, failed or did not answer (`billing_error`); the
+        message says what did not happen. A change may have been made all the same, and asking
+        for it again is safe. Not a 502: Cloudflare, in front of the hosted build, probably
+        replaces the body of a 502 or 504 with a page of its own.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorBody' }

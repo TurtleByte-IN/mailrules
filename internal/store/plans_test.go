@@ -113,6 +113,66 @@ func TestPlanThatFollowsByTheClock(t *testing.T) {
 	}
 }
 
+// A report that arrives while the end-of-plan job stores the plan that followed wins, and what
+// lost changes no seat check.
+func TestFollowPlanNeverOverwritesAReport(t *testing.T) {
+	s, _ := open(t)
+	ctx := t.Context()
+	id, err := s.CreateTenant(ctx, "workos", "org", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := Plan{Plan: PlanTeam, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 100, Record: "a", Seats: 3}
+	if _, _, err := s.SetPlan(ctx, id, first, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.QueueSeatCheck(ctx, id, 10); err != nil {
+		t.Fatal(err)
+	}
+	// The module's report comes just after the job read the plan.
+	reported := false
+	racing := s.WithNextPlan(func(string, int64) (Plan, bool) {
+		if !reported {
+			reported = true
+			if _, _, err := s.SetPlan(ctx, id, Plan{Plan: PlanTeam, Status: StatusPastDue, Record: "newer", Seats: 5}, 100); err != nil {
+				t.Error(err)
+			}
+		}
+		return Plan{Plan: PlanPro, Status: StatusActive, Record: "b"}, true
+	})
+	if changed, err := racing.FollowPlan(ctx, id, 100); err != nil || changed || !reported {
+		t.Errorf("FollowPlan = %t, %v, want nothing stored", changed, err)
+	}
+	if got, err := s.TenantPlan(ctx, id, 100); err != nil || got.Record != "newer" || got.Seats != 5 {
+		t.Errorf("plan = %+v, %v, want the newer report", got, err)
+	}
+	if checks, err := s.WaitingSeatChecks(ctx, 100, 10); err != nil || len(checks) != 1 {
+		t.Errorf("seat checks = %v, %v, want the one waiting", checks, err)
+	}
+}
+
+// An answer that cannot be a tenant's plan counts as none: it is neither shown nor stored.
+func TestPlanThatFollowsIsChecked(t *testing.T) {
+	for _, bad := range []Plan{{}, {Plan: "gold"}, {Plan: PlanTrial}, {Plan: PlanTeam}, {Plan: PlanPro, Seats: 2}, {Plan: PlanPro, Interval: "week"}, {Plan: PlanPro, Status: "odd"}} {
+		s, _ := open(t)
+		s = s.WithNextPlan(func(string, int64) (Plan, bool) { return bad, true })
+		ctx := t.Context()
+		id, err := s.CreateTenant(ctx, "workos", "org", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.SetPlan(ctx, id, Plan{Plan: PlanPro, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 100, Record: "a"}, 10); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.TenantPlan(ctx, id, 100); err != nil || !got.Ended() || got.EndedAt != 100 || got.Record != "a" {
+			t.Errorf("after %+v the plan is %+v, %v, want it ended", bad, got, err)
+		}
+		if changed, err := s.FollowPlan(ctx, id, 100); err != nil || changed {
+			t.Errorf("FollowPlan of %+v = %t, %v", bad, changed, err)
+		}
+	}
+}
+
 func TestTenantPlan(t *testing.T) {
 	const made, day0 = int64(1_000_000), int64(1_000_000 + TrialDays*day) // the tenant's creation, and its trial's end
 	tests := []struct {

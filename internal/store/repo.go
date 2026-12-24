@@ -25,7 +25,8 @@ type Store struct {
 }
 
 // NextPlan is the plan that runs on once the one whose Plan.Record is record ended at at (unix
-// seconds), as the billing module has it (ext.Billing.Next); false for none.
+// seconds), as the billing module has it (ext.Billing.Next); false for none. One that cannot be a tenant's
+// plan (Plan.Check) counts as none.
 type NextPlan func(record string, at int64) (Plan, bool)
 
 // WithNextPlan returns the same store asking next what follows a plan that ends by the clock.
