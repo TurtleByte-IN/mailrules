@@ -46,5 +46,5 @@ func (s *Store) Retain(ctx context.Context, tenantID, now int64, retentionDays i
 	}
 	deleted, _ = res.RowsAffected()
 	return blanked, deleted, errors.Join(s.retainNotices(ctx, tenantID, now), s.retainMoves(ctx, tenantID, now),
-		s.retainAudit(ctx, tenantID, now), s.retainInvitations(ctx, tenantID, now))
+		s.retainAudit(ctx, tenantID, now), s.ExpireInvitations(ctx, tenantID, now))
 }
