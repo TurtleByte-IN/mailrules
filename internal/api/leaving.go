@@ -65,6 +65,11 @@ func (s *server) gone(ctx context.Context, l store.Leaving) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	_, org, err := s.store.TenantOrganisation(ctx, l.TenantID)
+	if err != nil {
+		return false, err
+	}
+	who := ext.Identity{Provider: id.Provider, Subject: id.Subject, Tenant: org}
 	if l.Own() {
 		m := s.signIn()
 		if m == nil {
@@ -73,7 +78,7 @@ func (s *server) gone(ctx context.Context, l store.Leaving) (bool, error) {
 		if m.DeleteIdentity == nil {
 			return false, nil // the service is never asked to
 		}
-		deleted, err := m.IdentityDeleted(ctx, id.Provider, id.Subject)
+		deleted, err := m.IdentityDeleted(ctx, who)
 		if err != nil || !deleted {
 			return false, err
 		}
@@ -81,20 +86,16 @@ func (s *server) gone(ctx context.Context, l store.Leaving) (bool, error) {
 		// service has of them, such as their organisation.
 		again, cancel := context.WithTimeout(parent, askTimeout)
 		defer cancel()
-		if err := m.DeleteIdentity(again, id.Provider, id.Subject); err != nil {
+		if err := m.DeleteIdentity(again, who); err != nil {
 			slog.ErrorContext(ctx, "the sign-in service deleted a person, but perhaps not all it has of them", "user_id", l.UserID, "error", err.Error())
 		}
 		return true, nil
-	}
-	_, org, err := s.store.TenantOrganisation(ctx, l.TenantID)
-	if err != nil {
-		return false, err
 	}
 	team := s.team()
 	if team == nil || org == "" {
 		return false, errors.New("no module, or no organisation, to ask about a member")
 	}
-	return team.MemberRemoved(ctx, l.TenantID, ext.Identity{Provider: id.Provider, Subject: id.Subject, Tenant: org})
+	return team.MemberRemoved(ctx, l.TenantID, who)
 }
 
 // finishLeaving forgets a person the sign-in service let go of (store.FinishLeaving). One
@@ -108,7 +109,7 @@ func (s *server) finishLeaving(ctx context.Context, l store.Leaving) error {
 		return err
 	}
 	return s.forgetIdentity(ctx, id.Provider, id.Subject, func(ctx context.Context, _, _ string, now int64) (store.Forget, error) {
-		return s.store.FinishLeaving(ctx, l, now)
+		return s.store.FinishLeaving(ctx, l, id, now)
 	})
 }
 
@@ -116,8 +117,12 @@ func (s *server) finishLeaving(ctx context.Context, l store.Leaving) error {
 // is not known: the call failed, or the daemon stopped before it forgot the person. It asks
 // the service. A person who is gone there is forgotten as the request would have done; one who
 // is still there is a member in full again; while the service cannot say, nothing is deleted,
-// the person counts as gone in what is decided about the team, and it is asked again.
-type LeavingJob struct{ s *server }
+// the person counts as gone in what is decided about the team, and it is asked again. When it
+// has not said for store.LeavingAlertAfter, one error is logged for each removal.
+type LeavingJob struct {
+	s          *server
+	unreadable map[string]bool // the marks reported as unreadable since the start
+}
 
 // NewLeavingJob is the job for a build's options, those its handler has.
 func NewLeavingJob(o Options) LeavingJob {
@@ -128,7 +133,7 @@ func NewLeavingJob(o Options) LeavingJob {
 	if s.Hub == nil {
 		s.Hub = events.NewHub()
 	}
-	return LeavingJob{s}
+	return LeavingJob{s: s, unreadable: map[string]bool{}}
 }
 
 // Run runs the job now and then every minute, until ctx is done.
@@ -150,38 +155,67 @@ func (j LeavingJob) Run(ctx context.Context) {
 // Once asks about everyone there is to ask about now. One that fails does not keep the others
 // from their turn; the failures are returned joined.
 func (j LeavingJob) Once(ctx context.Context) error {
-	due, err := j.s.store.UnsettledLeavings(ctx, j.s.now().Unix())
+	due, unreadable, err := j.s.store.UnsettledLeavings(ctx, j.s.now().Unix())
 	if err != nil {
 		return err
 	}
+	for _, u := range unreadable { // each once, not every minute
+		if at := fmt.Sprint(u.TenantID, " ", u.Key); !j.unreadable[at] {
+			j.unreadable[at] = true
+			slog.ErrorContext(ctx, "a removal under way cannot be read; it is not finished, and the team's members cannot be changed", "tenant_id", u.TenantID, "setting", u.Key)
+		}
+	}
 	var errs []error
+	var overdue []store.Leaving
 	for _, l := range due {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := j.settle(ctx, l); err != nil {
+		said, err := j.settle(ctx, l)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("user %d: %w", l.UserID, err))
+		}
+		if !said && l.Overdue(j.s.now().Unix()) {
+			overdue = append(overdue, l)
+		}
+	}
+	if len(overdue) > 0 { // one error for all of them: the service is what they share
+		ids := make([]int64, len(overdue))
+		for i, l := range overdue {
+			ids[i] = l.UserID
+		}
+		slog.ErrorContext(ctx, "the sign-in service has not said for hours whether it let go of people; nothing of theirs is deleted, and it is asked again", "people", len(ids), "user_ids", ids)
+		for _, l := range overdue {
+			if err := j.askAgain(ctx, l.Reported()); err != nil {
+				errs = append(errs, fmt.Errorf("user %d: %w", l.UserID, err))
+			}
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// settle asks about one person and does what the answer says.
-func (j LeavingJob) settle(ctx context.Context, l store.Leaving) error {
+// askAgain has the service asked about the person again in a while.
+func (j LeavingJob) askAgain(ctx context.Context, l store.Leaving) error {
+	return j.s.store.AskLeavingAt(ctx, l, j.s.now().Add(askAgain).Unix())
+}
+
+// settle asks about one person and does what the answer says; said is false when there was
+// none.
+func (j LeavingJob) settle(ctx context.Context, l store.Leaving) (said bool, err error) {
 	gone, err := j.s.gone(ctx, l)
 	switch {
 	case errors.Is(err, store.ErrNotFound): // forgotten and removed meanwhile
-		return j.s.store.StopLeaving(ctx, l)
+		return true, j.s.store.StopLeaving(ctx, l)
 	case err != nil:
 		if ctx.Err() != nil {
-			return nil // stopping: it is asked after the restart
+			return true, nil // stopping: it is asked after the restart
 		}
 		slog.WarnContext(ctx, "the sign-in service could not say whether it let go of a person; it is asked again later", "user_id", l.UserID, "error", err.Error())
-		return j.s.store.AskLeavingAt(ctx, l, j.s.now().Add(askAgain).Unix())
+		return false, j.askAgain(ctx, l)
 	case !gone:
 		slog.InfoContext(ctx, "a removal did not happen at the sign-in service; the person stays", "user_id", l.UserID)
-		return j.s.store.StopLeaving(ctx, l)
+		return true, j.s.store.StopLeaving(ctx, l)
 	}
 	slog.InfoContext(ctx, "finishing a removal that was interrupted", "user_id", l.UserID, "own_account", l.Own())
-	return j.s.finishLeaving(context.WithoutCancel(ctx), l)
+	return true, j.s.finishLeaving(context.WithoutCancel(ctx), l)
 }

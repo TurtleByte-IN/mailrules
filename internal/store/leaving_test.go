@@ -140,9 +140,9 @@ func TestUnsettledLeavings(t *testing.T) {
 	const now, over = 200, 200 + int64(LeavingFor/time.Second)
 	due := func(at int64, want ...int64) []Leaving {
 		t.Helper()
-		ls, err := s.UnsettledLeavings(ctx, at)
-		if err != nil {
-			t.Fatal(err)
+		ls, bad, err := s.UnsettledLeavings(ctx, at)
+		if err != nil || len(bad) != 0 {
+			t.Fatal(err, bad)
 		}
 		var got []int64
 		for _, l := range ls {
@@ -179,7 +179,7 @@ func TestUnsettledLeavings(t *testing.T) {
 	if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET value = '205' WHERE tenant_id = ? AND key LIKE 'leaving.%'`, tm.tenant); err != nil {
 		t.Fatal(err)
 	}
-	if l := due(205, second.ID)[0]; l.By != 0 || l.Own() {
+	if l := due(205, second.ID)[0]; l.By != 0 || l.Own() || !l.Overdue(205) || l.Reported().Overdue(1<<40) {
 		t.Errorf("read back as %+v", l)
 	}
 }
@@ -197,8 +197,9 @@ func TestFinishLeaving(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	id := map[int64]Identity{member.ID: identity("user_member", "", ""), admin.ID: identity("user_admin", "", "")}
 	for _, l := range []Leaving{removal, own} {
-		if f, err := s.FinishLeaving(ctx, l, 500); err != nil || f.UserID != l.UserID {
+		if f, err := s.FinishLeaving(ctx, l, id[l.UserID], 500); err != nil || f.UserID != l.UserID {
 			t.Fatalf("FinishLeaving(%+v) = %+v, %v", l, f, err)
 		}
 	}
@@ -218,12 +219,9 @@ func TestFinishLeaving(t *testing.T) {
 		}
 	}
 	for _, l := range []Leaving{removal, own} {
-		if f, err := s.FinishLeaving(ctx, l, 520); err != nil || f.UserID != 0 {
+		if f, err := s.FinishLeaving(ctx, l, id[l.UserID], 520); err != nil || f.UserID != 0 {
 			t.Errorf("again: FinishLeaving = %+v, %v; want nobody forgotten", f, err)
 		}
-	}
-	if f, err := s.forget(ctx, "workos", "user_member", 520, forgetRemoved, member.ID); err != nil || f.UserID != 0 {
-		t.Errorf("forget of the earlier user = %+v, %v; want nobody forgotten", f, err)
 	}
 	if u, err := s.IdentityMailboxes(ctx, "workos", "user_member"); err != nil || u != nil {
 		t.Errorf("mailboxes = %v, %v", u, err)

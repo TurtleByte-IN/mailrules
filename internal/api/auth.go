@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/crypto"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 	"github.com/TurtleByte-IN/mailrules/internal/telemetry"
@@ -421,6 +422,11 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	_, org, err := s.store.TenantOrganisation(r.Context(), u.TenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	// A team keeps an owner: its last one hands that on before leaving. Decided before the
 	// service is asked, it holds until they are gone.
 	leaving, err := s.store.StartLeaving(r.Context(), u.TenantID, u.ID, s.now().Unix())
@@ -436,7 +442,9 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if del := s.signIn().DeleteIdentity; del != nil {
-		if err := s.letGo(r.Context(), leaving, func(ctx context.Context) error { return del(ctx, id.Provider, id.Subject) }); err != nil {
+		if err := s.letGo(r.Context(), leaving, func(ctx context.Context) error {
+			return del(ctx, ext.Identity{Provider: id.Provider, Subject: id.Subject, Email: u.Email, Tenant: org})
+		}); err != nil {
 			slog.ErrorContext(r.Context(), "the sign-in service did not delete an account; nothing was deleted", "user_id", u.ID, "error", err.Error())
 			writeError(w, http.StatusBadGateway, "sign_in_error", "The sign-in service could not delete your account, so nothing was deleted. Try again in a few minutes.", "")
 			return

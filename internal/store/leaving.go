@@ -30,18 +30,35 @@ import (
 const LeavingFor = 5 * time.Minute
 
 // settingLeaving starts the key of the tenant's settings that hold the leaving marks:
-// leaving.<user id>.<random>, whose value is the unix second from which the service is asked
-// what became of it, a space and the user id of who asked for it. A person has as many as
-// there are requests under way that take them out of the team. They are the daemon's own: no
-// route shows or changes them.
+// leaving.<user id>.<random>, whose value is three numbers with spaces between: the unix
+// second from which the service is asked what became of it, the user id of who asked for it,
+// and the unix second from which it is an error that the service still has not said (0 once
+// that was reported). A person has as many as there are requests under way that take them out
+// of the team. They are the daemon's own: no route shows or changes them.
 const settingLeaving = "leaving."
+
+// LeavingAlertAfter is how long after it began a removal whose outcome the sign-in service
+// cannot say is reported as an error (Leaving.Overdue).
+const LeavingAlertAfter = 2 * time.Hour
 
 // Leaving is one leaving mark: By takes UserID out of the tenant's team.
 type Leaving struct {
 	TenantID, UserID int64
 	By               int64 // 0 when it is not known
 	askAt            int64
+	alertAt          int64 // 0 when it was reported
 	key              string
+}
+
+// Overdue is whether the service should have said by now what became of the person, and it
+// was not reported yet that it has not.
+func (l Leaving) Overdue(now int64) bool { return l.alertAt != 0 && l.alertAt <= now }
+
+// Reported is l once it was reported that it is overdue: it is never again. AskLeavingAt
+// keeps that.
+func (l Leaving) Reported() Leaving {
+	l.alertAt = 0
+	return l
 }
 
 // Own is whether the person is deleting their own account.
@@ -51,25 +68,28 @@ func (l Leaving) Own() bool { return l.By == l.UserID }
 func parseLeaving(tenantID int64, key, value string) (Leaving, error) {
 	l := Leaving{TenantID: tenantID, key: key}
 	user, _, _ := strings.Cut(strings.TrimPrefix(key, settingLeaving), ".")
-	at, by, _ := strings.Cut(value, " ")
 	var err error
 	if l.UserID, err = strconv.ParseInt(user, 10, 64); err != nil {
 		return Leaving{}, err
 	}
-	if l.askAt, err = strconv.ParseInt(at, 10, 64); err != nil {
-		return Leaving{}, err
+	fields := strings.Fields(value)
+	if len(fields) == 0 || len(fields) > 3 {
+		return Leaving{}, fmt.Errorf("%d numbers", len(fields))
 	}
-	if by != "" { // a mark of the first version has none
-		if l.By, err = strconv.ParseInt(by, 10, 64); err != nil {
+	for i, to := range []*int64{&l.askAt, &l.By, &l.alertAt}[:len(fields)] {
+		if *to, err = strconv.ParseInt(fields[i], 10, 64); err != nil {
 			return Leaving{}, err
 		}
+	}
+	if len(fields) < 3 { // the first version said only when
+		l.alertAt = l.askAt
 	}
 	return l, nil
 }
 
 // value is what the mark's row of the settings holds.
 func (l Leaving) value() string {
-	return strconv.FormatInt(l.askAt, 10) + " " + strconv.FormatInt(l.By, 10)
+	return fmt.Sprintf("%d %d %d", l.askAt, l.By, l.alertAt)
 }
 
 // RoleError is a change refused because the person asking for it does not have the role it
@@ -92,9 +112,12 @@ type roster []teammate
 
 // readTeam reads, in tx, the tenant's members and who of them is leaving.
 func readTeam(ctx context.Context, tx *txn, tenantID int64) (roster, error) {
-	marks, err := leavings(ctx, tx, tenantID)
+	marks, unreadable, err := leavings(ctx, tx, tenantID)
 	if err != nil {
 		return nil, err
+	}
+	if len(unreadable) > 0 { // someone is leaving, and it is not known who
+		return nil, fmt.Errorf("read who is leaving: %w", unreadable[0])
 	}
 	leaving := map[int64]bool{}
 	for _, l := range marks {
@@ -120,31 +143,45 @@ func readTeam(ctx context.Context, tx *txn, tenantID int64) (roster, error) {
 	return out, nil
 }
 
-// leavings reads, with q, the tenant's leaving marks; tenant 0 is every tenant q sees.
-func leavings(ctx context.Context, q querier, tenantID int64) ([]Leaving, error) {
+// UnreadableLeaving is a leaving mark that is not one the daemon writes.
+type UnreadableLeaving struct {
+	TenantID int64
+	Key      string
+	err      error
+}
+
+func (e UnreadableLeaving) Error() string {
+	return fmt.Sprintf("setting %s of tenant %d: %v", e.Key, e.TenantID, e.err)
+}
+
+// leavings reads, with q, the tenant's leaving marks, those it cannot read apart; tenant 0 is
+// every tenant q sees.
+func leavings(ctx context.Context, q querier, tenantID int64) ([]Leaving, []UnreadableLeaving, error) {
 	rows, err := q.QueryContext(ctx, `SELECT tenant_id, key, value FROM settings
 		WHERE (tenant_id = ? OR CAST(? AS BIGINT) = 0) AND substr(key, 1, 8) = ? ORDER BY tenant_id, key`, tenantID, tenantID, settingLeaving)
 	if err != nil {
-		return nil, fmt.Errorf("read who is leaving: %w", err)
+		return nil, nil, fmt.Errorf("read who is leaving: %w", err)
 	}
 	defer rows.Close()
 	var out []Leaving
+	var unreadable []UnreadableLeaving
 	for rows.Next() {
 		var tenant int64
 		var key, value string
 		if err := rows.Scan(&tenant, &key, &value); err != nil {
-			return nil, fmt.Errorf("read who is leaving: %w", err)
+			return nil, nil, fmt.Errorf("read who is leaving: %w", err)
 		}
 		l, err := parseLeaving(tenant, key, value)
 		if err != nil {
-			return nil, fmt.Errorf("read who is leaving: %w", err)
+			unreadable = append(unreadable, UnreadableLeaving{tenant, key, err})
+			continue
 		}
 		out = append(out, l)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read who is leaving: %w", err)
+		return nil, nil, fmt.Errorf("read who is leaving: %w", err)
 	}
-	return out, nil
+	return out, unreadable, nil
 }
 
 // find is the member with the id; ok is false when there is none.
@@ -208,6 +245,7 @@ func (s *Store) StartLeaving(ctx context.Context, tenantID, userID, now int64) (
 func (s *Store) startLeaving(ctx context.Context, l Leaving, now int64, may func(roster, teammate) error) (Leaving, error) {
 	l.key = settingLeaving + strconv.FormatInt(l.UserID, 10) + "." + rand.Text()
 	l.askAt = now + int64(LeavingFor/time.Second)
+	l.alertAt = now + int64(LeavingAlertAfter/time.Second)
 	err := s.change(ctx, l.TenantID, "start leaving", func(ctx context.Context, tx *txn) error {
 		t, err := readTeam(ctx, tx, l.TenantID)
 		if err != nil {
@@ -231,18 +269,12 @@ func (s *Store) startLeaving(ctx context.Context, l Leaving, now int64, may func
 	return l, nil
 }
 
-// FinishLeaving forgets a person the sign-in service let go of: DeleteOwnAccount when they
-// asked for it themselves, else RemoveMember. It is recorded under ctx's actor, or without one
-// under who asked. Someone forgotten meanwhile is not an error, and whoever signed in with the
-// same identity since then, as a new user, is left alone.
-func (s *Store) FinishLeaving(ctx context.Context, l Leaving, now int64) (Forget, error) {
-	id, err := s.UserIdentity(ctx, l.UserID)
-	if errors.Is(err, ErrNotFound) {
-		return Forget{}, nil
-	}
-	if err != nil {
-		return Forget{}, err
-	}
+// FinishLeaving forgets a person the sign-in service let go of, whose identity there is or was
+// id: DeleteOwnAccount when they asked for it themselves, else RemoveMember. It is recorded
+// under ctx's actor, or without one under who asked. Someone forgotten meanwhile is not an
+// error, and whoever signed in with the same identity since then, as a new user, is left
+// alone.
+func (s *Store) FinishLeaving(ctx context.Context, l Leaving, id Identity, now int64) (Forget, error) {
 	if _, ok := ActorOf(ctx); !ok {
 		a, err := s.asked(ctx, l)
 		if err != nil {
@@ -276,22 +308,23 @@ func (s *Store) asked(ctx context.Context, l Leaving) (Actor, error) {
 }
 
 // UnsettledLeavings lists the leaving marks about which the sign-in service is to be asked by
-// now: the request that set each is over, and what became of it is not known.
-func (s *Store) UnsettledLeavings(ctx context.Context, now int64) ([]Leaving, error) {
-	var out []Leaving
-	err := s.eachTenant(ctx, tenantsAll, func(ctx context.Context, tenantID int64) error {
-		marks, err := leavings(ctx, s.db, tenantID)
+// now: the request that set each is over, and what became of it is not known. The marks it
+// cannot read are listed apart, and keep no other from its turn.
+func (s *Store) UnsettledLeavings(ctx context.Context, now int64) (due []Leaving, unreadable []UnreadableLeaving, err error) {
+	err = s.eachTenant(ctx, tenantsAll, func(ctx context.Context, tenantID int64) error {
+		marks, bad, err := leavings(ctx, s.db, tenantID)
+		unreadable = append(unreadable, bad...)
 		for _, l := range marks {
 			if l.askAt <= now {
-				out = append(out, l)
+				due = append(due, l)
 			}
 		}
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list unsettled removals: %w", err)
+		return nil, nil, fmt.Errorf("list unsettled removals: %w", err)
 	}
-	return out, nil
+	return due, unreadable, nil
 }
 
 // AskLeavingAt keeps the mark, for the sign-in service to be asked about from at.

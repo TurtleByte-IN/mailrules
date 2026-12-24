@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -88,14 +90,24 @@ func newTwoOwners(t *testing.T, ended bool) twoOwners {
 	w := twoOwners{svc: svc, teamWorld: newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 		ms := teamModules(ft, fb)
 		ms[0].Team.RemoveMember = func(ctx context.Context, _ int64, id ext.Identity) error { return svc.letGo(ctx, id.Subject) }
-		ms[0].DeleteIdentity = func(ctx context.Context, _, subject string) error { return svc.letGo(ctx, subject) }
+		ms[0].DeleteIdentity = func(ctx context.Context, id ext.Identity) error {
+			if id.Tenant != "org_team" {
+				t.Errorf("asked to delete a person of organisation %q", id.Tenant)
+			}
+			return svc.letGo(ctx, id.Subject)
+		}
 		ms[0].Team.MemberRemoved = func(_ context.Context, _ int64, id ext.Identity) (bool, error) {
-			if id.Tenant == "" {
-				t.Error("asked about a member of no organisation")
+			if id.Tenant != "org_team" {
+				t.Errorf("asked about a member of organisation %q", id.Tenant)
 			}
 			return svc.isGone(id.Subject)
 		}
-		ms[0].IdentityDeleted = func(_ context.Context, _, subject string) (bool, error) { return svc.isGone(subject) }
+		ms[0].IdentityDeleted = func(_ context.Context, id ext.Identity) (bool, error) {
+			if id.Tenant != "org_team" {
+				t.Errorf("asked about a person of organisation %q", id.Tenant)
+			}
+			return svc.isGone(id.Subject)
+		}
 		return ms
 	})}
 	w.owner.call(http.MethodPatch, w.path("admin"), `{"role":"owner"}`, http.StatusOK)
@@ -115,9 +127,14 @@ func (w twoOwners) job(t *testing.T, after time.Duration) {
 	t.Helper()
 	e := w.owner
 	e.ck.t = e.ck.t.Add(after)
-	if err := NewLeavingJob(Options{Store: e.st, Now: e.ck.now, Hub: e.hub, StopAccount: e.mgr.Stop, Modules: w.modules}).Once(t.Context()); err != nil {
+	if err := w.newJob().Once(t.Context()); err != nil {
 		t.Error(err)
 	}
+}
+
+func (w twoOwners) newJob() LeavingJob {
+	e := w.owner
+	return NewLeavingJob(Options{Store: e.st, Now: e.ck.now, Hub: e.hub, StopAccount: e.mgr.Stop, Modules: w.modules})
 }
 
 func (w twoOwners) path(role string) string {
@@ -480,5 +497,63 @@ func TestLetGoOutlivesTheBrowser(t *testing.T) {
 	}
 	if all := letGoTimeout + 2*askTimeout; all >= store.LeavingFor {
 		t.Errorf("a request may take %v, but the job goes on without it after %v", all, store.LeavingFor)
+	}
+}
+
+// errorsLogged catches what is logged at error from here on.
+func errorsLogged(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&b, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	return &b
+}
+
+// A service that cannot say for hours is one error, however many people and however long it
+// lasts, also over a restart, and names nobody.
+func TestLongUnknownOutcomeIsReportedOnce(t *testing.T) {
+	w := newTwoOwners(t, false)
+	w.svc.fail, w.svc.mute = errors.New("503 for admin@team.test"), true
+	for _, who := range []string{"admin", "member"} {
+		w.owner.refuse(http.MethodDelete, w.path(who), "", http.StatusBadGateway, "sign_in_error", "")
+	}
+	log := errorsLogged(t)
+	w.job(t, store.LeavingAlertAfter-time.Second)
+	if log.Len() != 0 {
+		t.Errorf("logged too early: %s", log)
+	}
+	w.job(t, askAgain)
+	for range 3 { // each a job of its own, as after a restart
+		w.job(t, 24*time.Hour)
+	}
+	if got := log.String(); strings.Count(got, "level=ERROR") != 1 || !strings.Contains(got, "people=2") || strings.Contains(got, "@") {
+		t.Errorf("errors logged = %q, want one for both, without an address", got)
+	}
+	w.people(t, both)
+}
+
+// A mark that cannot be read is reported once, and keeps nobody else from their turn.
+func TestUnreadableMarkStopsNobodyElse(t *testing.T) {
+	w := newTwoOwners(t, false)
+	st, now := w.owner.st, w.owner.ck.t.Unix()
+	if _, err := st.StartRemoval(t.Context(), w.tenant, w.ids["owner"], w.ids["admin"], now); err != nil {
+		t.Fatal(err)
+	}
+	w.svc.gone = []string{"user_a"}
+	if _, err := w.owner.db.ExecContext(t.Context(), `INSERT INTO settings (tenant_id, key, value) VALUES (1, 'leaving.0.X', 'soon'), (1, 'leaving.who.X', '1 1 1'), (1, 'leaving.1.Y', '1 1 1 1')`); err != nil {
+		t.Fatal(err)
+	}
+	log := errorsLogged(t)
+	w.owner.ck.t = w.owner.ck.t.Add(store.LeavingFor)
+	job := w.newJob()
+	for range 3 {
+		if err := job.Once(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	w.people(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+	if got := log.String(); strings.Count(got, "level=ERROR") != 3 || strings.Count(got, "leaving.0.X") != 1 {
+		t.Errorf("errors logged = %q, want each unreadable mark once", got)
 	}
 }
