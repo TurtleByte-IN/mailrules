@@ -79,24 +79,47 @@ func perSeat(b *ext.Billing, p store.PlanState) (ext.PlanTerms, bool) {
 	return t, t.PerSeat
 }
 
+// sameSubscription reports whether two records of a tenant's plan are of one subscription
+// (ext.Billing.Subscription).
+func sameSubscription(b *ext.Billing, one, other string) bool {
+	if one == other {
+		return true
+	}
+	id := b.Subscription(one)
+	return id != "" && id == b.Subscription(other)
+}
+
+// about recognises the subscription of record by the record its tenant's plan has later.
+func about(b *ext.Billing, record string) func(string) bool {
+	return func(now string) bool { return sameSubscription(b, record, now) }
+}
+
+// errOtherSubscription is an answer about a subscription that the tenant's plan is no longer from: it
+// says nothing of the plan (MAI-413).
+var errOtherSubscription = errors.New("the billing service answered about a subscription that the plan is no longer from")
+
 // seatsConfirmed is the build's seat limit (seatLimit), but on a plan sold by the seat only the
-// seats confirmed for this invitation: those last reported may be behind (MAI-396).
-func (s *server) seatsConfirmed(seats int) store.SeatLimit {
+// seats confirmed for this invitation, of the subscription of record: those last reported may be
+// behind (MAI-396), and those of another subscription are not the plan's (MAI-413).
+func (s *server) seatsConfirmed(seats int, record string) store.SeatLimit {
 	limit := s.seatLimit()
 	if limit == nil {
 		return nil
 	}
 	return func(p store.PlanState) int {
 		if _, ok := perSeat(s.billing(), p); ok {
+			if !sameSubscription(s.billing(), record, p.Record) {
+				return 0
+			}
 			return seats
 		}
 		return limit(p)
 	}
 }
 
-// seatsAgreed stores the seats the billing module says the subscription has now.
-func (s *server) seatsAgreed(ctx context.Context, tenantID int64, seats int) {
-	if err := s.store.SetSeatsAgreed(context.WithoutCancel(ctx), tenantID, seats, s.now()); err != nil {
+// seatsAgreed stores the seats the billing module says the subscription of record has now.
+func (s *server) seatsAgreed(ctx context.Context, tenantID int64, record string, seats int) {
+	if _, err := s.store.SetSeatsAgreed(context.WithoutCancel(ctx), tenantID, about(s.billing(), record), seats, s.now()); err != nil {
 		slog.ErrorContext(ctx, "could not store the seats the billing service agreed to", "error", err.Error())
 	}
 }
@@ -234,8 +257,12 @@ func lowerSeats(st *store.Store, b *ext.Billing) func(ctx context.Context, check
 		ask := func(change ext.SeatChange, kept []ext.SeatChoice) (int, error) {
 			seats, err := b.ChangePlan(ctx, ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan, Interval: p.Interval, Seats: target,
 				CompanySignIn: p.CompanySignInAddOn, SeatsOnly: change, Kept: kept})
-			if err == nil {
-				err = st.SetSeatsAgreed(context.WithoutCancel(ctx), tenantID, seats, now.Add(time.Since(asked)))
+			if err != nil {
+				return 0, err
+			}
+			same, err := st.SetSeatsAgreed(context.WithoutCancel(ctx), tenantID, about(b, p.Record), seats, now.Add(time.Since(asked)))
+			if err == nil && !same {
+				err = errOtherSubscription // the check is of the plan's seats, and waits for the next turn
 			}
 			return seats, err
 		}

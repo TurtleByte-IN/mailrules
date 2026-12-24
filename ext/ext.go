@@ -380,7 +380,9 @@ type Limits struct {
 	// private ones included. A mailbox over it is refused on every path that adds one: the
 	// add-mailbox wizard (409 mailbox_limit) and Host.AddMailbox (ErrMailboxLimit). The
 	// mailboxes it has already are left alone when the number goes down, but the tenant
-	// cannot move to a plan that allows fewer than it has (409 downgrade_refused).
+	// cannot move to a plan that allows fewer than it has (409 downgrade_refused). A smaller plan
+	// an Owner asked for counts from then on, and a freed seat gives no mailboxes any more, before the
+	// billing service has reported either.
 	Mailboxes int
 	// AIEmails is how many emails a month (a calendar month in UTC) a model may decide for
 	// the tenant on keys the operator holds (MAILRULES_MODE=cloud, the tenant has no key of
@@ -499,7 +501,9 @@ type Billing struct {
 	// service: an upgrade charged for what is left of the period, a downgrade credited on
 	// the next bill. The daemon refuses a move to a plan that allows fewer mailboxes, or
 	// fewer seats, than the tenant has before it calls this. The new plan is what the module
-	// then reports with Host.SetPlan; ChangePlan's success alone changes nothing.
+	// then reports with Host.SetPlan; ChangePlan's success alone changes nothing, but that from the
+	// moment it is asked no mailbox starts past what the new plan allows (MAI-407). A clear refusal,
+	// one of the errors below but not any other, ends that at once.
 	//
 	// For a plan sold by the seat the daemon also calls it on its own, for the seats alone
 	// (MAI-247), with c.SeatsOnly set: SeatsAdded before it keeps any invitation, for the seats
@@ -563,6 +567,12 @@ type Billing struct {
 	// with no report of the service's, so it asks at that moment, and often: Next reads the
 	// record and calls nobody. nil = never another.
 	Next func(record string, at time.Time) (Plan, bool)
+	// Subscription names the subscription that a Plan.Record is of: the same for every record of
+	// one subscription, whatever else changes in it, and another for each other subscription of
+	// the tenant's. The daemon never shows or stores it. An answer to ChangePlan can come when the tenant's plan is
+	// another subscription's already, and then says nothing of the plan: that is told by this
+	// (MAI-413). It reads the record and calls nobody, and is empty for a record that names none.
+	Subscription func(record string) string
 	// End ends what a tenant pays for once nobody is left in it (MAI-412): its last person
 	// deleted their account, or had their sign-in deleted. Everything of the tenant that can
 	// still be charged must end: each subscription in e.Records, any other of the tenant's, and

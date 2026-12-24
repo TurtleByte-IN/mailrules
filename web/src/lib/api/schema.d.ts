@@ -3125,7 +3125,7 @@ export interface components {
             mailboxes: {
                 /** @description Mailboxes the tenant has connected */
                 used: number;
-                /** @description Mailboxes it may have; may be below `used` after the limit went down */
+                /** @description Mailboxes it may have, by the smallest plan it may be on, a smaller one asked for and not reported yet included; may be below `used` after the limit went down */
                 limit: number;
                 /** @description While the tenant has no room for another mailbox, the sentence a new one is refused with, to show in place of the add-mailbox wizard; null while it has */
                 refusal: string | null;

@@ -77,12 +77,13 @@ func TestPlansNeedAMailServer(t *testing.T) {
 			return []ext.Route{{Method: http.MethodGet, Path: "/api/billing/checkout.js", Public: true, Handler: func(http.ResponseWriter, *http.Request) {}}}
 		},
 		Billing: &ext.Billing{
-			Plans:      map[string]ext.PlanTerms{store.PlanTrial: {Name: "Trial"}, store.PlanPersonal: {Name: "Personal"}, store.PlanPro: {Name: "Pro"}},
-			Checkout:   func(context.Context, ext.CheckoutRequest) (json.RawMessage, error) { return nil, nil },
-			ChangePlan: func(context.Context, ext.PlanChange) (int, error) { return 0, nil },
-			Portal:     func(context.Context, int64, string) (string, error) { return "", nil },
-			End:        func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error) { return ext.PlanEndAnswer{}, nil },
-			Script:     "/api/billing/checkout.js",
+			Plans:        map[string]ext.PlanTerms{store.PlanTrial: {Name: "Trial"}, store.PlanPersonal: {Name: "Personal"}, store.PlanPro: {Name: "Pro"}},
+			Checkout:     func(context.Context, ext.CheckoutRequest) (json.RawMessage, error) { return nil, nil },
+			Subscription: func(record string) string { return record },
+			ChangePlan:   func(context.Context, ext.PlanChange) (int, error) { return 0, nil },
+			Portal:       func(context.Context, int64, string) (string, error) { return "", nil },
+			End:          func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error) { return ext.PlanEndAnswer{}, nil },
+			Script:       "/api/billing/checkout.js",
 		}}
 	dir := t.TempDir()
 	cfg := loadCfg(t, dir, map[string]string{"MAILRULES_LISTEN": "127.0.0.1:0", "LOG_LEVEL": "error"})

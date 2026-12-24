@@ -111,7 +111,7 @@ func (s *Store) FirstUser(ctx context.Context) (User, error) {
 // updated in one transaction: no reader ever sees it without a secret. Its tenant may have
 // any number of mailboxes; CreateAccountWithin caps them.
 func (s *Store) CreateAccount(ctx context.Context, a Account, secret string) (Account, error) {
-	return s.CreateAccountWithin(ctx, a, secret, NoLimit)
+	return s.CreateAccountWithin(ctx, a, secret, nil, 0)
 }
 
 // createAccount is CreateAccount's insert in tx.
@@ -626,16 +626,16 @@ func (s *Store) RenewAccountSecret(ctx context.Context, id int64, used, renewed 
 var errNewerSecret = errors.New("another secret was stored meanwhile")
 
 // SetAccountSecretWithin replaces an account's app password or token with one its owner gave,
-// sealed under its tenant's key, in a tenant that may have at most max mailboxes (NoLimit: any
-// number). The change is recorded under ctx's actor. A mailbox whose secret was deleted
-// (Account.SecretGone) gets one only while fewer than max others have theirs, else a
+// sealed under its tenant's key, in a tenant that may have at most limit mailboxes at now. The
+// change is recorded under ctx's actor. A mailbox whose secret was deleted
+// (Account.SecretGone) gets one only while fewer others than that have theirs, else a
 // *NoPlaceError and nothing changes: the team may have filled the places while its owner was
-// gone. The count and the change are one write transaction, as in CreateAccountWithin, so two
+// gone. The limit, the count and the change are one write transaction, as in CreateAccountWithin, so two
 // people who come back at once cannot both take the last place. ErrNotFound when the owner was
 // forgotten meanwhile.
-func (s *Store) SetAccountSecretWithin(ctx context.Context, id int64, secret string, max int) error {
+func (s *Store) SetAccountSecretWithin(ctx context.Context, id int64, secret string, limit MailboxLimit, now int64) error {
 	return s.accountChange(ctx, id, "set account secret", func(ctx context.Context, tx *txn, a Account) error {
-		if err := placeFor(ctx, tx, a, max); err != nil {
+		if err := s.placeFor(ctx, tx, a, limit, now); err != nil {
 			return err
 		}
 		return s.sealSecret(ctx, tx, a, secret)
@@ -643,13 +643,17 @@ func (s *Store) SetAccountSecretWithin(ctx context.Context, id int64, secret str
 }
 
 // PlaceFor is SetAccountSecretWithin's check alone, for before a login is tried.
-func (s *Store) PlaceFor(ctx context.Context, a Account, max int) error {
-	return placeFor(WithTenant(ctx, a.TenantID), s.db, a, max)
+func (s *Store) PlaceFor(ctx context.Context, a Account, limit MailboxLimit, now int64) error {
+	return s.placeFor(WithTenant(ctx, a.TenantID), s.db, a, limit, now)
 }
 
-func placeFor(ctx context.Context, q querier, a Account, max int) error {
+func (s *Store) placeFor(ctx context.Context, q querier, a Account, limit MailboxLimit, now int64) error {
 	if !a.SecretGone {
 		return nil
+	}
+	max, err := s.mailboxLimit(ctx, q, a.TenantID, now, limit)
+	if err != nil {
+		return fmt.Errorf("find a place for a mailbox: %w", err)
 	}
 	var gone, owner bool
 	var others int

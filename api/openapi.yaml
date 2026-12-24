@@ -3371,7 +3371,7 @@ components:
           required: [used, limit, refusal]
           properties:
             used: { type: integer, description: Mailboxes the tenant has connected }
-            limit: { type: integer, description: Mailboxes it may have; may be below `used` after the limit went down }
+            limit: { type: integer, description: 'Mailboxes it may have, by the smallest plan it may be on, a smaller one asked for and not reported yet included; may be below `used` after the limit went down' }
             refusal: { type: [string, 'null'], description: 'While the tenant has no room for another mailbox, the sentence a new one is refused with, to show in place of the add-mailbox wizard; null while it has' }
         ai_emails:
           type: [object, 'null']
