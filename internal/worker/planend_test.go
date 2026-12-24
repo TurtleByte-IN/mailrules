@@ -406,7 +406,7 @@ func TestPlanEndWarnings(t *testing.T) {
 			[]string{"the passwords and sign-ins of your mailboxes and your saved AI model keys.\n"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, err := warning(c.p, c.n, time.Unix(c.at, 0), "https://mail.example/")
+			m, err := warning(c.p, c.n, time.Unix(c.at, 0), "https://mail.example/", true, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -427,6 +427,59 @@ func TestPlanEndWarnings(t *testing.T) {
 				t.Errorf("html = %s", m.HTML)
 			}
 		})
+	}
+}
+
+// Someone who cannot subscribe is told whom to ask, and gets no link to Plan and billing.
+func TestWarningToThoseWhoCannotSubscribe(t *testing.T) {
+	const end = planT0
+	p := store.PlanState{TrialEnd: end - 100*day, EndedAt: end}
+	by := time.Unix(end+90*day, 0).UTC().Format("2 January 2006")
+	for _, c := range []struct {
+		owners []string
+		want   string
+	}{
+		{nil, "Ask an Owner to do it"},
+		{[]string{"ana@example.com"}, "Ask an Owner (ana@example.com) to do it"},
+		{[]string{"ana@example.com", "bo@example.com"}, "Ask an Owner (ana@example.com or bo@example.com) to do it"},
+		{[]string{"a@x.test", "b@x.test", "c@x.test", "d@x.test"}, "Ask an Owner (a@x.test, b@x.test or c@x.test) to do it"},
+	} {
+		for n := 1; n <= 3; n++ {
+			m, err := warning(p, n, time.Unix(end, 0), "https://mail.example/", false, c.owners)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "Only an Owner of your team can subscribe. " + c.want + " before " + by + ", to sort again and keep everything."
+			for what, body := range map[string]string{"text": m.Text, "html": m.HTML} {
+				if !strings.Contains(body, want) || strings.Contains(body, "Plan and billing") || strings.Contains(body, "#/plan") {
+					t.Errorf("warning %d %s lacks %q or names Plan and billing:\n%s", n, what, want, body)
+				}
+			}
+			if !strings.Contains(m.Text, "MailRules: https://mail.example/\n") || !strings.Contains(m.HTML, `href="https://mail.example/"`) || !strings.Contains(m.HTML, ">Open MailRules</a>") {
+				t.Errorf("warning %d has no link to the app:\n%s\n%s", n, m.Text, m.HTML)
+			}
+		}
+	}
+}
+
+// Everyone in the team is warned: the owner to subscribe, the member whom to ask.
+func TestPlanEndWarnsEachByWhatTheyCanDo(t *testing.T) {
+	w := newPlanWorld(t)
+	w.at(t, w.job(w.sender), 0)
+	told := map[string]string{}
+	for _, m := range w.sender.Sent() {
+		if strings.HasSuffix(m.Subject, "has ended") {
+			told[m.To] = m.Text
+		}
+	}
+	if len(told) != 2 {
+		t.Fatalf("warned %v, want both of the team", told)
+	}
+	if o := told["owner@example.com"]; !strings.Contains(o, "Subscribe on Plan and billing") || strings.Contains(o, "Ask an Owner") {
+		t.Errorf("the owner was told:\n%s", o)
+	}
+	if m := told["mate@example.com"]; !strings.Contains(m, "Ask an Owner (owner@example.com)") || strings.Contains(m, "Subscribe on") {
+		t.Errorf("the member was told:\n%s", m)
 	}
 }
 

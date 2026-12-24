@@ -34,6 +34,33 @@ func (e *MailboxLimitError) Error() string {
 // Is makes errors.Is(err, ErrMailboxLimit) true.
 func (e *MailboxLimitError) Is(target error) bool { return target == ErrMailboxLimit }
 
+// NoPlaceError is a mailbox that lost its secret (Account.SecretGone) and stays stopped, because
+// Others mailboxes of its tenant run and it may have Limit. Its text is the sentence the screen
+// shows; it does not ask to remove a mailbox, since the person may have none that runs. It is an ErrMailboxLimit too.
+type NoPlaceError struct {
+	Limit, Others int
+}
+
+func (e *NoPlaceError) Error() string {
+	mailboxes, others := "mailboxes", "others are"
+	if e.Limit == 1 {
+		mailboxes = "mailbox"
+	}
+	if e.Others == 1 {
+		others = "other is"
+	}
+	return fmt.Sprintf("This mailbox stays stopped: your plan allows %d %s, and %d %s connected. Ask an Owner of your team for more room.",
+		e.Limit, mailboxes, e.Others, others)
+}
+
+// ErrNoPlace is what a *NoPlaceError matches with errors.Is, as it does ErrMailboxLimit.
+var ErrNoPlace = errors.New("no place for the mailbox")
+
+// Is makes errors.Is(err, ErrNoPlace) and errors.Is(err, ErrMailboxLimit) true.
+func (e *NoPlaceError) Is(target error) bool {
+	return target == ErrNoPlace || target == ErrMailboxLimit
+}
+
 // CreateAccountWithin is CreateAccount for a tenant that may have at most max mailboxes
 // (NoLimit: any number), counted as PlacedAccounts lists them. The count and the insert are
 // one write transaction, which holds the database's write lock (on Postgres, the tenant's)

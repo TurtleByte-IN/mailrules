@@ -30,8 +30,8 @@ const (
 
 // PlanEnd is the end-of-plan job of a build that sells plans (ext.Module.Billing). For each
 // tenant but the self-host one whose plan has ended (store.TenantPlan) it keeps its
-// mailboxes stopped, emails its members the three warnings, deletes its mailbox passwords
-// and tokens and its model keys after store.EndedSecretsDays, and removes the tenant after
+// mailboxes stopped, emails its members the three warnings (an owner is told to subscribe,
+// everyone else whom to ask), deletes its mailbox passwords and tokens and its model keys after store.EndedSecretsDays, and removes the tenant after
 // store.EndedRemovalDays. Each step is recorded on the tenant's plan, so it is taken once,
 // across ticks and restarts; a plan bought again clears them, and stops the schedule. One that
 // another plan followed (store.WithNextPlan) has not ended: the job stores the plan it is on now.
@@ -46,7 +46,7 @@ const (
 // deletions wait the notice the warning gives. The dates each warning states are the ones
 // the job will keep to.
 //
-// A tenant with nobody left to tell (every member deleted their sign-in, store.TenantEmails)
+// A tenant with nobody left to tell (every member deleted their sign-in, store.PlanReaders)
 // is no failure, and this job does nothing more to it: nothing is sent and nothing deleted.
 // Its passwords and keys went with the last sign-in, and the rest goes store.ForgetDays after
 // it (Removal), because until then whoever signs in again gets everything back. When one does,
@@ -142,7 +142,7 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 	if err := j.stopAll(ctx, tenantID); err != nil {
 		return 0, err
 	}
-	to, err := j.Store.TenantEmails(ctx, tenantID)
+	to, owners, err := j.Store.PlanReaders(ctx, tenantID, at)
 	if err != nil {
 		return 0, err
 	}
@@ -158,7 +158,7 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		due = 1 // what warning 2 announces is done already
 	}
 	if p.Warned < due {
-		ok, err := j.warn(ctx, tenantID, to, p.PlanState, due, now)
+		ok, err := j.warn(ctx, tenantID, to, owners, p.PlanState, due, now)
 		if err != nil || !ok {
 			return steps, err // no deletion either: one waits for the warning
 		}
@@ -242,20 +242,25 @@ func dueWarning(endedAt, now int64) int {
 	return 0
 }
 
-// warn sends warning n to to, the tenant's members (at least one), and reports whether at
-// least one got it, which is when it counts as given. When none of their addresses can take
+// warn sends warning n to to, the tenant's members (at least one), naming owners to those who
+// cannot buy a plan themselves, and reports whether at least one got it, which is when it counts as given. When none of their addresses can take
 // it, that is reported once (unreachable) and is no error. When nobody got it for any other
 // reason (no mail server, a send that failed), it returns an error. Either way the warning is
 // tried again next tick and the schedule waits: no deletion comes before a delivered warning.
-func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []string, p store.PlanState, n int, now time.Time) (bool, error) {
+func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []store.PlanReader, owners []string, p store.PlanState, n int, now time.Time) (bool, error) {
 	if j.Sender == nil {
 		return false, fmt.Errorf("send end-of-plan warning %d: no mail server is set (MAILRULES_SMTP_*)", n)
 	}
-	msg, err := warning(p, n, now, j.PublicURL)
-	if err != nil {
-		return false, err
+	var got, unusable int
+	var errs []error
+	for _, r := range to {
+		msg, err := warning(p, n, now, j.PublicURL, r.Owner, owners)
+		if err != nil {
+			return false, err
+		}
+		g, u, e := j.sendAll(ctx, []string{r.Email}, msg)
+		got, unusable, errs = got+g, unusable+u, append(errs, e...)
 	}
-	got, unusable, errs := j.sendAll(ctx, to, msg)
 	switch {
 	case got > 0:
 		// Some got it: the rest are not sent the same warning again and again.
@@ -302,6 +307,7 @@ type notice struct {
 	Still   string
 	Deletes []string
 	Action  string
+	Link    string // what the link at the end is called
 	URL     string
 }
 
@@ -311,8 +317,10 @@ func date(at int64) string { return time.Unix(at, 0).UTC().Format(dateLayout) }
 
 // warning renders warning n (1 to 3), sent at now, about the plan that ended at p.EndedAt.
 // It states the dates the job keeps to: a deletion comes on its day, or NoticeDays after
-// the warning announcing it, whichever is later. It names no mailbox, address or email.
-func warning(p store.PlanState, n int, now time.Time, base string) (mailer.Message, error) {
+// the warning announcing it, whichever is later. It names no mailbox and no email. owner is
+// whether its reader may buy a plan; anyone else is told to ask owners, the addresses of those
+// who may, and gets a link to the app, since they have no Plan and billing.
+func warning(p store.PlanState, n int, now time.Time, base string, owner bool, owners []string) (mailer.Message, error) {
 	what := "plan"
 	if p.EndedAt == p.TrialEnd {
 		what = "trial"
@@ -327,6 +335,7 @@ func warning(p store.PlanState, n int, now time.Time, base string) (mailer.Messa
 	}
 	c := notice{
 		Still: "You can still sign in and read Activity, your rules and your settings. Nothing in your mailboxes was changed.",
+		Link:  "Plan and billing",
 		URL:   strings.TrimRight(base, "/") + "/#/plan",
 	}
 	secretsLine := "On " + date(secrets) + ", the passwords and sign-ins of your mailboxes and your saved AI model keys."
@@ -352,7 +361,12 @@ func warning(p store.PlanState, n int, now time.Time, base string) (mailer.Messa
 		c.Deletes = append(c.Deletes, secretsLine)
 	}
 	c.Deletes = append(c.Deletes, removalLine)
-	c.Action = "Subscribe on Plan and billing before " + date(removal) + " to sort again and keep everything."
+	if owner {
+		c.Action = "Subscribe on Plan and billing before " + date(removal) + " to sort again and keep everything."
+	} else {
+		c.Action = askOwner(owners, date(removal))
+		c.Link, c.URL = "MailRules", strings.TrimRight(base, "/")+"/"
+	}
 	if p.SecretsDeleted {
 		c.Action += " You will need to enter your mailbox passwords again."
 	} else {
@@ -371,12 +385,29 @@ func warning(p store.PlanState, n int, now time.Time, base string) (mailer.Messa
 	}
 	line("")
 	line(c.Action)
-	line("Plan and billing: " + c.URL)
+	line(c.Link + ": " + c.URL)
 	var h bytes.Buffer
 	if err := warningPage.Execute(&h, c); err != nil {
 		return mailer.Message{}, fmt.Errorf("render end-of-plan warning: %w", err)
 	}
 	return mailer.Message{Subject: c.Title, Text: t.String(), HTML: h.String()}, nil
+}
+
+// namedOwners is how many owners a warning names.
+const namedOwners = 3
+
+// askOwner says to someone who cannot buy a plan who can, by when. It names nobody when there is
+// no owner to name (PlanReaders): the only one is leaving just now, or has no address.
+func askOwner(owners []string, before string) string {
+	names := ""
+	if who := owners[:min(len(owners), namedOwners)]; len(who) > 0 {
+		names = who[len(who)-1]
+		if rest := who[:len(who)-1]; len(rest) > 0 {
+			names = strings.Join(rest, ", ") + " or " + names
+		}
+		names = " (" + names + ")"
+	}
+	return "Only an Owner of your team can subscribe. Ask an Owner" + names + " to do it before " + before + ", to sort again and keep everything."
 }
 
 // days says a span of seconds in whole days, rounded up.
@@ -398,7 +429,7 @@ var warningPage = template.Must(template.New("warning").Parse(`<!DOCTYPE html>
 <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">What will be deleted</h2>
 <ul style="margin:0 0 16px;padding-left:20px;">{{range .Deletes}}<li>{{.}}</li>{{end}}</ul>
 <p style="margin:0 0 20px;">{{.Action}}</p>
-<p style="margin:0;"><a href="{{.URL}}" style="color:#1a4fd6;font-weight:600;">Open Plan and billing</a></p>
+<p style="margin:0;"><a href="{{.URL}}" style="color:#1a4fd6;font-weight:600;">Open {{.Link}}</a></p>
 </div>
 </body></html>
 `))

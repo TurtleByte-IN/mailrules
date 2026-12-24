@@ -8,6 +8,7 @@ it.each([
   ['mailbox_error=exists', { error: 'This mailbox is already connected.' }],
   ['mailbox_error=mismatch', { error: "You signed in as another address than this mailbox's. Reconnect, and sign in as the mailbox's own address." }],
   ['mailbox_error=mailbox_limit', { error: "Your plan has no room for another mailbox, so this one wasn't connected. Remove a mailbox to connect another." }],
+  ['mailbox_error=no_place', { error: 'Your plan has no room for this mailbox, so it stays stopped. Ask an Owner of your team for more room.' }],
   ['mailbox_error=plan_ended', { error: "Your plan has ended, so the mailbox wasn't connected. Subscribe on Plan and billing to connect it." }],
   ['mailbox_error=workspace_only', { error: 'Personal Gmail connects with an app password. Google sign-in is only for Google Workspace accounts whose admin trusts MailRules, so no mailbox was connected.', gmailAppPassword: true }],
   ['mailbox_error=unverified', { error: "Microsoft took the sign-in but won't open the mailbox, so it wasn't connected. For an Outlook.com, Hotmail, Live or MSN address, open Outlook.com, go to Settings → Mail → Forwarding and IMAP, verify your account there, then connect again. For a work address, ask your IT admin to switch IMAP on for your mailbox, then connect again." }],

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/mail"
 	"github.com/TurtleByte-IN/mailrules/internal/settings"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
@@ -67,6 +68,46 @@ func TestModuleForgetOneClickMailbox(t *testing.T) {
 		_, mbErr := e.mgr.Mailbox(acct)
 		return err == nil && a.Status == worker.StatusLive && !a.SecretGone && mbErr == nil
 	})
+}
+
+// Coming back to a team that has used the places meanwhile, the one-click mailbox stays stopped:
+// the module is told there is no place, before the provider is asked for anything.
+func TestReconnectOneClickFindsNoPlace(t *testing.T) {
+	var e *env
+	e = newEnvWith(t, func(o *Options) {
+		o.ConnectOAuth = func(_ context.Context, acct store.Account, _ *string) (mail.Mailbox, error) { return e.box(acct), nil }
+	}, signInModule(), oneClickModule(), limitsModule(ext.Limits{Mailboxes: 1}))
+	e.signInAs("sub-jo", "jo@example.test", "org-jo")
+	if r := e.do(http.MethodGet, "/api/oneclick/connect?provider=outlook&address=jo@outlook.test&secret=refresh-1", ""); r.status != http.StatusSeeOther {
+		t.Fatalf("add = %d %s", r.status, r.raw)
+	}
+	if _, err := e.st.ForgetIdentity(t.Context(), testProvider, "sub-jo", e.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	back := e.browser()
+	back.signInAs("sub-jo", "jo@example.test", "org-jo")
+	u, err := e.st.UserByEmail(t.Context(), "jo@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.st.CreateAccount(t.Context(), store.Account{UserID: u.ID, Label: "other", Preset: "generic", Host: "h", Port: 993,
+		TLSMode: "implicit", Username: "other@example.test"}, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reconnect = "/api/oneclick/connect?account=1&address=jo@outlook.test&secret=refresh-2"
+	if r := back.do(http.MethodGet, reconnect, ""); r.header.Get("Location") != "/#/accounts?mailbox_error=no_place" {
+		t.Errorf("reconnect with no place = %d %s %s", r.status, r.header.Get("Location"), r.raw)
+	}
+	if _, err := e.st.AccountSecret(t.Context(), 1); !errors.Is(err, store.ErrNoSecret) {
+		t.Errorf("its refresh token: %v, want none stored", err)
+	}
+	if _, err := e.st.DeleteAccount(t.Context(), other.ID, e.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if r := back.do(http.MethodGet, reconnect, ""); r.header.Get("Location") != "/#/accounts?reconnected=1" {
+		t.Errorf("reconnect once there is room = %d %s %s", r.status, r.header.Get("Location"), r.raw)
+	}
 }
 
 // A person the sign-in service deleted, forgotten through ext.Host.ForgetIdentity: signed

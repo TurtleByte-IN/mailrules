@@ -11,6 +11,7 @@ const messages: Record<string, string> = {
   mismatch: "You signed in as another address than this mailbox's. Reconnect, and sign in as the mailbox's own address.",
   connect_failed: "The mail server didn't accept the sign-in, so the mailbox wasn't connected. Check that IMAP is switched on for the account, then try again.",
   mailbox_limit: "Your plan has no room for another mailbox, so this one wasn't connected. Remove a mailbox to connect another.",
+  no_place: 'Your plan has no room for this mailbox, so it stays stopped. Ask an Owner of your team for more room.',
   plan_ended: "Your plan has ended, so the mailbox wasn't connected. Subscribe on Plan and billing to connect it.",
   unverified:
     "Microsoft took the sign-in but won't open the mailbox, so it wasn't connected. For an Outlook.com, Hotmail, Live or MSN address, open Outlook.com, go to Settings → Mail → Forwarding and IMAP, verify your account there, then connect again. For a work address, ask your IT admin to switch IMAP on for your mailbox, then connect again.",

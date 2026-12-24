@@ -224,18 +224,18 @@ func (s *Store) TenantAccounts(ctx context.Context, tenantID int64) ([]Account, 
 }
 
 // PlacedAccounts lists the tenant's accounts that take one of its plan's mailbox places,
-// oldest first: every one but those of a person who is gone for good (RemoveMember,
-// DeleteOwnAccount), which only wait for their removal and which nobody in the team can
-// remove. A person whose sign-in was deleted (ForgetIdentity) may sign in again and have their
-// mailboxes back, so those keep their places. For checks and counts, as TenantAccounts.
+// oldest first: every one but those of a forgotten person (RemoveMember, DeleteOwnAccount,
+// ForgetIdentity), which wait for their removal without a password and which nobody in the team
+// can remove. Someone whose sign-in was deleted may sign in again and have their mailboxes
+// back: those count again then, stopped, and each runs only once there is a place for it
+// (SetAccountSecretWithin). For checks and counts, as TenantAccounts.
 func (s *Store) PlacedAccounts(ctx context.Context, tenantID int64) ([]Account, error) {
 	ctx = WithTenant(ctx, tenantID)
 	return s.listAccounts(ctx, `SELECT `+accountCols+` FROM accounts a WHERE a.tenant_id = ? AND `+placedAccounts+` ORDER BY a.id`, tenantID)
 }
 
-// placedAccounts is the condition that an accounts row takes a mailbox place (PlacedAccounts):
-// a forgotten user without an identity can never come back.
-const placedAccounts = `user_id NOT IN (SELECT user_id FROM forgotten WHERE user_id NOT IN (SELECT user_id FROM identities))`
+// placedAccounts is the condition that an accounts row takes a mailbox place (PlacedAccounts).
+const placedAccounts = `user_id NOT IN (SELECT user_id FROM forgotten)`
 
 func (s *Store) listAccounts(ctx context.Context, query string, args ...any) ([]Account, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -602,7 +602,56 @@ func (s *Store) UpdateAccount(ctx context.Context, a Account) error {
 // SetAccountSecret replaces an account's app password, sealed under its tenant's key. The
 // change is recorded under ctx's actor: one rotated by a provider is made WithoutActor.
 func (s *Store) SetAccountSecret(ctx context.Context, id int64, secret string) error {
+	return s.setAccountSecret(ctx, id, secret, nil)
+}
+
+// SetAccountSecretWithin is SetAccountSecret, as the mailbox's owner asks for it, in a tenant
+// that may have at most max mailboxes (NoLimit: any number). A mailbox whose secret was deleted
+// (Account.SecretGone) gets one only while fewer than max others have theirs, else a
+// *NoPlaceError and nothing changes: the team may have filled the places while its owner was
+// gone. The count and the change are one write transaction, as in CreateAccountWithin, so two
+// people who come back at once cannot both take the last place. ErrNotFound when the owner was
+// forgotten meanwhile.
+func (s *Store) SetAccountSecretWithin(ctx context.Context, id int64, secret string, max int) error {
+	return s.setAccountSecret(ctx, id, secret, func(ctx context.Context, tx *txn, a Account) error {
+		return placeFor(ctx, tx, a, max)
+	})
+}
+
+// PlaceFor is SetAccountSecretWithin's check alone, for before a login is tried.
+func (s *Store) PlaceFor(ctx context.Context, a Account, max int) error {
+	return placeFor(WithTenant(ctx, a.TenantID), s.db, a, max)
+}
+
+func placeFor(ctx context.Context, q querier, a Account, max int) error {
+	if !a.SecretGone {
+		return nil
+	}
+	var gone bool
+	var others int
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM forgotten WHERE user_id = ?1),
+		(SELECT COUNT(*) FROM accounts WHERE tenant_id = ?2 AND id != ?3 AND length(secret_enc) > 0 AND `+placedAccounts+`)`,
+		a.UserID, a.TenantID, a.ID).Scan(&gone, &others); err != nil {
+		return fmt.Errorf("find a place for a mailbox: %w", err)
+	}
+	switch {
+	case gone:
+		return ErrNotFound
+	case max >= 0 && others >= max:
+		return &NoPlaceError{Limit: max, Others: others}
+	}
+	return nil
+}
+
+// setAccountSecret is SetAccountSecret once may, when there is one, allows it in the same
+// transaction.
+func (s *Store) setAccountSecret(ctx context.Context, id int64, secret string, may func(context.Context, *txn, Account) error) error {
 	return s.accountChange(ctx, id, "set account secret", func(ctx context.Context, tx *txn, a Account) error {
+		if may != nil {
+			if err := may(ctx, tx, a); err != nil {
+				return err
+			}
+		}
 		key, err := s.tenantKey(ctx, tx, a.TenantID)
 		if err != nil {
 			return fmt.Errorf("set account secret: %w", err)

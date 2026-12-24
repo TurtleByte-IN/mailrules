@@ -112,28 +112,147 @@ func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			placed, err := s.PlacedAccounts(ctx, owner.TenantID)
-			if err != nil {
-				t.Fatal(err)
+			// Their places are free at once, for the team to use.
+			if placed, err := s.PlacedAccounts(ctx, owner.TenantID); err != nil || len(placed) != 0 {
+				t.Fatalf("places taken = %d, %v; want none", len(placed), err)
 			}
-			err = add(owner, "mine")
+			if err := add(owner, "mine"); err != nil {
+				t.Fatalf("the owner's mailbox in a freed place: %v", err)
+			}
 			if !tt.back {
-				if len(placed) != 0 || err != nil {
-					t.Fatalf("places taken = %d, add = %v; want none and added", len(placed), err)
-				}
 				return
-			}
-			if len(placed) != max || !errors.Is(err, ErrMailboxLimit) {
-				t.Errorf("places taken = %d, add = %v; want %d and ErrMailboxLimit", len(placed), err, max)
 			}
 			if again := signIn("leaver"); again.ID != leaver.ID {
 				t.Fatalf("came back as user %d, want %d", again.ID, leaver.ID)
 			}
-			if placed, err = s.PlacedAccounts(ctx, owner.TenantID); err != nil || len(placed) != max {
-				t.Errorf("places taken once they are back = %d, %v; want %d", len(placed), err, max)
+
+			// Back in time they have every mailbox again, stopped, and each runs while there is
+			// a place: one has gone to the owner meanwhile.
+			placed, err := s.PlacedAccounts(ctx, owner.TenantID)
+			if err != nil || len(placed) != max+1 || !placed[0].SecretGone || !placed[1].SecretGone {
+				t.Fatalf("mailboxes once they are back = %+v, %v; want their %d stopped and the owner's", placed, err, max)
+			}
+			first, second, mine := placed[0], placed[1], placed[2]
+			if err := s.SetAccountSecretWithin(ctx, first.ID, "new", max); err != nil {
+				t.Errorf("a new password while a place is free: %v", err)
+			}
+			err = s.SetAccountSecretWithin(ctx, second.ID, "new", max)
+			const want = "This mailbox stays stopped: your plan allows 2 mailboxes, and 2 others are connected. Ask an Owner of your team for more room."
+			if !errors.Is(err, ErrNoPlace) || !errors.Is(err, ErrMailboxLimit) || err.Error() != want {
+				t.Errorf("a new password with no place = %v, want %q", err, want)
+			}
+			if a, err := s.Account(ctx, second.ID); err != nil || !a.SecretGone {
+				t.Errorf("the refused mailbox = %+v, %v; want it kept without a password", a, err)
+			}
+			// One that runs may change its password whatever the count.
+			if err := s.SetAccountSecretWithin(ctx, first.ID, "newer", 0); err != nil {
+				t.Errorf("a new password for a running mailbox: %v", err)
+			}
+			// Room made, by whatever way, lets it back in.
+			if _, err := s.DeleteAccount(ctx, mine.ID, 30); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetAccountSecretWithin(ctx, second.ID, "new", max); err != nil {
+				t.Errorf("a new password once there is room: %v", err)
 			}
 		})
 	}
+}
+
+// Two people whose sign-ins were deleted come back at once to one place: one of them gets it.
+func TestSetAccountSecretWithinConcurrently(t *testing.T) {
+	s, _ := open(t)
+	ctx := t.Context()
+	signIn := func(sub string) User {
+		u, err := s.SignInIdentity(ctx, Identity{Provider: "workos", Subject: sub, Email: sub + "@example.test", Tenant: "org_team"}, 10, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	box := func(u User, name string) int64 {
+		a, err := s.CreateAccount(ctx, Account{UserID: u.ID, Label: name, Preset: "generic", Host: "imap.test",
+			Port: 993, TLSMode: "implicit", Username: name + "@imap.test"}, "pw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	const max = 3
+	owner := signIn("owner")
+	box(owner, "o1")
+	box(owner, "o2")
+	var back []int64
+	for _, sub := range []string{"ana", "bo"} {
+		u := signIn(sub)
+		back = append(back, box(u, sub+"1"), box(u, sub+"2"))
+		if _, err := s.ForgetIdentity(ctx, "workos", sub, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signIn("ana")
+	signIn("bo")
+	var in, refused atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, id := range back {
+		wg.Go(func() {
+			<-start
+			switch err := s.SetAccountSecretWithin(ctx, id, "new", max); {
+			case err == nil:
+				in.Add(1)
+			case errors.Is(err, ErrNoPlace):
+				refused.Add(1)
+			default:
+				t.Errorf("SetAccountSecretWithin: %v", err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if in.Load() != 1 || refused.Load() != 3 {
+		t.Errorf("%d mailboxes came back and %d were refused, want 1 and 3", in.Load(), refused.Load())
+	}
+}
+
+// Someone who is only leaving (StartLeaving, not yet forgotten) keeps their mailboxes, their
+// passwords and their places: also when the leaving comes to nothing.
+func TestMailboxPlacesOfPeopleLeaving(t *testing.T) {
+	s, _ := open(t)
+	ctx := t.Context()
+	var users []User
+	for _, sub := range []string{"owner", "mate"} {
+		u, err := s.SignInIdentity(ctx, Identity{Provider: "workos", Subject: sub, Email: sub + "@example.test", Tenant: "org_team"}, 10, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		users = append(users, u)
+	}
+	mate := users[1]
+	a, err := s.CreateAccount(ctx, Account{UserID: mate.ID, Label: "m", Preset: "generic", Host: "imap.test",
+		Port: 993, TLSMode: "implicit", Username: "m@imap.test"}, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		placed, err := s.PlacedAccounts(ctx, mate.TenantID)
+		if err != nil || len(placed) != 1 || placed[0].SecretGone {
+			t.Errorf("%s: %+v, %v; want the mailbox as it was", when, placed, err)
+		}
+		if pw, err := s.AccountSecret(ctx, a.ID); err != nil || pw != "pw" {
+			t.Errorf("%s: password %q, %v", when, pw, err)
+		}
+	}
+	l, err := s.StartLeaving(ctx, mate.TenantID, mate.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("leaving")
+	if err := s.StopLeaving(ctx, l); err != nil {
+		t.Fatal(err)
+	}
+	check("stayed")
 }
 
 func TestCreateAccountWithinConcurrently(t *testing.T) {

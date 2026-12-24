@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
+	"github.com/TurtleByte-IN/mailrules/internal/worker"
 )
 
 // fakeTeam is the sign-in service a test's team module talks to: it records what it was
@@ -326,13 +328,127 @@ func TestPlanSeats(t *testing.T) {
 	o.refuse(http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":2}`, http.StatusConflict, "downgrade_refused", "")
 	o.refuse(http.MethodPost, "/api/plan/change", `{"plan":"pro","interval":"month"}`, http.StatusConflict, "downgrade_refused", "")
 	r := o.do(http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":7}`)
-	if r.status != http.StatusBadRequest || r.body.Error.Path != "seats" || r.body.Error.Message != "Choose from 2 to 6 seats." || len(w.fb.changes) != 0 {
+	if r.status != http.StatusBadRequest || r.body.Error.Path != "seats" || r.body.Error.Message != "Choose from 2 to 6 seats. For more, write to support@mailrules.app." || len(w.fb.changes) != 0 {
 		t.Errorf("more seats than the plan sells = %d %s, changes %q", r.status, r.raw, w.fb.changes)
 	}
 	if team := p["plans"].([]any)[2].(map[string]any); team["min_seats"] != float64(2) || team["max_seats"] != float64(6) {
 		t.Errorf("team terms = %v, want 2 to 6 seats", team)
 	}
 	o.call(http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":6}`, http.StatusAccepted)
+}
+
+// A team support gave more seats than the plan sells keeps them when it changes its interval,
+// and is told about its own number of seats, not the plan's.
+func TestSeatsAboveTheMost(t *testing.T) {
+	w := newTeamWorldOf(t, sixSeatModules)
+	o := w.owner
+	if _, _, err := o.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth,
+		Status: store.StatusActive, Record: "sub_t", Seats: 8}, o.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	change := func(plan, interval string, seats int) reply {
+		return o.do(http.MethodPost, "/api/plan/change", fmt.Sprintf(`{"plan":%q,"interval":%q,"seats":%d}`, plan, interval, seats))
+	}
+	for _, n := range []int{7, 9} {
+		if r := change("team", "year", n); r.status != http.StatusBadRequest || r.body.Error.Path != "seats" ||
+			r.body.Error.Message != "Choose from 2 to 6 seats, or keep the 8 you have. For any other number, write to support@mailrules.app." {
+			t.Errorf("%d seats = %d %s", n, r.status, r.raw)
+		}
+	}
+	if len(w.fb.changes) != 0 {
+		t.Fatalf("the billing module was asked %q", w.fb.changes)
+	}
+	w.fb.err = fmt.Errorf("switch: %w", ext.ErrSeatsNotSold)
+	if r := change("team", "year", 8); r.status != http.StatusConflict || r.body.Error.Code != "seats_not_sold" ||
+		r.body.Error.Message != "The billing service can't switch a plan with 8 seats by itself, so nothing was changed. Write to support@mailrules.app to switch and keep your 8 seats." {
+		t.Errorf("seats the billing service does not sell = %d %s", r.status, r.raw)
+	}
+	w.fb.err = nil
+	if r := change("team", "year", 8); r.status != http.StatusAccepted || !strings.HasSuffix(w.fb.changes[len(w.fb.changes)-1], " team year 8") {
+		t.Errorf("the other interval with the seats it has = %d %s, asked %q", r.status, r.raw, w.fb.changes)
+	}
+	// Once the plan is over they are bought anew, as anyone buys them.
+	if _, _, err := o.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, o.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if r := o.do(http.MethodPost, "/api/plan/checkout", `{"plan":"team","interval":"year","seats":8}`); r.status != http.StatusBadRequest ||
+		r.body.Error.Message != "Choose from 2 to 6 seats. For more, write to support@mailrules.app." {
+		t.Errorf("buying more seats than the plan sells = %d %s", r.status, r.raw)
+	}
+}
+
+// Refusing a smaller plan, the Owner is told what they can do about mailboxes that are not
+// theirs, while the plan runs and once it has ended.
+func TestDowngradeNamesWhoCanRemove(t *testing.T) {
+	w := newTeamWorld(t)
+	o := w.owner
+	add := func(b *env, name string) string {
+		a := b.call(http.MethodPost, "/api/accounts", strings.ReplaceAll(accountBody, "me@example.test", name+"@example.test"), http.StatusCreated)["account"].(map[string]any)
+		return "/api/accounts/" + strconv.FormatInt(id(a["id"]), 10)
+	}
+	o.call(http.MethodDelete, "/api/members/"+strconv.FormatInt(w.ids["admin"], 10), "", http.StatusNoContent)
+	mine := []string{add(o, "o1"), add(o, "o2"), add(o, "o3")}
+	add(w.member, "m1")
+	add(w.member, "m2")
+	add(w.member, "m3")
+	const two = `{"plan":"team","interval":"month","seats":2}`
+	refused := func(path, start, end string) {
+		t.Helper()
+		r := o.do(http.MethodPost, path, two)
+		if m := r.body.Error.Message; r.status != http.StatusConflict || r.body.Error.Code != "downgrade_refused" ||
+			!strings.HasPrefix(m, start) || !strings.HasSuffix(m, end) {
+			t.Errorf("%s = %d %s\nwant %q ... %q", path, r.status, r.raw, start, end)
+		}
+	}
+	refused("/api/plan/change", "Team with 2 seats allows 4 mailboxes, and 6 are connected: ",
+		". 2 of them must go first. Remove your own on Mailboxes. Only a teammate can remove theirs, or you can remove the teammate on Members.")
+	o.call(http.MethodDelete, mine[0], "", http.StatusNoContent)
+	if _, _, err := o.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, o.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody but an Owner may remove anything now.
+	refused("/api/plan/checkout", "Team with 2 seats allows 4 mailboxes, and 5 are connected: ",
+		". One of them must go first. Remove your own on Mailboxes. A teammate's goes when you remove the teammate on Members.")
+}
+
+// A member whose sign-in was deleted frees their places. Back within the wait, they have their
+// mailbox again and, with every place taken meanwhile, are told so before any login is tried.
+func TestReturningMemberFindsNoPlace(t *testing.T) {
+	w := newTeamWorld(t) // 3 seats, 2 mailboxes a seat
+	o := w.owner
+	add := func(b *env, name string) string {
+		a := b.call(http.MethodPost, "/api/accounts", strings.ReplaceAll(accountBody, "me@example.test", name+"@example.test"), http.StatusCreated)["account"].(map[string]any)
+		return "/api/accounts/" + strconv.FormatInt(id(a["id"]), 10)
+	}
+	theirs := add(w.member, "m1")
+	if _, err := o.st.ForgetIdentity(t.Context(), testProvider, "user_m", o.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	var mine []string
+	for i := range 6 {
+		mine = append(mine, add(o, fmt.Sprint("o", i)))
+	}
+	o.refuse(http.MethodPost, "/api/accounts", strings.ReplaceAll(accountBody, "me@example.test", "o6@example.test"), http.StatusConflict, "mailbox_limit", "")
+
+	back := o.browser()
+	back.teamSignIn("user_m", "member@team.test")
+	if a := back.call(http.MethodGet, theirs, "", http.StatusOK)["account"].(map[string]any); a["status"] != worker.StatusAuthFailed {
+		t.Errorf("their mailbox once back = %v, want it there and stopped", a)
+	}
+	logins := o.logins.Load()
+	r := back.do(http.MethodPatch, theirs, `{"password":"app-password-5678","label":"Renamed"}`)
+	if want := "This mailbox stays stopped: your plan allows 6 mailboxes, and 6 others are connected. Ask an Owner of your team for more room."; r.status != http.StatusConflict ||
+		r.body.Error.Code != "mailbox_limit" || r.body.Error.Path != "password" || r.body.Error.Message != want {
+		t.Errorf("a new password with no place = %d %s, want %q", r.status, r.raw, want)
+	}
+	if a := back.call(http.MethodGet, theirs, "", http.StatusOK)["account"].(map[string]any); a["status"] != worker.StatusAuthFailed || a["label"] == "Renamed" {
+		t.Errorf("after the refusal = %v, want nothing changed", a)
+	}
+	if n := o.logins.Load(); n != logins {
+		t.Errorf("%d logins for a refused password", n-logins)
+	}
+	o.call(http.MethodDelete, mine[0], "", http.StatusNoContent)
+	back.call(http.MethodPatch, theirs, `{"password":"app-password-5678"}`, http.StatusOK)
 }
 
 // A team with the most seats its plan sells cannot grow: an invitation is refused with what
