@@ -448,3 +448,72 @@ func TestUnreadableMarkRefusesTheTeamsChanges(t *testing.T) {
 		t.Errorf("once the mark is gone, the invitation still waits: %v", err)
 	}
 }
+
+// The sign-in module asks before it deletes an organisation, or puts someone back into it.
+func TestPeopleLeaving(t *testing.T) {
+	tm, second, admin, member := leavingTeam(t)
+	s, ctx := tm.s, t.Context()
+	subject := func(u User) string {
+		t.Helper()
+		id, err := s.UserIdentity(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id.Subject
+	}
+	provider, org, err := s.TenantOrganisation(ctx, tm.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.SignInIdentity(ctx, Identity{Provider: provider, Subject: "other", Email: "other@example.com", Tenant: "org_other"}, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartLeaving(ctx, other.TenantID, other.ID, 200); err != nil {
+		t.Fatal(err)
+	}
+	want := func(when, provider, org string, want ...string) {
+		t.Helper()
+		got, err := s.PeopleLeaving(ctx, provider, org)
+		slices.Sort(got)
+		slices.Sort(want)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, %v; want %q", when, got, err, want)
+		}
+	}
+	want("nobody leaves", provider, org)
+	removal, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartLeaving(ctx, tm.tenant, admin.ID, 200); err != nil {
+		t.Fatal(err)
+	}
+	both := []string{subject(second), subject(admin)}
+	want("under way", provider, org, both...)
+	if err := s.AskLeavingAt(ctx, removal, 1<<40); err != nil {
+		t.Fatal(err)
+	}
+	want("not settled", provider, org, both...)
+	want("an organisation nobody has", provider, "org_none")
+	want("another service's", "elsewhere", org)
+	if err := s.StopLeaving(ctx, removal); err != nil {
+		t.Fatal(err)
+	}
+	want("one stays", provider, org, subject(admin))
+	if _, err := s.ForgetIdentity(ctx, provider, subject(admin), 300); err != nil {
+		t.Fatal(err)
+	}
+	want("the other is forgotten", provider, org)
+
+	if _, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, member.ID, 300); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET value = 'odd' WHERE tenant_id = ? AND key LIKE 'leaving.%'`, tm.tenant); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.PeopleLeaving(ctx, provider, org); err == nil {
+		t.Errorf("a mark that cannot be read: %q, want an error", got)
+	}
+	want("the other team still answers", provider, "org_other", "other")
+}
