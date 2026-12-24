@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatch } from '../lib/api/events';
 import type { PlanInfo } from '../lib/api/plan';
-import { fullDay } from '../lib/format';
+import { day as shortDay, fullDay } from '../lib/format';
 import { error, serve } from '../lib/state/activity.fixtures';
 import { auth } from '../lib/state/auth.svelte';
 import { limits } from '../lib/state/limits.svelte';
@@ -78,6 +78,24 @@ it('in the trial, says how many days are left and offers each plan to choose, pr
   await fireEvent.click(screen.getByRole('button', { name: 'Yearly' }));
   expect(personal.textContent).toContain('$50 a year');
   expect((await card('Pro')).textContent).toContain('$100 a year');
+});
+
+it('says on the Personal card, and only in the trial, that the trial has its limits', async () => {
+  daemon(() => info());
+  const { unmount } = render(Plan);
+  const personal = await card('Personal');
+  expect(within(personal).getByText('Your trial')).toBeTruthy();
+  expect(within(personal).getByText(`Your free trial has these limits. Choose Personal to keep them after ${shortDay(trialEnd)}.`)).toBeTruthy();
+  expect((await card('Pro')).textContent).not.toMatch(/Your (free )?trial/);
+  unmount();
+
+  for (const over of [pro(), pro({ plan: 'personal' }), info({ plan: 'ended', ended_at: trialEnd, trial_days_left: null })]) {
+    plan.value = null;
+    daemon(() => over);
+    const { unmount } = render(Plan);
+    expect((await card('Personal')).textContent).not.toMatch(/Your (free )?trial/);
+    unmount();
+  }
 });
 
 it('marks the current plan at its interval only', async () => {
