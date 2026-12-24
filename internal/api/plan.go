@@ -641,6 +641,10 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
 		return
 	}
+	if err := s.store.ExpireInvitations(ctx, tenantID, s.now().Unix()); err != nil { // the seats they freed are waiting too
+		internalError(w, r, err)
+		return
+	}
 	waiting, err := s.store.SeatCheck(ctx, tenantID) // before the count: a seat freed after it stays queued
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		internalError(w, r, err)

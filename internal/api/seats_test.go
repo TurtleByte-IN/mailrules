@@ -612,10 +612,22 @@ func TestKeptSeatsAreThoseOfTheTurn(t *testing.T) {
 
 // A team on 8 seats where the plan sells 6 keeps them at the other interval while a freed seat
 // still waits to be given back: it could not choose 8 again, so they are not lowered for that seat,
-// but are for one freed later (MAI-420). Seats it could choose again go back as ever.
+// but are for one freed later (MAI-420). Seats it could choose again, up to the most the plan sells,
+// go back as ever. A seat is freed by a member who leaves while the billing service is out of reach,
+// or by an invitation that expired, which only the hourly clean-up may notice after the change.
 func TestKeptSeatsOutliveASeatFreedBefore(t *testing.T) {
-	for _, c := range []struct{ seats, after int }{{8, 8}, {4, 2}} {
-		t.Run(strconv.Itoa(c.seats), func(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		seats, after int
+		expired      bool
+	}{
+		{"more than are sold, someone left", 8, 8, false},
+		{"the most sold, someone left", 6, 2, false},
+		{"fewer, someone left", 4, 2, false},
+		{"more than are sold, an invitation expired", 8, 8, true},
+		{"the most sold, an invitation expired", 6, 3, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			svc := &seatService{plan: store.PlanTeam, interval: store.IntervalMonth, seats: 3}
 			w := seatWorld{svc: svc, teamWorld: newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 				ms := sixSeatModules(ft, fb)
@@ -624,18 +636,31 @@ func TestKeptSeatsOutliveASeatFreedBefore(t *testing.T) {
 			})}
 			svc.set(func(s *seatService) { s.seats = c.seats })
 			w.report(t)
-			svc.set(func(s *seatService) { s.err = errLost })
-			w.remove("member")
-			w.tryLower(t)
-			svc.set(func(s *seatService) { s.err = nil })
+			if c.expired {
+				if r := w.invite("d"); r.status != http.StatusCreated {
+					t.Fatalf("invitation = %d %s", r.status, r.raw)
+				}
+				w.owner.ck.t = w.owner.ck.t.Add((store.InvitationDays*24 + 1) * time.Hour)
+			} else {
+				svc.set(func(s *seatService) { s.err = errLost })
+				w.remove("member")
+				w.tryLower(t)
+				svc.set(func(s *seatService) { s.err = nil })
+			}
 			if r := w.switchTo(`{"plan":"team","interval":"year","seats":` + strconv.Itoa(c.seats) + `}`); r.status != http.StatusAccepted {
 				t.Fatalf("keeping %d seats = %d %s", c.seats, r.status, r.raw)
+			}
+			if _, _, err := w.owner.st.Retain(t.Context(), w.tenant, w.owner.ck.t.Unix(), 30); err != nil {
+				t.Fatal(err)
 			}
 			w.seatWorker(t)
 			if _, paid := svc.stands(); paid != c.after {
 				t.Errorf("%d seats paid for after the seat worker, want %d", paid, c.after)
 			}
 			w.report(t)
+			if c.expired {
+				w.remove("member")
+			}
 			w.remove("admin")
 			w.seatWorker(t)
 			if _, paid := svc.stands(); paid != 2 {
