@@ -80,7 +80,7 @@ var migrated = sync.OnceValues(func() (file []byte, err error) {
 	if err := errors.Join(store.Migrate(ctx, db), db.Close()); err != nil { // closing puts the WAL into the file
 		return nil, err
 	}
-	return os.ReadFile(filepath.Join(dir, "mailrules.db"))
+	return fs.ReadFile(os.DirFS(dir), "mailrules.db")
 })
 
 // place puts a copy of migrated in the data directory dir, unless it has a database already.
