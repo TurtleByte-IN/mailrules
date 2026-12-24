@@ -609,6 +609,17 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"checkout": json.RawMessage(checkout), "script": s.billing().Script})
 }
 
+// ownerNow reports whether v is an Owner of their team at this moment, not when the request came.
+func (s *server) ownerNow(ctx context.Context, v store.Viewer) (bool, error) {
+	members, err := s.store.Members(ctx, v.TenantID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(members, func(m store.Member) bool {
+		return m.UserID == v.UserID && m.Role == store.RoleOwner
+	}), nil
+}
+
 func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	var asked choiceAsked
 	if !readJSON(w, r, &asked) { // before the turn: a slow browser must not hold it
@@ -622,6 +633,14 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
+	// The one before may have waited long for the billing service: whoever asked may be no Owner now.
+	if owner, err := s.ownerNow(ctx, viewer(r)); err != nil {
+		internalError(w, r, err)
+		return
+	} else if !owner {
+		roleRequired(w, store.RoleOwner, toManagePlan)
+		return
+	}
 	p, ok := s.currentPlan(w, r)
 	if !ok {
 		return
