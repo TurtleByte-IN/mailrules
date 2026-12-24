@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -110,6 +111,38 @@ func TestSignInAsTheOnlyOwnerGoes(t *testing.T) {
 				t.Errorf("signing in again = %+v, %v, want the same owner", again, err)
 			}
 		})
+	}
+}
+
+// Someone being removed signs in under another organisation while it is not known whether the
+// sign-in service has let go of them (MAI-428): they are to try again, not to use the team's.
+func TestSignInElsewhereWhileLeaving(t *testing.T) {
+	tm, second, _, _ := leavingTeam(t)
+	s, ctx := tm.s, t.Context()
+	elsewhere := func(sub string) (User, error) {
+		return s.SignInIdentity(ctx, identity(sub, sub+"@team.test", "org_"+sub), 201, nil)
+	}
+	l, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := elsewhere("user_second"); !errors.Is(err, ErrStillLeaving) {
+		t.Errorf("while they are leaving = %v, want ErrStillLeaving", err)
+	}
+	if _, err := elsewhere("user_member"); !errors.Is(err, ErrTenantMismatch) {
+		t.Errorf("someone else of the team = %v, want ErrTenantMismatch", err)
+	}
+	if err := s.StopLeaving(ctx, l); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := elsewhere("user_second"); !errors.Is(err, ErrTenantMismatch) {
+		t.Errorf("they stay = %v, want ErrTenantMismatch", err)
+	}
+	if _, err := s.RemoveMember(ctx, "workos", "user_second", 202); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := elsewhere("user_second"); err != nil || u.TenantID == tm.tenant || u.Role != RoleOwner {
+		t.Errorf("once they are gone = %+v, %v, want a team of their own", u, err)
 	}
 }
 

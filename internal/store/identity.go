@@ -11,6 +11,10 @@ var (
 	// ErrTenantMismatch is a returning identity that arrived under a different organisation
 	// than the one it signed up with.
 	ErrTenantMismatch = errors.New("identity belongs to another tenant")
+	// ErrStillLeaving is ErrTenantMismatch for someone who is leaving the team they are in,
+	// while it is not known yet whether the sign-in service has let go of them. It is minutes
+	// until it is, when the service answers.
+	ErrStillLeaving = errors.New("the person's removal from their team is not finished")
 	// ErrEmailInUse is an email another user already has.
 	ErrEmailInUse = errors.New("email in use by another user")
 	// ErrRemovedMember is a person removed from a team (RemoveMember) signing in under its
@@ -31,7 +35,7 @@ type Identity struct {
 // removal called off. One whose person deleted their own account, or was removed from
 // their team, is no longer known (DeleteOwnAccount, RemoveMember), so it gets a new user. It
 // fails, changing nothing, with ErrTenantMismatch when a known identity's user is in another
-// tenant, and with ErrEmailInUse when another user has the email. A new tenant gets its data
+// tenant (ErrStillLeaving while they are leaving that one), and with ErrEmailInUse when another user has the email. A new tenant gets its data
 // key at once, wrapped by the store's key provider (when it has one): a provider that cannot
 // answer fails the sign-in with crypto.ErrKeyUnavailable, and no tenant is made.
 //
@@ -90,7 +94,7 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	}
 	known := userTenant != 0
 	if known && userTenant != tenantID {
-		return SignedIn{}, ErrTenantMismatch
+		return SignedIn{}, s.mismatch(ctx, tx, id, userTenant)
 	}
 	var (
 		u         User
@@ -181,6 +185,30 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 	}
 	return SignedIn{User: u, NewUser: !known, NewTenant: newTenant}, nil
+}
+
+// mismatch is why, in tx, id's person may not sign in under another organisation than tenantID's,
+// where their user is: ErrStillLeaving, ErrTenantMismatch, or errMoved when they are gone from there
+// by now.
+func (s *Store) mismatch(ctx context.Context, tx *txn, id Identity, tenantID int64) error {
+	if err := tx.scope(ctx, tenantID, false); err != nil {
+		return fmt.Errorf("sign in identity: %w", err)
+	}
+	userID, _, err := identityUser(ctx, tx, id.Provider, id.Subject)
+	if errors.Is(err, ErrNotFound) {
+		return errMoved
+	}
+	if err != nil {
+		return fmt.Errorf("sign in identity: find user: %w", err)
+	}
+	t, _, err := members(ctx, tx, tenantID)
+	if err != nil {
+		return fmt.Errorf("sign in identity: %w", err)
+	}
+	if m, _ := t.find(userID); m.leaving {
+		return ErrStillLeaving
+	}
+	return ErrTenantMismatch
 }
 
 // unmoved is errMoved unless id's tenant and user are still those of tenantID and userTenant, read
