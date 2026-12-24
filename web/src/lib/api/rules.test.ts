@@ -94,7 +94,7 @@ it('throws the error a streamed test carries when it fails midway', async () => 
 it.each([
   [409, 'no_composer_model', true],
   [409, 'account_offline', true],
-  [502, 'model_error', false],
+  [503, 'model_error', false],
 ])('a test answered %i %s is shown in place of the result: %s', async (status, code, inline) => {
   respond(status, JSON.stringify({ error: { code, message: 'Why.' } }));
   expect(testRefused(await test({ account_id: 1, limit: 200 }).catch((e) => e))).toBe(inline);

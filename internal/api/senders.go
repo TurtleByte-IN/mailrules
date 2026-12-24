@@ -260,7 +260,7 @@ func (s *server) handleSenderUnsubscribe(w http.ResponseWriter, r *http.Request)
 		done++
 	}
 	if failure != "" {
-		writeError(w, http.StatusBadGateway, "unsubscribe_failed", failure, "")
+		writeError(w, statusUpstream, "unsubscribe_failed", failure, "")
 		return
 	}
 	sender, err := s.sender(ctx, v, value)

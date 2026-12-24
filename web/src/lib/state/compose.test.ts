@@ -137,8 +137,8 @@ it('keeps the daemon\'s sentence when there is no model to compose with, and wha
 it.each<[string, string, () => Promise<unknown>]>([
   ['model_error', 'POST /api/rules/compose', optimize],
   ['mailbox_error', 'POST /api/rules/batch', saveAll],
-])('flashes a 502 %s and keeps the text and drafts', async (code, route, action) => {
-  serve({ [route]: [502, { error: { code, message: 'The other end did not answer.' } }] });
+])('flashes a 503 %s and keeps the text and drafts', async (code, route, action) => {
+  serve({ [route]: [503, { error: { code, message: 'The other end did not answer.' } }] });
   compose.text = 'Archive LinkedIn';
   compose.drafts = [{ ...draft('LinkedIn'), rejected: false }];
   await action();
@@ -165,8 +165,8 @@ it('adds the named templates as rules, skipping names already taken', async () =
 
 it('lets addTemplatesByName fail to its caller, and flashes the failure from the gallery button', async () => {
   const refused = { error: { code: 'mailbox_error', message: 'The folder Travel could not be created. Nothing was saved.' } };
-  serve({ 'GET /api/templates': [200, { items: [template('Travel')] }], 'POST /api/rules/batch': [502, refused] });
-  await expect(addTemplatesByName(['Travel'])).rejects.toMatchObject({ status: 502, code: 'mailbox_error' });
+  serve({ 'GET /api/templates': [200, { items: [template('Travel')] }], 'POST /api/rules/batch': [503, refused] });
+  await expect(addTemplatesByName(['Travel'])).rejects.toMatchObject({ status: 503, code: 'mailbox_error' });
   expect(toast.text).toBe('');
 
   await addTemplate(compose.templates[0]);

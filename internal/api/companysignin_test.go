@@ -306,12 +306,12 @@ func TestCompanySignInPortal(t *testing.T) {
 	}
 	w.admin.refuse(http.MethodPost, "/api/company-sign-in/portal", `{"intent":"dsync"}`, http.StatusBadRequest, "invalid_input", "intent")
 
-	// A module that fails, or reports a state it should not, is a 502; nothing is audited.
+	// A module that fails, or reports a state it should not, is a 503; nothing is audited.
 	fp.err = errors.New("workos down")
-	w.admin.refuse(http.MethodPost, "/api/company-sign-in/portal", sso, http.StatusBadGateway, "sign_in_error", "")
-	w.admin.refuse(http.MethodGet, "/api/company-sign-in", "", http.StatusBadGateway, "sign_in_error", "")
+	w.admin.refuse(http.MethodPost, "/api/company-sign-in/portal", sso, statusUpstream, "sign_in_error", "")
+	w.admin.refuse(http.MethodGet, "/api/company-sign-in", "", statusUpstream, "sign_in_error", "")
 	fp.err, fp.state = nil, "validating"
-	w.admin.refuse(http.MethodGet, "/api/company-sign-in", "", http.StatusBadGateway, "sign_in_error", "")
+	w.admin.refuse(http.MethodGet, "/api/company-sign-in", "", statusUpstream, "sign_in_error", "")
 
 	csv := string(w.owner.do(http.MethodGet, "/api/audit", "").raw)
 	for _, want := range []string{

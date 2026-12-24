@@ -433,7 +433,7 @@ func TestSeatsBoughtAheadStay(t *testing.T) {
 	t.Run("the answer to a purchase is lost", func(t *testing.T) {
 		w := newSeatWorld(t)
 		w.svc.set(func(s *seatService) { s.lost = true })
-		if r := w.invite("fourth"); r.status != http.StatusBadGateway || !strings.Contains(r.body.Error.Message, "nobody was invited") {
+		if r := w.invite("fourth"); r.status != statusUpstream || !strings.Contains(r.body.Error.Message, "nobody was invited") {
 			t.Fatalf("invitation = %d %s", r.status, r.raw)
 		}
 		w.svc.set(func(s *seatService) { s.lost = false })
@@ -813,13 +813,13 @@ func TestInvitationWhileBillingIsOutOfReach(t *testing.T) {
 			}
 			w.remove("member")
 		}, http.StatusCreated, 4},
-		{"every seat taken", func(*testing.T, seatWorld) {}, http.StatusBadGateway, 3},
-		{"a freed seat was given back, and not reported", func(t *testing.T, w seatWorld) { w.remove("member"); w.seatWorker(t) }, http.StatusBadGateway, 2},
+		{"every seat taken", func(*testing.T, seatWorld) {}, statusUpstream, 3},
+		{"a freed seat was given back, and not reported", func(t *testing.T, w seatWorld) { w.remove("member"); w.seatWorker(t) }, statusUpstream, 2},
 		{"fewer seats reported since", func(t *testing.T, w seatWorld) {
 			w.switchTo(`{"plan":"team","interval":"month","seats":8}`)
 			w.svc.set(func(s *seatService) { s.seats = 3 })
 			w.reportAt(t, w.owner.ck.t.Add(time.Second))
-		}, http.StatusBadGateway, 3},
+		}, statusUpstream, 3},
 		// The Owner's change to 2 seats was made and its answer lost: nobody could know that the
 		// invitation needs a seat. The worker adds it.
 		{"fewer seats than anyone knows", func(t *testing.T, w seatWorld) {
@@ -946,7 +946,7 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 	}
 	for _, refusal := range []error{ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
 		w.svc.set(func(s *seatService) { s.err = refusal })
-		invited(w.owner, http.StatusBadGateway, "billing_error", "")
+		invited(w.owner, statusUpstream, "billing_error", "")
 		waits(false, "nothing was bought")
 	}
 
@@ -960,7 +960,7 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 		if errors.Is(refusal, ext.ErrPaymentDeclined) {
 			invited(w.owner, http.StatusConflict, "payment_due", owner)
 		} else {
-			invited(w.owner, http.StatusBadGateway, "billing_error", "")
+			invited(w.owner, statusUpstream, "billing_error", "")
 		}
 		waits(false, "a clear refusal")
 	}
@@ -1065,7 +1065,7 @@ func TestSeatsChosenOutliveALostAnswer(t *testing.T) {
 			if r := w.invite("d"); r.status != http.StatusCreated {
 				t.Errorf("the invitation the seats cover = %d %s", r.status, r.raw)
 			}
-			if r := w.invite("e"); r.status != http.StatusBadGateway {
+			if r := w.invite("e"); r.status != http.StatusServiceUnavailable {
 				t.Errorf("the invitation that needs one more = %d %s", r.status, r.raw)
 			}
 			w.svc.set(func(s *seatService) { s.err = nil })
@@ -1482,8 +1482,8 @@ func TestRoleLostWhileASeatIsNotSold(t *testing.T) {
 		}
 	})
 	body := `{"email":"fourth@team.test","role":"member"}`
-	if r := w.admin.do(http.MethodPost, "/api/invitations", body); r.status != http.StatusBadGateway || r.body.Error.Code != "billing_error" {
-		t.Errorf("invitation = %d %s, want 502 billing_error", r.status, r.raw)
+	if r := w.admin.do(http.MethodPost, "/api/invitations", body); r.status != statusUpstream || r.body.Error.Code != "billing_error" {
+		t.Errorf("invitation = %d %s, want 503 billing_error", r.status, r.raw)
 	}
 	if _, err := w.owner.st.SeatCheck(t.Context(), w.tenant); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a seat check is queued (%v), want none", err)

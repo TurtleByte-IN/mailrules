@@ -526,12 +526,6 @@ func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choi
 	return true
 }
 
-// statusBillingFailed is the status of billingFailed's billing_error. It is not 502 or 504: Cloudflare,
-// in front of the hosted build, probably replaces the body of those with a page of its own, so
-// that the message never reaches the browser (MAI-299). Its docs disagree on that (their pages
-// "Error 502 or 504" and "Error responses"), and nobody has seen it happen here.
-const statusBillingFailed = http.StatusServiceUnavailable
-
 // changeFailed is what billingFailed says of a change that did not go through. It may have:
 // the service can fail to answer after it made the change, and asking again is safe.
 const changeFailed = "The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing."
@@ -553,7 +547,7 @@ func billingFailed(w http.ResponseWriter, r *http.Request, what, message string,
 		writeError(w, http.StatusConflict, "payment_due", paymentFailed, "")
 	default:
 		slog.ErrorContext(r.Context(), "billing failed", "what", what, "error", err.Error())
-		writeError(w, statusBillingFailed, "billing_error", message, "")
+		writeError(w, statusUpstream, "billing_error", message, "")
 	}
 }
 

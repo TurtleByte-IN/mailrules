@@ -170,12 +170,12 @@ func TestModuleHost(t *testing.T) {
 		}
 	}
 
-	// A model that fails: 502 model_error as plain JSON, the workspace sentence as JSON or
+	// A model that fails: 503 model_error as plain JSON, the workspace sentence as JSON or
 	// as the stream's error event.
 	e.gen = &models.Fake{GenerateFunc: func(string, string, json.RawMessage, any) (models.Usage, error) {
 		return models.Usage{}, &models.StatusError{Provider: "anthropic", Code: http.StatusServiceUnavailable}
 	}}
-	e.refuse(http.MethodPost, "/api/rules/suggest", `{"account_id":1}`, http.StatusBadGateway, "model_error", "")
+	e.refuse(http.MethodPost, "/api/rules/suggest", `{"account_id":1}`, statusUpstream, "model_error", "")
 	refused := fmt.Errorf("composer anthropic: %w", &models.StatusError{Provider: "anthropic", Code: http.StatusBadRequest,
 		Type: "invalid_request_error", Detail: anthropictest.WorkspaceNeeded})
 	e.gen = &models.Fake{GenerateFunc: func(string, string, json.RawMessage, any) (models.Usage, error) { return models.Usage{}, refused }}
