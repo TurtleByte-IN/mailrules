@@ -397,6 +397,57 @@ func TestTheLimitOnTypedModelsIsOnLines(t *testing.T) {
 		if operator && most < 30 || !operator && most != typedLines {
 			t.Errorf("operator's %t: %d lines in one hour", operator, most)
 		}
+		if last := at[len(at)-1]; now.Sub(last) > 2*FailureEvery { // the limit is an hour's, not a day's
+			t.Errorf("operator's %t: no line in the last %s of the day", operator, now.Sub(last))
+		}
+	}
+}
+
+// Each provider, role and cause has a limit of its own: one that is used up hides no other.
+func TestTheLimitOnTypedModelsIsNotShared(t *testing.T) {
+	lines := errorLines(t)
+	f, now, want := &Failures{}, time.Unix(1_800_000_000, 0), 0
+	for _, of := range []struct {
+		provider string
+		fallback bool
+		code     int
+	}{{"cloudflare", false, 401}, {"openai", false, 401}, {"cloudflare", true, 401}, {"cloudflare", false, 404}} {
+		for m := range typedLines + 1 {
+			asked := models.Asked{Decider: "clef", Provider: of.provider, Model: fmt.Sprint(m), Fallback: of.fallback}
+			f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(of.code)}, false, now)
+		}
+		want += typedLines
+		if n := len(lines()); n != want {
+			t.Errorf("%+v: %d lines so far, want %d", of, n, want)
+		}
+	}
+}
+
+// A model that kept failing on and off gets its lines further and further apart. After an hour
+// without a failure that starts afresh.
+func TestTheWaitStartsAfreshAfterAnHourWell(t *testing.T) {
+	lines := errorLines(t)
+	asked := models.Asked{Decider: "clef", Provider: "cloudflare", Model: "clef", OperatorModel: true}
+	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+	// told is how many lines three failures get, each 11 minutes after an answer.
+	told := func() int {
+		before := len(lines())
+		for range 3 {
+			f.answered(asked, now)
+			now = now.Add(11 * time.Minute)
+			f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(401)}, false, now)
+		}
+		return len(lines()) - before
+	}
+	for range 7 {
+		told()
+	}
+	if n := told(); n > 1 {
+		t.Errorf("%d lines in half an hour after hours of failing on and off", n)
+	}
+	now = now.Add(2 * time.Hour)
+	if n := told(); n != 2 {
+		t.Errorf("%d lines in half an hour after two hours well, want 2", n)
 	}
 }
 
