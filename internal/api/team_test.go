@@ -364,6 +364,7 @@ func TestSeatsAboveTheMost(t *testing.T) {
 		r.body.Error.Code != "seat_limit" || r.body.Error.Message != want {
 		t.Errorf("invitation past its seats = %d %s, want %q", r.status, r.raw, want)
 	}
+	asked := len(w.fb.changes)
 	change := func(plan, interval string, seats int) reply {
 		return o.do(http.MethodPost, "/api/plan/change", fmt.Sprintf(`{"plan":%q,"interval":%q,"seats":%d}`, plan, interval, seats))
 	}
@@ -373,8 +374,8 @@ func TestSeatsAboveTheMost(t *testing.T) {
 			t.Errorf("%d seats = %d %s", n, r.status, r.raw)
 		}
 	}
-	if len(w.fb.changes) != 0 {
-		t.Fatalf("the billing module was asked %q", w.fb.changes)
+	if len(w.fb.changes) != asked {
+		t.Fatalf("the billing module was asked %q", w.fb.changes[asked:])
 	}
 	w.fb.err = fmt.Errorf("switch: %w", ext.ErrSeatsNotSold)
 	if r := change("team", "year", 8); r.status != http.StatusConflict || r.body.Error.Code != "seats_not_sold" ||
