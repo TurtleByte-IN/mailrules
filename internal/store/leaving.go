@@ -337,6 +337,41 @@ func (s *Store) UnsettledLeavings(ctx context.Context, now int64) (due []Leaving
 	return due, unreadable, nil
 }
 
+// PeopleLeaving lists the subjects of the identities marked as leaving in the tenant of the
+// provider's organisation, whether they are being removed or delete their own account: nobody
+// when no tenant has it. A mark that cannot be read is an error, as anyone may be meant.
+func (s *Store) PeopleLeaving(ctx context.Context, provider, organisation string) ([]string, error) {
+	tenantID, err := s.findTenant(ctx, s.db, ofExternal, provider, organisation)
+	if err != nil {
+		return nil, fmt.Errorf("list people leaving: find tenant: %w", err)
+	}
+	if tenantID == 0 {
+		return nil, nil
+	}
+	ctx = WithTenant(ctx, tenantID)
+	marks, unreadable, err := leavings(ctx, s.db, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list people leaving: %w", err)
+	}
+	if len(unreadable) > 0 {
+		return nil, fmt.Errorf("list people leaving: %w", unreadable[0])
+	}
+	var subjects []string
+	for _, l := range marks {
+		id, err := s.UserIdentity(ctx, l.UserID)
+		if errors.Is(err, ErrNotFound) {
+			continue // forgotten meanwhile
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list people leaving: %w", err)
+		}
+		if id.Provider == provider {
+			subjects = append(subjects, id.Subject)
+		}
+	}
+	return subjects, nil
+}
+
 // AskLeavingAt keeps the mark, for the sign-in service to be asked about from at.
 func (s *Store) AskLeavingAt(ctx context.Context, l Leaving, at int64) error {
 	l.askAt = at

@@ -277,6 +277,17 @@ func (h host) ForgetIdentity(ctx context.Context, provider, subject string) erro
 	return h.s.forgetIdentity(ctx, provider, subject, h.s.store.ForgetIdentity)
 }
 
+// PeopleLeaving lists who is being removed or deletes their own account in the tenant of the
+// organisation (ext.Host).
+func (h host) PeopleLeaving(ctx context.Context, provider, organisation string) ([]string, error) {
+	return h.s.store.PeopleLeaving(ctx, provider, organisation)
+}
+
+// RemovedMember reports whether the team of id.Tenant removed them for good (ext.Host).
+func (h host) RemovedMember(ctx context.Context, id ext.Identity) (bool, error) {
+	return h.s.store.RemovedMember(ctx, store.Identity{Provider: id.Provider, Subject: id.Subject, Email: id.Email, Tenant: id.Tenant}, h.s.now().Unix())
+}
+
 // forgetIdentity forgets a person with forget: store.ForgetIdentity for one the sign-in
 // service deleted, store.DeleteOwnAccount for one who deleted their own account. The
 // person's mailboxes are stopped first, so nothing is logged in to them when their secrets

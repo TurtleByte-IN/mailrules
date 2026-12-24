@@ -1659,6 +1659,21 @@ type Host interface {
 	// the data is removed (Billing.End). Signing in again before that has the plan go on, as far as
 	// it can (PlanEnd.CameBack).
 	ForgetIdentity(ctx context.Context, provider, subject string) error
+	// PeopleLeaving lists the subjects of the people whose removal from the tenant of the
+	// provider's organisation, or whose deletion of their own account there, is not finished:
+	// it is under way, or the service has not said yet what became of it (Team.MemberRemoved,
+	// Module.IdentityDeleted). The organisation is what proves the service's answer about
+	// them, so a module keeps it at the service while anyone else is listed, and does not
+	// put someone listed back into it when they sign in (MAI-434, MAI-431). Nobody is listed
+	// for an organisation no tenant has. On an error anyone may be leaving. ctx need not be a
+	// request's.
+	PeopleLeaving(ctx context.Context, provider, organisation string) (subjects []string, err error)
+	// RemovedMember reports whether the team of id.Tenant removed them, that is finished, and
+	// no invitation waits for id.Email, so that SignIn would refuse them there; also when they
+	// have an account in another team by now. A module asks before it puts someone into an
+	// organisation the service has for them, which may be the team they made and were removed
+	// from: they get one of their own instead (MAI-436). It changes nothing.
+	RemovedMember(ctx context.Context, id Identity) (bool, error)
 
 	// SignInFailed sends the browser back to the sign-in screen with code, one of the
 	// SignIn* codes (303 to /?signin_error=<code>).

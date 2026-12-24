@@ -213,9 +213,24 @@ While `mailrules migrate` runs, copies of the previous version that are already 
 
 Four database functions work across teams, such as the one that finds the team an email address belongs to at sign-in. Schema version 38 closes them to everyone but `mailrules_app` and `mailrules_worker`. Before that, every login that could connect to the database could call them, unless a superuser had run the migrations. Version 38 does not take back a right to call them that someone gave another login directly: `\df+ mailrules_*` in `psql` lists who has one.
 
+### Going back: the order of the steps
+
+No `mailrules` command undoes a migration, and a version does not start on a database from a newer one. To go back to an earlier version, do this, in this order:
+
+1. While the newer version still serves, settle [the removals of members](#going-back-while-a-members-removal-is-unsettled) that are under way. The version you go back to may not be able to.
+2. Stop every copy of the newer version, and look once more for such removals.
+3. Take the schema back, one version at a time, from the one the database is at to the one the earlier version was built for: [from 42](#going-back-from-schema-version-42), [from 41](#going-back-from-schema-version-41), [from 40](#going-back-from-schema-version-40), [from 39](#going-back-from-schema-version-39), [from 38](#going-back-from-schema-version-38), [from 37](#going-back-from-schema-version-37). One backup before the first of them is enough. Leave out this step when the two versions have the same schema.
+4. Start the earlier version. If the schema is still too new for it, it stops with a message that names both versions.
+
+TurtleByte's hosted build 0.2.20 was built for schema 39. Back to it from a database at 41 there are two steps on the schema, the one from 41 and then the one from 40.
+
+Keep every copy of the newer version stopped from step 2 on. Where every start migrates first, as in the hosted service, one that starts again brings the newer schema back.
+
 ### Going back while a member's removal is unsettled
 
-A newer version finishes a removal, or an account deletion, that the sign-in service did not confirm. Until it has, it keeps a mark in the `settings` table (a key that begins with `leaving.`) that versions before it cannot read. The schema version does not show it: a version that uses these marks can be at schema 39, 40, 41 or 42, and taking the schema back does not clear them. So the previous version starts and says nothing. Settle them first, then take the schema back if the previous version needs that, as in the sections below. For a team with such a mark it then fails to remove a member, to change a role, to let a member delete their account, and to send the emails about the plan's end, whose later deletions wait too. Signing in, invitations and sorting go on, and so do other teams. It stays that way until the mark is cleared or the newer version is back. A self-hosted MailRules has no sign-in service and never has a mark.
+A newer version finishes a removal, or an account deletion, that the sign-in service did not confirm. Until it has, it keeps a mark in the `settings` table (a key that begins with `leaving.`) that versions before it cannot read. The marks came without a migration: the version just before them has the same schema, 39, so it starts and says nothing. For a team with such a mark it then fails to remove a member, to change a role, to let a member delete their account, and to send the emails about the plan's end, whose later deletions wait too. Signing in, invitations and sorting go on, and so do other teams. It stays that way until the mark is cleared or the newer version is back. A self-hosted MailRules has no sign-in service and never has a mark.
+
+**TurtleByte's hosted build, going back to 0.2.20.** That version reads the marks, but the marks must be settled before you go back to it too: do steps 1 to 3 below, and do not clear marks as in step 4. Its job that tidies up after deleted accounts does not look at the marks. When the person a team's organisation was made for has deleted their account and nobody else is in it at the sign-in service, that job deletes the organisation about 70 minutes after the start, though another person's removal still needs it as proof. That removal then never settles. If you have to go back with marks left, version 0.2.20 settles them itself as soon as the sign-in service answers; if it has not within the hour, stop it, run `mailrules migrate` with the newer version and start that again. An organisation whose external id the newer version changed (it begins with `was:`) is safe both ways: 0.2.20 leaves it alone, and the newer version deletes it later, when it is due.
 
 1. While the newer version serves, see whether there are marks. This changes nothing. Run it as a login that bypasses row security, such as the one for the backup [below](#going-back-from-schema-version-39); any other gets an error, not an empty list:
 
@@ -230,8 +245,8 @@ A newer version finishes a removal, or an account deletion, that the sign-in ser
    ```
 
 2. If it lists someone, leave the newer version running and ask again after a few minutes. It settles a removal within about 6 minutes once the sign-in service answers, and one that is just under way ends by itself.
-3. Stop every copy of the newer version and ask once more, since a removal may have begun meanwhile. With no rows, take the schema back where that is needed and start the previous version. You are done.
-4. If there are still rows and you cannot wait, keep the list and clear the marks as the owner of the tables, with every copy still stopped. Run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f clear-leaving.sql`:
+3. Stop every copy of the newer version and ask once more, since a removal may have begun meanwhile. With no rows the marks are settled: take the schema back if the version you go back to needs that, as [above](#going-back-the-order-of-the-steps), and start it. If it lists someone, start the newer version again and go back to step 2.
+4. If there are still rows, you cannot wait, and the version you go back to cannot read the marks, keep the list and clear the marks as the owner of the tables, with every copy still stopped. Run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f clear-leaving.sql`:
 
    ```sql
    BEGIN;
@@ -242,7 +257,7 @@ A newer version finishes a removal, or an account deletion, that the sign-in ser
    COMMIT;
    ```
 
-5. Take the schema back where that is needed and start the previous version, then look up each person on the list at the sign-in service. A cleared mark makes them a member in full again here, with their role, though the service may have let go of them. If it still has them in the team, nothing is left to do. If it has not, have an Owner of the team remove them on Members: that works though they are gone at the service. Someone who was alone in their team has nobody to do that; the sign-in service's own deletion notice finishes theirs, if it comes after the mark is cleared.
+5. Take the schema back if needed and start the previous version, then look up each person on the list at the sign-in service. A cleared mark makes them a member in full again here, with their role, though the service may have let go of them. If it still has them in the team, nothing is left to do. If it has not, have an Owner of the team remove them on Members: that works though they are gone at the service. Someone who was alone in their team has nobody to do that; the sign-in service's own deletion notice finishes theirs, if it comes after the mark is cleared.
 
 ### Going back from schema version 42
 
@@ -267,10 +282,16 @@ Then start the previous version. What is lost: which smaller plan an Owner asked
 
 ### Going back from schema version 41
 
-The version before schema 41 does not start on a database at 41 ("it is at version 41, from a newer build than this one (40)"), and no `mailrules` command undoes a migration. This takes the database back to 40, in one transaction, without a restore. A database at 42 goes back to 41 first, as above.
+The version before schema 41 does not start on a database at 41 ("it is at version 41, from a newer build than this one (40)"). This takes the database back to 40, in one transaction, without a restore.
 
-1. See first whether [a member's removal is unsettled](#going-back-while-a-members-removal-is-unsettled), while the newer version still serves. Then stop every copy of the newer version. It cannot work without what step 3 removes.
-2. Take a backup, as in step 2 of [Going back from schema version 39](#going-back-from-schema-version-39).
+1. While the newer version still serves, settle the removals first, as [above](#going-back-while-a-members-removal-is-unsettled), and see whether plans of deleted teams are still to be ended. This lists them, run as a login that bypasses row security:
+
+   ```sql
+   SELECT tenant_id, records FROM plan_ends WHERE next_at IS NOT NULL;
+   ```
+
+   If it lists any, read below before you go on. Then stop every copy of the newer version. It cannot work without what step 3 removes.
+2. Take a backup, as in step 2 of [Going back from schema version 40](#going-back-from-schema-version-40).
 3. Run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`. Put it in a file and run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f back-to-40.sql`:
 
    ```sql
@@ -293,13 +314,54 @@ The version before schema 41 does not start on a database at 41 ("it is at versi
    COMMIT;
    ```
 
-4. Start the previous version.
+4. Start the previous version, or go on with the next section if it was built for an earlier schema.
 
-If it says that plans are still to be ended, those teams were deleted and may still be charged, and the previous version would never cancel them. Start the newer version again and wait until it has. A team stays on that list for three days after its plan ended, while MailRules looks for a late payment. To go back sooner, cancel their subscriptions at the billing service by hand (`SELECT tenant_id, records FROM plan_ends WHERE next_at IS NOT NULL` names them, as a login that bypasses row security), then leave the second check out.
+If step 3 stops with an error, nothing was changed. If it says that plans are still to be ended, those teams were deleted and may still be charged, and the previous version would never cancel them. Start the newer version again and wait until it has. A team stays on that list for three days after its plan ended, while MailRules looks for a late payment. To go back sooner, cancel their subscriptions at the billing service by hand (the list of step 1 names them), then leave the second check out.
 
 What is lost: which teams were deleted, the billing service's numbers of the checkouts opened, and which cancellations MailRules itself had scheduled. Someone whose sign-in was deleted and who comes back after that keeps a plan that still ends with its period; they can subscribe again then. A payment that was under way when a team was deleted is then no longer cancelled if it goes through later. The previous version also does not end the plans of teams deleted while it runs. The function `mailrules_tenants` keeps a line about the removed table, which no earlier version uses.
 
-To upgrade again, run `mailrules migrate` with the newer version as before. A self-hosted MailRules on SQLite goes back as from version 39.
+To upgrade again, run `mailrules migrate` with the newer version as before. A self-hosted MailRules on SQLite goes back as from version 40.
+
+### Going back from schema version 40
+
+The version before schema 40, such as the hosted 0.2.20, does not start on a database at 40 ("it is at version 40, from a newer build than this one (39)"). This takes the database back to 39, in one transaction, without a restore. A database at 41 goes back to 40 first, as above.
+
+1. Settle the removals first, as [above](#going-back-while-a-members-removal-is-unsettled), and stop every copy of the newer version. It cannot work without what step 3 removes.
+2. Take a backup as a login that bypasses row security: a superuser, or the owner after a superuser has run `ALTER ROLE mailrules_owner BYPASSRLS;`. Without that right the owner's `pg_dump` stops with "query would be affected by row-level security policy".
+
+   ```bash
+   pg_dump -Fc -f mailrules-40.dump 'postgres://postgres:…@db:5432/mailrules?sslmode=require'
+   ```
+
+3. Run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`. Put it in a file and run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f back-to-39.sql`. Keep the list it prints:
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '10s';
+   DO $$
+   BEGIN
+     IF (SELECT max(version_id) FROM goose_db_version) <> 40 THEN
+       RAISE EXCEPTION 'the schema is not at version 40: nothing was changed';
+     END IF;
+   END
+   $$;
+   ALTER TABLE seat_checks NO FORCE ROW LEVEL SECURITY;
+   SELECT tenant_id, kept FROM seat_checks WHERE kept <> '' ORDER BY tenant_id;
+   ALTER TABLE seat_checks FORCE ROW LEVEL SECURITY;
+   ALTER TABLE seat_checks DROP COLUMN kept;
+   DELETE FROM goose_db_version WHERE version_id = 40;
+   COMMIT;
+   ```
+
+4. Start the previous version, or go on with the next section if it was built for an earlier schema.
+
+If it stops with an error, nothing was changed: with a lock timeout, something still uses the database, so stop it and run the step again. Run a second time it changes nothing and says that the schema is not at version 40.
+
+What is lost: the numbers of seats an Owner chose while a freed seat was still to be given back, when the billing service's answer did not arrive. The list step 3 prints has them, with the subscription (`record`) and the team. The previous version gives the freed seat back all the same, and so lowers such a team to the seats in use, though its Owner may have bought more. Compare those teams at the billing service after a few minutes; an Owner who still wants more seats chooses them again under Plan and billing.
+
+To upgrade again, run `mailrules migrate` with the newer version as before.
+
+A self-hosted MailRules on SQLite goes back as described under [Upgrading](#upgrading), with the backup of the data directory taken before the upgrade. The previous version also starts without that, on the database as it is: a self-hosted MailRules sells no plans, so it never writes to what version 40 added.
 
 ### Going back from schema version 39
 
