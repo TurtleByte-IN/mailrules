@@ -1345,7 +1345,10 @@ export interface paths {
          *
          *     A team that has more seats than the plan sells (support gave them) keeps that number at
          *     the other interval, unless the billing service does not sell it there (409
-         *     `seats_not_sold`): then nothing changed.
+         *     `seats_not_sold`): then nothing changed. The number it has is `seats_agreed`.
+         *
+         *     When the billing service does not answer (503), the change may have been made. A number
+         *     of seats chosen then stays if it was, and the change may be asked for again.
          *
          *     The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
          *     move to any other plan. Fewer seats than company sign-in comes with
@@ -3201,8 +3204,10 @@ export interface components {
              * @description When the paid period ends (renews, or ends when cancelled)
              */
             period_end: number | null;
-            /** @description The seats bought of a plan sold by the seat (Team), while it runs; null otherwise */
+            /** @description The seats bought of a plan sold by the seat (Team), while it runs, as last reported: the limits and company sign-in go by them; null otherwise */
             seats: number | null;
+            /** @description The seats the billing service last agreed to, the number to show and to keep: ahead of `seats` until a change, or a seat given back, is reported; null when `seats` is */
+            seats_agreed: number | null;
             /** @description The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner always; null otherwise */
             seats_used: number | null;
             /** @description Where the tenant stands with company sign-in, for every role; null in a build that does not sell it (no sign-in module offers it, or the Team plan does not sell it) */

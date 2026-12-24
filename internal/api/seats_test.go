@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +63,9 @@ func (s *seatService) change(ctx context.Context, c ext.PlanChange) (int, error)
 			return 0, nil
 		}
 		seats = min(s.seats, c.Seats)
+		if slices.Contains(c.Kept, ext.SeatChoice{Interval: s.interval, Seats: s.seats}) {
+			seats = s.seats
+		}
 	default:
 		s.plan, s.interval = c.Plan, c.Interval
 	}
@@ -969,6 +973,191 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 	waits(true, "the check from before")
 	if due, err := st.WaitingSeatChecks(t.Context(), now.Add(seatsHeldFor).Unix()-1, 10); err != nil || len(due) != 0 {
 		t.Errorf("due within the day: %+v, %v", due, err)
+	}
+}
+
+// An Owner chooses a number of seats while one freed before still waits to be given back, and the
+// billing service's answer is lost (MAI-408, MAI-424): what it made stays, and what it did not make
+// leaves the freed seat to be given back. Two of the team's three people are left.
+func TestSeatsChosenOutliveALostAnswer(t *testing.T) {
+	const (
+		year8  = `{"plan":"team","interval":"year","seats":8}`
+		month5 = `{"plan":"team","interval":"month","seats":5}`
+		year5  = `{"plan":"team","interval":"year","seats":5}`
+	)
+	lose := func(w seatWorld, choice string, made bool) {
+		w.svc.set(func(s *seatService) {
+			if s.lost = made; !made {
+				s.err = errLost
+			}
+		})
+		if r := w.switchTo(choice); r.status != http.StatusServiceUnavailable {
+			t.Errorf("%s with its answer lost = %d %s", choice, r.status, r.raw)
+		}
+		w.svc.set(func(s *seatService) { s.lost, s.err = false, nil })
+	}
+	try := func(w seatWorld, choice string, status int) {
+		if r := w.switchTo(choice); r.status != status {
+			t.Errorf("%s = %d %s, want %d", choice, r.status, r.raw, status)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		seats int // before; the plan sells 6
+		do    func(t *testing.T, w seatWorld)
+		paid  int
+	}{
+		{"more seats, made", 3, func(_ *testing.T, w seatWorld) { lose(w, month5, true) }, 5},
+		{"more seats, not made", 3, func(_ *testing.T, w seatWorld) { lose(w, month5, false) }, 2},
+		{"more seats, made and asked for again", 3, func(_ *testing.T, w seatWorld) {
+			lose(w, month5, true)
+			try(w, month5, http.StatusAccepted)
+		}, 5},
+		{"more seats, made, reported and asked for again", 3, func(t *testing.T, w seatWorld) {
+			lose(w, month5, true)
+			w.report(t)
+			try(w, month5, http.StatusConflict)
+		}, 5},
+		{"more seats, not made and asked for again", 3, func(_ *testing.T, w seatWorld) {
+			lose(w, month5, false)
+			try(w, month5, http.StatusAccepted)
+		}, 5},
+		{"more seats, made, then the other interval", 3, func(t *testing.T, w seatWorld) {
+			lose(w, month5, true)
+			w.report(t)
+			try(w, year5, http.StatusAccepted)
+		}, 5},
+		{"more seats, made, then another number refused", 3, func(_ *testing.T, w seatWorld) {
+			lose(w, month5, true)
+			w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDeclined })
+			try(w, `{"plan":"team","interval":"month","seats":6}`, http.StatusConflict)
+			w.svc.set(func(s *seatService) { s.err = nil })
+		}, 5},
+		{"more seats, made, then another number not made", 3, func(_ *testing.T, w seatWorld) {
+			lose(w, month5, true)
+			lose(w, `{"plan":"team","interval":"month","seats":6}`, false)
+		}, 5},
+		{"a number refused, had later without the Owner", 3, func(_ *testing.T, w seatWorld) {
+			w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDeclined })
+			try(w, month5, http.StatusConflict)
+			w.svc.set(func(s *seatService) { s.err, s.seats = nil, 5 })
+		}, 2},
+		{"more seats, made, then a seat freed", 3, func(_ *testing.T, w seatWorld) {
+			lose(w, month5, true)
+			w.remove("admin")
+		}, 2},
+		{"extra seats kept, made", 8, func(_ *testing.T, w seatWorld) { lose(w, year8, true) }, 8},
+		{"extra seats kept, made, reported and asked for again", 8, func(t *testing.T, w seatWorld) {
+			lose(w, year8, true)
+			w.report(t)
+			try(w, year8, http.StatusConflict)
+		}, 8},
+		{"extra seats kept, not made", 8, func(_ *testing.T, w seatWorld) { lose(w, year8, false) }, 2},
+		{"extra seats kept, not made and asked for again", 8, func(_ *testing.T, w seatWorld) {
+			lose(w, year8, false)
+			try(w, year8, http.StatusAccepted)
+		}, 8},
+		{"the number it had, at the other interval", 3, func(_ *testing.T, w seatWorld) { lose(w, yearlyFor3, true) }, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := &seatService{plan: store.PlanTeam, interval: store.IntervalMonth, seats: 3}
+			w := seatWorld{svc: svc, teamWorld: newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
+				ms := sixSeatModules(ft, fb)
+				ms[1].Billing.ChangePlan = svc.change
+				return ms
+			})}
+			svc.set(func(s *seatService) { s.seats = c.seats })
+			w.report(t)
+			svc.set(func(s *seatService) { s.err = errLost })
+			w.remove("member")
+			w.tryLower(t)
+			svc.set(func(s *seatService) { s.err = nil })
+			c.do(t, w)
+			w.seatWorker(t)
+			if _, paid := svc.stands(); paid != c.paid {
+				t.Errorf("%d seats paid for after the seat worker, want %d", paid, c.paid)
+			}
+			if _, err := w.owner.st.SeatCheck(t.Context(), w.tenant); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the check is still there: %v", err)
+			}
+		})
+	}
+}
+
+// What an Owner chooses is stored before the billing service is asked, so that a daemon that stops
+// before the answer still knows it (MAI-408).
+func TestSeatsChosenAreStoredFirst(t *testing.T) {
+	w := newSeatWorld(t)
+	w.svc.set(func(s *seatService) { s.err = errLost })
+	w.remove("member")
+	w.tryLower(t)
+	var stored []store.SeatsChosen
+	w.svc.set(func(s *seatService) {
+		s.err = nil
+		s.during = func(ext.PlanChange) {
+			c, err := w.owner.st.SeatCheck(t.Context(), w.tenant)
+			if err != nil {
+				t.Error(err)
+			}
+			stored = c.Kept
+		}
+	})
+	if r := w.switchTo(`{"plan":"team","interval":"month","seats":6}`); r.status != http.StatusAccepted {
+		t.Fatalf("change = %d %s", r.status, r.raw)
+	}
+	if want := []store.SeatsChosen{{Interval: store.IntervalMonth, Seats: 6, Freed: 1}}; !slices.Equal(stored, want) {
+		t.Errorf("stored while the billing service was asked: %+v, want %+v", stored, want)
+	}
+}
+
+// A seat was given back and the report of it has not arrived (MAI-421): Plan and billing offers the
+// number last agreed to, which the daemon accepts, and leaving it as it is buys nothing back, nor
+// keeps a seat freed since.
+func TestSeatsShownAreThoseAgreedTo(t *testing.T) {
+	w := newSeatWorld(t)
+	w.svc.set(func(s *seatService) { s.seats = 5 })
+	w.report(t)
+	shown := func(reported, agreed int) {
+		t.Helper()
+		p := w.owner.call(http.MethodGet, "/api/plan", "", http.StatusOK)
+		if p["seats"] != float64(reported) || p["seats_agreed"] != float64(agreed) {
+			t.Errorf("seats %v, agreed to %v; want %d and %d", p["seats"], p["seats_agreed"], reported, agreed)
+		}
+	}
+	shown(5, 5)
+	if r := w.invite("d"); r.status != http.StatusCreated {
+		t.Fatalf("invitation = %d %s", r.status, r.raw)
+	}
+	w.remove("member")
+	w.seatWorker(t) // 5 to 3
+	shown(5, 3)
+	w.svc.set(func(s *seatService) { s.bought = 0 })
+	if r := w.switchTo(`{"plan":"team","interval":"month","seats":3}`); r.status != http.StatusConflict || r.body.Error.Code != "same_plan" {
+		t.Errorf("the plan and seats it has = %d %s", r.status, r.raw)
+	}
+	w.svc.set(func(s *seatService) { s.err = errLost })
+	w.remove("admin")
+	w.tryLower(t)
+	w.svc.set(func(s *seatService) { s.err = nil })
+	if r := w.switchTo(yearlyFor3); r.status != http.StatusAccepted {
+		t.Fatalf("the other interval with the number shown = %d %s", r.status, r.raw)
+	}
+	if _, paid := w.svc.stands(); paid != 3 || w.svc.bought != 0 {
+		t.Errorf("%d seats paid for, %d bought; want 3 and none", paid, w.svc.bought)
+	}
+	w.seatWorker(t)
+	if _, paid := w.svc.stands(); paid != 2 {
+		t.Errorf("%d seats paid for once the seat freed before is given back, want 2", paid)
+	}
+	w.report(t)
+	shown(2, 2)
+	// Another number is a change, also the one last reported.
+	if r := w.switchTo(`{"plan":"team","interval":"year","seats":5}`); r.status != http.StatusAccepted {
+		t.Errorf("5 seats = %d %s", r.status, r.raw)
+	}
+	shown(2, 5)
+	if r := w.switchTo(`{"plan":"team","interval":"year","seats":2}`); r.status != http.StatusAccepted {
+		t.Errorf("back to 2 seats before the 5 are reported = %d %s", r.status, r.raw)
 	}
 }
 

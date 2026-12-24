@@ -491,7 +491,8 @@ type Billing struct {
 	// For a plan sold by the seat the daemon also calls it on its own, for the seats alone
 	// (MAI-247), with c.SeatsOnly set: SeatsAdded before it keeps any invitation, for the seats
 	// the team then needs (an error refuses the invitation), and SeatsFreed after a seat is
-	// freed, for the seats the team uses, never below MinSeats, again until it succeeds. It
+	// freed, for the seats the team uses, never below MinSeats, again until it succeeds, unless
+	// the subscription has what the Owner chose since (c.Kept). It
 	// asks for more than MaxSeats only when the tenant was reported to have them. It asks even
 	// when the subscription seems to have the seats, since what was last reported may be behind
 	// (MAI-396): for a number it has already the call must succeed and change nothing, also
@@ -661,6 +662,17 @@ type PlanChange struct {
 	// than Plan, Interval and CompanySignIn here: those are the ones last reported, and the
 	// Owner may have changed them since (MAI-386). Empty for a change an Owner asked for.
 	SeatsOnly SeatChange
+	// Kept, with SeatsFreed only, is what the Owner chose after the seat was freed, where the
+	// answer was lost or the daemon stopped before it had one (MAI-408): a subscription that has
+	// one of these numbers of seats, billed at its interval, is the Owner's choice made. It is
+	// left as it is, with no error, whatever else would refuse the change.
+	Kept []SeatChoice
+}
+
+// SeatChoice is a number of seats and the interval they are billed at (PlanChange.Kept).
+type SeatChoice struct {
+	Interval string // IntervalMonth or IntervalYear
+	Seats    int
 }
 
 // SeatChange is a change of seats the daemon asks for on its own (PlanChange.SeatsOnly).
@@ -672,7 +684,8 @@ const (
 	// ErrNotSoldBySeat.
 	SeatsAdded SeatChange = "added"
 	// SeatsFreed lowers the seats to PlanChange.Seats. A subscription with that many or fewer,
-	// or no longer on a plan sold by the seat, is left as it is, with no error.
+	// no longer on a plan sold by the seat, or as PlanChange.Kept says, is left as it is, with no
+	// error.
 	SeatsFreed SeatChange = "freed"
 )
 

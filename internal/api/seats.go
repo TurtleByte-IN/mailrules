@@ -155,7 +155,8 @@ const renewingFor = 30 * time.Minute
 // freed (store.SeatCheck), in the tenant's turn (turns, the API's): when its plan is sold by the
 // seat, it asks the billing module for the seats the tenant uses, never fewer than the plan's
 // least, and for nothing else to change
-// (ext.SeatsFreed). It asks even when that is the number the daemon last heard of: seats
+// (ext.SeatsFreed), unless the subscription has what the Owner chose since, whose answer was lost
+// (store.SeatCheck.Kept): then the choice was made, and stands. It asks even when that is the number the daemon last heard of: seats
 // bought for an invitation moments ago may not be reported yet (Host.SetPlan), and asking
 // for the number the subscription has already changes nothing (ext.Billing.ChangePlan), so
 // asking twice is safe. settle is told of the check as it was in this turn and what came of it (nil:
@@ -226,9 +227,9 @@ func lowerSeats(st *store.Store, b *ext.Billing) func(ctx context.Context, check
 			return nil
 		}
 		asked := time.Now()
-		ask := func(change ext.SeatChange) (int, error) {
+		ask := func(change ext.SeatChange, kept []ext.SeatChoice) (int, error) {
 			seats, err := b.ChangePlan(ctx, ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan, Interval: p.Interval, Seats: target,
-				CompanySignIn: p.CompanySignInAddOn, SeatsOnly: change})
+				CompanySignIn: p.CompanySignInAddOn, SeatsOnly: change, Kept: kept})
 			if err == nil {
 				err = st.SetSeatsAgreed(context.WithoutCancel(ctx), tenantID, seats, now.Add(time.Since(asked)))
 			}
@@ -236,10 +237,14 @@ func lowerSeats(st *store.Store, b *ext.Billing) func(ctx context.Context, check
 		}
 		seats := 0
 		if check.Freed > 0 {
-			seats, err = ask(ext.SeatsFreed)
+			var kept []ext.SeatChoice
+			for _, k := range check.Kept {
+				kept = append(kept, ext.SeatChoice{Interval: k.Interval, Seats: k.Seats})
+			}
+			seats, err = ask(ext.SeatsFreed, kept)
 		}
 		if err == nil && check.Cover && seats < used {
-			if _, err = ask(ext.SeatsAdded); errors.Is(err, ext.ErrNotSoldBySeat) {
+			if _, err = ask(ext.SeatsAdded, nil); errors.Is(err, ext.ErrNotSoldBySeat) {
 				return nil // its Owner can take people out (teamOrOwner)
 			}
 		}

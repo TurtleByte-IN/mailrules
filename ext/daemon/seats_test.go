@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -252,7 +253,7 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 			run(paidUntil, 2)
 			run(paidUntil+60, 2)
 			want := ext.PlanChange{TenantID: u.TenantID, Record: "sub_t", Plan: store.PlanTeam, Interval: store.IntervalMonth, Seats: 2, SeatsOnly: ext.SeatsFreed}
-			if asked[1] != want {
+			if !reflect.DeepEqual(asked[1], want) {
 				t.Errorf("asked for %+v, want %+v", asked[1], want)
 			}
 
@@ -340,7 +341,7 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 			}
 			run()
 			want := ext.PlanChange{TenantID: u.TenantID, Record: "sub_b", Plan: store.PlanTeam, Interval: store.IntervalYear, Seats: 2, SeatsOnly: ext.SeatsFreed}
-			if len(asked) != c.asked || c.asked > 0 && asked[0] != want {
+			if len(asked) != c.asked || c.asked > 0 && !reflect.DeepEqual(asked[0], want) {
 				t.Errorf("after the takeover asked %+v, want %d of %+v", asked, c.asked, want)
 			}
 			if cs, err := st.WaitingSeatChecks(ctx, 2*paidUntil, 10); err != nil || len(cs) != 0 {
