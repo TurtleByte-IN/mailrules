@@ -25,12 +25,13 @@ lint:
 COVER_MIN  ?= 80
 COVER_PKGS := internal/rules internal/pipeline internal/actions
 
-# The race detector watches our code and the packages it calls, but not the inside of two that use
-# most of a test run's time under it: SQLite, translated from C by a machine, and the password hash.
-# Nothing of ours runs inside either; the driver and all that calls them stay watched. That makes
-# `make test` take 94 seconds in CI where it took 455 (MAI-435).
-UNWATCHED := -d=checkptr=0 -race=false
-RACE      := -race '-gcflags=modernc.org/sqlite/lib=$(UNWATCHED)' '-gcflags=golang.org/x/crypto/argon2=$(UNWATCHED)'
+# -race also checks every use of an unsafe pointer. Two outside packages do that all the time and
+# take most of a test run with it: SQLite, translated from C by a machine, and the password hash.
+# They go without those checks; `make test` takes 180 seconds in CI with that, and took 455 (MAI-435).
+# Never leave them out of the race detector itself (-race=false): it then misses the locks they take,
+# and reports races that are none.
+NOCHECKPTR := -d=checkptr=0
+RACE       := -race '-gcflags=modernc.org/sqlite/lib=$(NOCHECKPTR)' '-gcflags=golang.org/x/crypto/argon2=$(NOCHECKPTR)'
 
 test:
 	@out=$$(mktemp); go test $(RACE) -cover -timeout 20m ./... > $$out 2>&1; status=$$?; cat $$out; \
