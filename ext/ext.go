@@ -488,8 +488,8 @@ type Billing struct {
 	// succeed and change nothing.
 	//
 	// A change the billing service refuses for as long as the subscription stands as it does
-	// is ErrCancellationScheduled or ErrPaymentDue, wrapped or not: the Owner is told that
-	// reason, and a freed seat is not asked about again until the module reports the
+	// is ErrCancellationScheduled, ErrPauseScheduled or ErrPaymentDue, wrapped or not: a
+	// cancellation or a payment due is told to the Owner as the reason, and a freed seat is not asked about again until the module reports the
 	// subscription active (Host.SetPlan). Any other error is a failure that may pass.
 	ChangePlan func(ctx context.Context, c PlanChange) error
 	// CompanySignIn adds the company sign-in add-on to a subscribed Team tenant's
@@ -634,6 +634,9 @@ var (
 	// ErrCancellationScheduled is Billing.ChangePlan refusing a cheaper plan or fewer seats
 	// because the subscription is cancelled and runs to the end of its paid period.
 	ErrCancellationScheduled = errors.New("the subscription is cancelled: no cheaper plan or fewer seats before it ends")
+	// ErrPauseScheduled is Billing.ChangePlan refusing a cheaper plan or fewer seats because the
+	// subscription is about to be paused.
+	ErrPauseScheduled = errors.New("the subscription is about to be paused: no cheaper plan or fewer seats before it is")
 	// ErrPaymentDue is Billing.ChangePlan refusing a change because a renewal is unpaid.
 	ErrPaymentDue = errors.New("a payment is due: the subscription cannot be changed until it is paid")
 )

@@ -460,6 +460,8 @@ func TestBillingFailureSaysWhy(t *testing.T) {
 	e.onPlan(store.PlanPro)
 	check(http.MethodPost, "/api/plan/change", personal, down, http.StatusServiceUnavailable, "billing_error",
 		"The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.")
+	check(http.MethodPost, "/api/plan/change", personal, fmt.Errorf("billing: %w", ext.ErrPauseScheduled), http.StatusServiceUnavailable, "billing_error",
+		"The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.")
 	check(http.MethodGet, "/api/plan/portal", "", down, http.StatusServiceUnavailable, "billing_error",
 		"Manage billing could not be opened. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.")
 	check(http.MethodPost, "/api/plan/change", personal, fmt.Errorf("billing: %w", ext.ErrCancellationScheduled), http.StatusConflict, "cancellation_scheduled",

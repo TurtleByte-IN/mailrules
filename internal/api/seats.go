@@ -61,7 +61,7 @@ func seatsNeeded(b *ext.Billing, p store.PlanState, full *store.SeatLimitError) 
 }
 
 // SeatsHeld is LowerSeats refused for as long as the subscription stands as it does: it is
-// cancelled, or a renewal is unpaid. Asking again before Until is no use, unless the module
+// cancelled or about to pause, or a renewal is unpaid. Asking again before Until is no use, unless the module
 // reports the subscription active first (store.SetPlan makes the check due then).
 type SeatsHeld struct {
 	Until time.Time
@@ -71,7 +71,8 @@ type SeatsHeld struct {
 func (e SeatsHeld) Error() string { return e.Err.Error() }
 func (e SeatsHeld) Unwrap() error { return e.Err }
 
-// seatsHeldFor is how long a check is held when the end of the paid period is not known.
+// seatsHeldFor is how long a check is held when the end of the paid period is not known, or
+// has passed.
 const seatsHeldFor = 24 * time.Hour
 
 // LowerSeats is, for the seat worker, how a tenant's paid seats come down once a seat is
@@ -83,6 +84,10 @@ const seatsHeldFor = 24 * time.Hour
 // asking twice is safe. The seats are not kept up for company sign-in: fewer than it comes
 // with, and no add-on, end it once reported (companySignInAllowed). A refusal that stands
 // is a SeatsHeld. Nil in a build that sells no plans.
+//
+// A cancelled plan whose paid period is over has ended for the daemon by its date alone. The
+// subscription may run on all the same, its cancellation undone and the report of that lost, so
+// the billing module is still asked: only a reported end settles the check (store.SetPlan).
 func LowerSeats(st *store.Store, modules []ext.Module) func(ctx context.Context, tenantID int64, now time.Time) error {
 	b := billingOf(modules)
 	if b == nil {
@@ -96,6 +101,9 @@ func LowerSeats(st *store.Store, modules []ext.Module) func(ctx context.Context,
 		if err != nil {
 			return err
 		}
+		if p.Ended() && p.Seats > 0 { // by its date: a reported end has no seats
+			p.Plan.Plan, p.EndedAt = store.PlanTeam, 0
+		}
 		t, ok := perSeat(b, p)
 		if !ok {
 			return nil
@@ -107,7 +115,7 @@ func LowerSeats(st *store.Store, modules []ext.Module) func(ctx context.Context,
 		target := max(minSeats(t), used)
 		err = b.ChangePlan(ctx, ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan, Interval: p.Interval, Seats: target,
 			CompanySignIn: p.CompanySignInAddOn, SeatsOnly: ext.SeatsFreed})
-		if errors.Is(err, ext.ErrCancellationScheduled) || errors.Is(err, ext.ErrPaymentDue) {
+		if errors.Is(err, ext.ErrCancellationScheduled) || errors.Is(err, ext.ErrPauseScheduled) || errors.Is(err, ext.ErrPaymentDue) {
 			until := time.Unix(p.PeriodEnd, 0)
 			if !until.After(now) {
 				until = now.Add(seatsHeldFor)

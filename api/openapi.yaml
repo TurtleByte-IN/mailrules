@@ -2376,8 +2376,8 @@ components:
       description: |
         The billing service refused the request, failed or did not answer (`billing_error`); the
         message says what did not happen. A change may have been made all the same, and asking
-        for it again is safe. Not a 502: Cloudflare, in front of the hosted build, replaces the
-        body of a 502 or 504 with a page of its own.
+        for it again is safe. Not a 502: Cloudflare, in front of the hosted build, probably
+        replaces the body of a 502 or 504 with a page of its own.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorBody' }

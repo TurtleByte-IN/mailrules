@@ -392,6 +392,52 @@ func TestSeatsUsedAndChecks(t *testing.T) {
 	}
 }
 
+// A report that the plan is active makes a waiting seat check due, also one the worker is
+// getting refused at that moment: its putting the check off then comes too late.
+func TestReportedPlanWakesSeatCheck(t *testing.T) {
+	tm := newTeam(t)
+	s, ctx := tm.s, t.Context()
+	report := func(p Plan, at int64) {
+		t.Helper()
+		if _, _, err := s.SetPlan(ctx, tm.tenant, p, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due := func(at int64) []SeatCheck {
+		t.Helper()
+		cs, err := s.WaitingSeatChecks(ctx, at, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cs
+	}
+	team := Plan{Plan: PlanTeam, Interval: IntervalMonth, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 9000, Record: "sub", Seats: 3}
+	report(team, 100)
+	if err := s.QueueSeatCheck(ctx, tm.tenant, 110); err != nil {
+		t.Fatal(err)
+	}
+	inHand := due(110)
+	if len(inHand) != 1 {
+		t.Fatalf("checks after a seat was freed = %+v", inHand)
+	}
+	report(team, 115) // still cancelled: the check in hand stays the one the worker has
+	if cs := due(115); len(cs) != 1 || cs[0].Version != inHand[0].Version {
+		t.Fatalf("checks after a report that changed nothing = %+v, want version %d", cs, inHand[0].Version)
+	}
+	team.Status = StatusActive
+	report(team, 120)
+	if err := s.SeatCheckRetry(ctx, inHand[0], 9000); err != nil {
+		t.Fatal(err)
+	}
+	if cs := due(120); len(cs) != 1 {
+		t.Errorf("checks due after the plan was reported active while one was refused = %+v, want one", cs)
+	}
+	report(Plan{Plan: PlanEnded, Record: "sub"}, 130)
+	if cs := due(1 << 40); len(cs) != 0 {
+		t.Errorf("checks after a reported end = %+v, want none", cs)
+	}
+}
+
 func TestAcceptInvitation(t *testing.T) {
 	tm := newTeam(t)
 	s := tm.s

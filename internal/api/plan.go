@@ -487,8 +487,9 @@ func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choi
 }
 
 // statusBillingFailed is the status of billingFailed's billing_error. It is not 502 or 504: Cloudflare,
-// in front of the hosted build, replaces the body of those with a page of its own, so the
-// message never reached the browser (MAI-299).
+// in front of the hosted build, probably replaces the body of those with a page of its own, so
+// that the message never reaches the browser (MAI-299). Its docs disagree on that (their pages
+// "Error 502 or 504" and "Error responses"), and nobody has seen it happen here.
 const statusBillingFailed = http.StatusServiceUnavailable
 
 // changeFailed is what billingFailed says of a change that did not go through. It may have:
@@ -496,8 +497,8 @@ const statusBillingFailed = http.StatusServiceUnavailable
 const changeFailed = "The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing."
 
 // billingFailed answers for an error of the billing module: 409 cancellation_scheduled or
-// payment_due, with the reason, for a change refused while the subscription stands as it does,
-// else 503 billing_error with message.
+// payment_due, with the reason, for a change refused while the subscription is cancelled or a
+// payment is due, else 503 billing_error with message.
 func billingFailed(w http.ResponseWriter, r *http.Request, what, message string, err error) {
 	switch {
 	case errors.Is(err, ext.ErrCancellationScheduled):

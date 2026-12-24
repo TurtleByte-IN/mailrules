@@ -120,6 +120,7 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 		{"cancelled", ext.ErrCancellationScheduled, store.StatusCancelsAtPeriodEnd},
 		{"cancelled, not reported yet", ext.ErrCancellationScheduled, store.StatusActive},
 		{"payment due", ext.ErrPaymentDue, store.StatusPastDue},
+		{"about to pause", ext.ErrPauseScheduled, store.StatusActive},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -177,6 +178,75 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 			report(store.Plan{Plan: store.PlanEnded, Record: "sub_t"})
 			report(plan)
 			run(paidUntil+1, 3, "Team was bought again")
+		})
+	}
+}
+
+// A cancelled team's freed seat waits; the cancellation is undone at the billing service and no
+// report of it arrives. The paid period's end ends the plan only by its date in our record, so
+// the check is not dropped: the seat goes back then, or, while the billing service still
+// refuses, once the renewal is reported.
+func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
+	const paidUntil = 5_000_000
+	for _, c := range []struct {
+		name     string
+		atTheEnd error // the billing module's answer once the paid period is over
+		renewed  int   // how often it was asked once the renewal is reported
+	}{
+		{"undone when the period ends", nil, 2},
+		{"still refused when the period ends", ext.ErrCancellationScheduled, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _ := storetest.New(t)
+			u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: "owner", Email: "owner@team.test", Tenant: "org_team"}, 1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusCancelsAtPeriodEnd, PeriodEnd: paidUntil, Record: "sub_t", Seats: 4}
+			if _, _, err := st.SetPlan(ctx, u.TenantID, plan, 3); err != nil {
+				t.Fatal(err)
+			}
+			var asked []ext.PlanChange
+			var answer error = ext.ErrCancellationScheduled
+			billing := &ext.Billing{
+				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+					asked = append(asked, ch)
+					return answer
+				},
+			}
+			now := time.Unix(1000, 0)
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			run := func(at int64, want int) {
+				t.Helper()
+				now = time.Unix(at, 0)
+				if err := w.once(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if len(asked) != want {
+					t.Fatalf("at %d: asked %d times, want %d", at, len(asked), want)
+				}
+			}
+			if err := st.QueueSeatCheck(ctx, u.TenantID, 1000); err != nil {
+				t.Fatal(err)
+			}
+			run(1000, 1)
+			answer = c.atTheEnd
+			run(paidUntil, 2)
+			run(paidUntil+60, 2)
+			want := ext.PlanChange{TenantID: u.TenantID, Record: "sub_t", Plan: store.PlanTeam, Interval: store.IntervalMonth, Seats: 2, SeatsOnly: ext.SeatsFreed}
+			if asked[1] != want {
+				t.Errorf("asked for %+v, want %+v", asked[1], want)
+			}
+
+			// The renewal is the first report that arrives.
+			answer, plan.Status, plan.PeriodEnd = nil, store.StatusActive, 2*paidUntil
+			if _, _, err := st.SetPlan(ctx, u.TenantID, plan, paidUntil+100); err != nil {
+				t.Fatal(err)
+			}
+			run(paidUntil+100, c.renewed)
+			run(2*paidUntil+1, c.renewed)
 		})
 	}
 }

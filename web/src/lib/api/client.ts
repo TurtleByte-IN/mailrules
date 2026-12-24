@@ -58,7 +58,7 @@ export async function request(method: string, path: string, headers: Record<stri
   const err = (await res.json().catch(() => null))?.error;
   if (res.status === 401) onUnauthorized(err?.code ?? 'unauthenticated', err?.sign_in || undefined);
   // Without the daemon's own error body, a proxy in front of it answered: Cloudflare, before the
-  // hosted build, replaces the body of a 502 or 504 with its own page. HTTP/2 has no status text.
+  // hosted build, probably replaces the body of a 502 or 504 with its own page. HTTP/2 has no status text.
   const message = err?.message ?? `Something went wrong on the way to MailRules (error ${res.status}). Try again in a few minutes.`;
   throw new ApiError(res.status, err?.code ?? 'http_error', message, err?.path, err?.cert);
 }
