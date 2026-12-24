@@ -260,29 +260,51 @@ func tenantAccountIDs(ctx context.Context, tx *txn, tenantID int64) ([]int64, er
 	return ids, rows.Err()
 }
 
-// TenantEmails lists the email addresses of a tenant's members, oldest member first, but
-// those forgotten (ForgetIdentity) whose removal waits: who an email about the tenant's
-// plan goes to.
-func (s *Store) TenantEmails(ctx context.Context, tenantID int64) ([]string, error) {
+// PlanReader is a person an email about a tenant's plan goes to.
+type PlanReader struct {
+	Email string
+	Owner bool // may buy a plan
+}
+
+// PlanReaders lists who an email about the tenant's plan goes to, oldest first: its members, but
+// those forgotten (ForgetIdentity) whose removal waits. owners are the addresses such an email
+// may name as the people who can buy a plan, oldest first: the owners among them, but none who
+// is leaving at now (StartRemoval, StartLeaving).
+func (s *Store) PlanReaders(ctx context.Context, tenantID, now int64) (to []PlanReader, owners []string, err error) {
 	ctx = WithTenant(ctx, tenantID)
-	rows, err := s.db.QueryContext(ctx, `SELECT email FROM users
-		WHERE tenant_id = ? AND email != '' AND id NOT IN (SELECT user_id FROM forgotten) ORDER BY id`, tenantID)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, fmt.Errorf("list tenant emails: %w", err)
+		return nil, nil, fmt.Errorf("list plan readers: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	team, err := readTeam(ctx, tx, tenantID, now)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list plan readers: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, email FROM users WHERE tenant_id = ? AND email != '' ORDER BY id`, tenantID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list plan readers: %w", err)
 	}
 	defer rows.Close()
-	var out []string
 	for rows.Next() {
-		var e string
-		if err := rows.Scan(&e); err != nil {
-			return nil, fmt.Errorf("list tenant emails: %w", err)
+		var id int64
+		var email string
+		if err := rows.Scan(&id, &email); err != nil {
+			return nil, nil, fmt.Errorf("list plan readers: %w", err)
 		}
-		out = append(out, e)
+		m, ok := team.find(id)
+		if !ok {
+			continue // forgotten
+		}
+		to = append(to, PlanReader{Email: email, Owner: m.role == RoleOwner})
+		if m.role == RoleOwner && !m.leaving {
+			owners = append(owners, email)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list tenant emails: %w", err)
+		return nil, nil, fmt.Errorf("list plan readers: %w", err)
 	}
-	return out, nil
+	return to, owners, nil
 }
 
 // settingPlanUnreachable is the tenant's setting that holds the end, unix seconds, of the

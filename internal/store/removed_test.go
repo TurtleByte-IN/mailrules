@@ -92,12 +92,15 @@ func TestRemovedMailboxesQueued(t *testing.T) {
 		t.Fatalf("told twice: %+v", got)
 	}
 
-	// Forgetting the solo person queues their mailbox; given a new secret since, removing it
+	// Forgetting the solo person queues their mailbox; given a new secret once they are back, removing it
 	// queues it again, as a second, separate one.
 	if _, err := s.ForgetIdentity(ctx, "workos", "user_solo", fNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAccountSecret(ctx, w.soloBox, "refresh-new"); err != nil {
+	if _, err := s.SignInIdentity(ctx, identity("user_solo", "solo@example.com", "org_solo"), fNow+1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "refresh-new", NoLimit); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DeleteAccount(ctx, w.soloBox, fNow+2); err != nil {

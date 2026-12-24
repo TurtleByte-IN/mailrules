@@ -548,6 +548,14 @@ func (s *server) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 		invalid(w, "tls_mode", "The TLS mode is implicit or starttls.")
 		return
 	}
+	places := store.NoLimit
+	if sent["password"] {
+		var err error
+		if places, err = s.placeFor(ctx, a); err != nil {
+			noPlace(w, r, err)
+			return
+		}
+	}
 	moved := a.Host != oldHost || a.Port != oldPort || a.TLSMode != oldTLS
 	if moved {
 		a.CertFingerprint = "" // accepted for the old server
@@ -577,12 +585,15 @@ func (s *server) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 	case wasPaused, certChanged:
 		a.Status = "new" // until the supervisor reports
 	}
-	err := s.store.UpdateAccount(ctx, a)
-	if err == nil && sent["password"] {
-		if err = s.store.SetAccountSecret(ctx, a.ID, password); err == nil {
-			a.SecretGone = false
+	if sent["password"] {
+		// First: when someone took the last place meanwhile, nothing else is saved either.
+		if err := s.store.SetAccountSecretWithin(ctx, a.ID, password, places); err != nil {
+			noPlace(w, r, err)
+			return
 		}
+		a.SecretGone = false
 	}
+	err := s.store.UpdateAccount(ctx, a)
 	if err == nil && certChanged {
 		err = s.store.SetAccountCert(ctx, a.ID, a.CertFingerprint)
 	}
@@ -600,6 +611,16 @@ func (s *server) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish(r, a.ID, events.AccountStatus, a)
 	writeJSON(w, http.StatusOK, map[string]any{"account": s.accountJSON(ctx, viewer(r), a)})
+}
+
+// noPlace answers err, from placeFor or store.SetAccountSecretWithin: 409 mailbox_limit when the
+// mailbox has no place to come back to, at the password that would have started it.
+func noPlace(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrNoPlace) {
+		writeError(w, http.StatusConflict, "mailbox_limit", err.Error(), "password")
+		return
+	}
+	fail(w, r, err, "account")
 }
 
 // tryMove logs in to the server an account is being moved to, with the new password or

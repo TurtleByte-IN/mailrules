@@ -243,7 +243,7 @@ export interface paths {
         put?: never;
         /**
          * Drop the connection and connect again
-         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again.
+         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again. Either is refused while the plan's other mailboxes take all its places.
          */
         post: operations["reconnectAccount"];
         delete?: never;
@@ -1337,7 +1337,7 @@ export interface paths {
          * @description For a tenant that subscribed (`subscribed` true). An upgrade is charged for what is
          *     left of the period, a downgrade credited on the next bill. A plan that allows fewer
          *     mailboxes than the tenant has is refused (409 `downgrade_refused`, the message says
-         *     which to remove). The answer is the plan as it stands; the change shows once the
+         *     which must go and who can remove them). The answer is the plan as it stands; the change shows once the
          *     billing service reports it (the `plan.changed` event).
          *
          *     While the plan is cancelled and runs to the end of its paid period, a cheaper plan or
@@ -1345,6 +1345,10 @@ export interface paths {
          *     next bill to credit. A dearer plan, more seats or the other interval still goes
          *     through. While a renewal is unpaid every change is refused (409 `payment_due`), and so is
          *     a change whose own payment is declined.
+         *
+         *     A team that has more seats than the plan sells (support gave them) keeps that number at
+         *     the other interval, unless the billing service does not sell it there (409
+         *     `seats_not_sold`): then nothing changed.
          *
          *     The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
          *     move to any other plan. Fewer seats than company sign-in comes with
@@ -3107,7 +3111,7 @@ export interface components {
             without_model: number;
         };
         Limits: {
-            /** @description null = any number. Every mailbox of the tenant counts, its members' private ones too; one over `limit` is refused with 409 `mailbox_limit` */
+            /** @description null = any number. Every mailbox of the tenant counts, its members' private ones too, but not those of a person who was removed or whose sign-in was deleted, while their removal waits; one over `limit` is refused with 409 `mailbox_limit` */
             mailboxes: {
                 /** @description Mailboxes the tenant has connected */
                 used: number;
@@ -3150,7 +3154,7 @@ export interface components {
             plan: "personal" | "pro" | "team";
             /** @enum {string} */
             interval: "month" | "year";
-            /** @description How many seats of a plan sold by the seat (`per_seat`), from its `min_seats` to its `max_seats`; sent only for such a plan (400 `invalid_input` at `seats` otherwise) */
+            /** @description How many seats of a plan sold by the seat (`per_seat`), from its `min_seats` to its `max_seats`, or for a change the number the tenant has already; sent only for such a plan (400 `invalid_input` at `seats` otherwise) */
             seats?: number;
         };
         PlanTerms: {

@@ -314,7 +314,7 @@ func TestRemoveEndedTenant(t *testing.T) {
 	}
 }
 
-func TestTenantEmails(t *testing.T) {
+func TestPlanReaders(t *testing.T) {
 	w := forgetWorld(t)
 	s, ctx := w.s, t.Context()
 	if _, err := s.ForgetIdentity(ctx, "workos", "user_leaver", fNow); err != nil {
@@ -322,14 +322,46 @@ func TestTenantEmails(t *testing.T) {
 	}
 	for _, c := range []struct {
 		tenant int64
-		want   []string
+		want   []PlanReader
+		owners []string
 	}{
-		{w.leaver.TenantID, []string{"mate@example.com"}}, // the forgotten leaver's placeholder is not one
-		{w.solo.TenantID, []string{"solo@example.com"}},
-		{9999, nil},
+		// The forgotten leaver is neither written to nor named; who took over is.
+		{w.leaver.TenantID, []PlanReader{{"mate@example.com", true}}, []string{"mate@example.com"}},
+		{w.solo.TenantID, []PlanReader{{"solo@example.com", true}}, []string{"solo@example.com"}},
+		{9999, nil, nil},
 	} {
-		if got, err := s.TenantEmails(ctx, c.tenant); err != nil || !slices.Equal(got, c.want) {
-			t.Errorf("TenantEmails(%d) = %v, %v; want %v", c.tenant, got, err, c.want)
+		if got, owners, err := s.PlanReaders(ctx, c.tenant, fNow); err != nil || !slices.Equal(got, c.want) || !slices.Equal(owners, c.owners) {
+			t.Errorf("PlanReaders(%d) = %v, %v, %v; want %v, %v", c.tenant, got, owners, err, c.want, c.owners)
+		}
+	}
+}
+
+// An owner who is leaving is still written to, but not named as someone to ask.
+func TestPlanReadersOwnerLeaving(t *testing.T) {
+	s, _ := open(t)
+	ctx := t.Context()
+	var ids []int64
+	var tenant int64
+	for _, sub := range []string{"ana", "bo", "cy"} {
+		u, err := s.SignInIdentity(ctx, Identity{Provider: "workos", Subject: sub, Email: sub + "@example.com", Tenant: "org"}, fNow, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, tenant = append(ids, u.ID), u.TenantID
+	}
+	if err := s.SetRole(ctx, tenant, ids[0], ids[1], RoleOwner, fNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRemoval(ctx, tenant, ids[0], ids[1], fNow); err != nil {
+		t.Fatal(err)
+	}
+	all := []PlanReader{{"ana@example.com", true}, {"bo@example.com", true}, {"cy@example.com", false}}
+	for at, want := range map[int64][]string{
+		fNow:                                   {"ana@example.com"},
+		fNow + int64(LeavingFor.Seconds()) + 1: {"ana@example.com", "bo@example.com"}, // the mark lapsed: they stayed
+	} {
+		if got, owners, err := s.PlanReaders(ctx, tenant, at); err != nil || !slices.Equal(got, all) || !slices.Equal(owners, want) {
+			t.Errorf("at %d: PlanReaders = %v, %v, %v; want %v, %v", at-fNow, got, owners, err, all, want)
 		}
 	}
 }

@@ -224,18 +224,18 @@ func (s *Store) TenantAccounts(ctx context.Context, tenantID int64) ([]Account, 
 }
 
 // PlacedAccounts lists the tenant's accounts that take one of its plan's mailbox places,
-// oldest first: every one but those of a person who is gone for good (RemoveMember,
-// DeleteOwnAccount), which only wait for their removal and which nobody in the team can
-// remove. A person whose sign-in was deleted (ForgetIdentity) may sign in again and have their
-// mailboxes back, so those keep their places. For checks and counts, as TenantAccounts.
+// oldest first: every one but those of a forgotten person (RemoveMember, DeleteOwnAccount,
+// ForgetIdentity), which wait for their removal without a password and which nobody in the team
+// can remove. Someone whose sign-in was deleted may sign in again and have their mailboxes
+// back: those count again then, stopped, and each runs only once there is a place for it
+// (SetAccountSecretWithin). For checks and counts, as TenantAccounts.
 func (s *Store) PlacedAccounts(ctx context.Context, tenantID int64) ([]Account, error) {
 	ctx = WithTenant(ctx, tenantID)
 	return s.listAccounts(ctx, `SELECT `+accountCols+` FROM accounts a WHERE a.tenant_id = ? AND `+placedAccounts+` ORDER BY a.id`, tenantID)
 }
 
-// placedAccounts is the condition that an accounts row takes a mailbox place (PlacedAccounts):
-// a forgotten user without an identity can never come back.
-const placedAccounts = `user_id NOT IN (SELECT user_id FROM forgotten WHERE user_id NOT IN (SELECT user_id FROM identities))`
+// placedAccounts is the condition that an accounts row takes a mailbox place (PlacedAccounts).
+const placedAccounts = `user_id NOT IN (SELECT user_id FROM forgotten)`
 
 func (s *Store) listAccounts(ctx context.Context, query string, args ...any) ([]Account, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -307,10 +307,13 @@ var ErrNoSecret = errors.New("the mailbox's password was deleted; enter it again
 // when the key it was sealed under does not open, and ErrNoSecret when the secret was
 // deleted.
 func (s *Store) AccountSecret(ctx context.Context, id int64) (string, error) {
-	ctx = s.tenantFor(ctx, ofAccount, id)
+	return s.openSecret(s.tenantFor(ctx, ofAccount, id), s.db, id)
+}
+
+func (s *Store) openSecret(ctx context.Context, q querier, id int64) (string, error) {
 	var tenantID int64
 	var secretEnc, dekEnc []byte
-	err := s.db.QueryRowContext(ctx, `SELECT tenant_id, secret_enc, dek_enc FROM accounts WHERE id = ?`, id).Scan(&tenantID, &secretEnc, &dekEnc)
+	err := q.QueryRowContext(ctx, `SELECT tenant_id, secret_enc, dek_enc FROM accounts WHERE id = ?`, id).Scan(&tenantID, &secretEnc, &dekEnc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -320,7 +323,7 @@ func (s *Store) AccountSecret(ctx context.Context, id int64) (string, error) {
 	if len(secretEnc) == 0 {
 		return "", ErrNoSecret
 	}
-	key, err := s.tenantKey(WithTenant(ctx, tenantID), s.db, tenantID)
+	key, err := s.tenantKey(WithTenant(ctx, tenantID), q, tenantID)
 	if err != nil {
 		return "", fmt.Errorf("decrypt account secret: %w", err)
 	}
@@ -599,23 +602,86 @@ func (s *Store) UpdateAccount(ctx context.Context, a Account) error {
 	})
 }
 
-// SetAccountSecret replaces an account's app password, sealed under its tenant's key. The
-// change is recorded under ctx's actor: one rotated by a provider is made WithoutActor.
-func (s *Store) SetAccountSecret(ctx context.Context, id int64, secret string) error {
-	return s.accountChange(ctx, id, "set account secret", func(ctx context.Context, tx *txn, a Account) error {
-		key, err := s.tenantKey(ctx, tx, a.TenantID)
-		if err != nil {
-			return fmt.Errorf("set account secret: %w", err)
+// RenewAccountSecret stores renewed in place of used, the secret a login was just made with,
+// when the provider replaced it. It never starts a mailbox again: ErrNoSecret when the secret was
+// deleted while the login ran (ForgetIdentity), and when another was stored meanwhile that one
+// stays. Made WithoutActor it is not recorded: nobody changed the mailbox.
+func (s *Store) RenewAccountSecret(ctx context.Context, id int64, used, renewed string) error {
+	err := s.accountChange(ctx, id, "renew account secret", func(ctx context.Context, tx *txn, a Account) error {
+		now, err := s.openSecret(ctx, tx, id)
+		switch {
+		case err != nil:
+			return err
+		case now != used:
+			return errNewerSecret
 		}
-		secretEnc, dekEnc, err := key.Seal(secretAccount, strconv.FormatInt(id, 10), []byte(secret))
-		if err != nil {
-			return fmt.Errorf("encrypt account secret: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET secret_enc = ?, dek_enc = ? WHERE id = ?`, secretEnc, dekEnc, id); err != nil {
-			return fmt.Errorf("set account secret: %w", err)
-		}
-		return record(ctx, tx, a.TenantID, 0, AuditMailboxChanged, a.Username, "new password or sign-in")
+		return s.sealSecret(ctx, tx, a, renewed)
 	})
+	if errors.Is(err, errNewerSecret) {
+		return nil
+	}
+	return err
+}
+
+var errNewerSecret = errors.New("another secret was stored meanwhile")
+
+// SetAccountSecretWithin replaces an account's app password or token with one its owner gave,
+// sealed under its tenant's key, in a tenant that may have at most max mailboxes (NoLimit: any
+// number). The change is recorded under ctx's actor. A mailbox whose secret was deleted
+// (Account.SecretGone) gets one only while fewer than max others have theirs, else a
+// *NoPlaceError and nothing changes: the team may have filled the places while its owner was
+// gone. The count and the change are one write transaction, as in CreateAccountWithin, so two
+// people who come back at once cannot both take the last place. ErrNotFound when the owner was
+// forgotten meanwhile.
+func (s *Store) SetAccountSecretWithin(ctx context.Context, id int64, secret string, max int) error {
+	return s.accountChange(ctx, id, "set account secret", func(ctx context.Context, tx *txn, a Account) error {
+		if err := placeFor(ctx, tx, a, max); err != nil {
+			return err
+		}
+		return s.sealSecret(ctx, tx, a, secret)
+	})
+}
+
+// PlaceFor is SetAccountSecretWithin's check alone, for before a login is tried.
+func (s *Store) PlaceFor(ctx context.Context, a Account, max int) error {
+	return placeFor(WithTenant(ctx, a.TenantID), s.db, a, max)
+}
+
+func placeFor(ctx context.Context, q querier, a Account, max int) error {
+	if !a.SecretGone {
+		return nil
+	}
+	var gone, owner bool
+	var others int
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM forgotten WHERE user_id = ?1),
+		EXISTS (SELECT 1 FROM users WHERE id = ?1 AND role = 'owner'),
+		(SELECT COUNT(*) FROM accounts WHERE tenant_id = ?2 AND id != ?3 AND length(secret_enc) > 0 AND `+placedAccounts+`)`,
+		a.UserID, a.TenantID, a.ID).Scan(&gone, &owner, &others); err != nil {
+		return fmt.Errorf("find a place for a mailbox: %w", err)
+	}
+	switch {
+	case gone:
+		return ErrNotFound
+	case max >= 0 && others >= max:
+		return &NoPlaceError{Limit: max, Others: others, Owner: owner}
+	}
+	return nil
+}
+
+// sealSecret stores secret as a's, sealed under its tenant's key.
+func (s *Store) sealSecret(ctx context.Context, tx *txn, a Account, secret string) error {
+	key, err := s.tenantKey(ctx, tx, a.TenantID)
+	if err != nil {
+		return fmt.Errorf("set account secret: %w", err)
+	}
+	secretEnc, dekEnc, err := key.Seal(secretAccount, strconv.FormatInt(a.ID, 10), []byte(secret))
+	if err != nil {
+		return fmt.Errorf("encrypt account secret: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET secret_enc = ?, dek_enc = ? WHERE id = ?`, secretEnc, dekEnc, a.ID); err != nil {
+		return fmt.Errorf("set account secret: %w", err)
+	}
+	return record(ctx, tx, a.TenantID, 0, AuditMailboxChanged, a.Username, "new password or sign-in")
 }
 
 // LastMailAt is when the newest email MailRules has seen in an account arrived (its

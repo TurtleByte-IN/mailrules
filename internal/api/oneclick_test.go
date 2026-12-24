@@ -62,7 +62,10 @@ func oneClickModule() ext.Module {
 				}
 				if acct := q.Get("account"); acct != "" {
 					id, _ := strconv.ParseInt(acct, 10, 64)
-					if err := h.ReconnectMailbox(r.Context(), id, q.Get("address"), q.Get("secret")); err != nil {
+					if err := h.ReconnectMailbox(r.Context(), id, q.Get("address"), q.Get("secret")); errors.Is(err, ext.ErrMailboxNoPlace) {
+						h.MailboxFailed(w, r, ext.MailboxNoPlace)
+						return
+					} else if err != nil {
 						h.WriteJSON(w, http.StatusOK, map[string]string{"failed": err.Error()})
 						return
 					}

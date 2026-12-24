@@ -2,6 +2,8 @@
 // goes on at Rules), ?reconnected=<id>, or ?mailbox_error=<code> when it failed. The
 // codes are ext.Mailbox* in the daemon.
 
+import { isOwner } from './auth.svelte';
+
 const failed = "That sign-in didn't go through, so no mailbox was connected. Try again.";
 
 const messages: Record<string, string> = {
@@ -17,6 +19,13 @@ const messages: Record<string, string> = {
   workspace_only:
     'Personal Gmail connects with an app password. Google sign-in is only for Google Workspace accounts whose admin trusts MailRules, so no mailbox was connected.',
 };
+
+/** Why a mailbox whose owner is back stays stopped, with what the signed-in person can do about it. */
+const noPlace = () =>
+  'Your plan has no room for this mailbox, so it stays stopped. ' +
+  (isOwner() ? 'Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first.' : 'Ask an Owner of your team for more room.');
+
+const reason = (code: string) => (code === 'no_place' ? noPlace() : Object.hasOwn(messages, code) ? messages[code] : failed);
 
 export interface MailboxReturn {
   /** The mailbox just added: the wizard opens at its Rules step for it. */
@@ -36,7 +45,7 @@ export function mailboxReturn(query: string): MailboxReturn {
   return {
     added: Number(q.get('added')) || undefined,
     reconnected: Number(q.get('reconnected')) || undefined,
-    error: code === null ? undefined : Object.hasOwn(messages, code) ? messages[code] : failed,
+    error: code === null ? undefined : reason(code),
     gmailAppPassword: code === 'workspace_only' || undefined,
   };
 }

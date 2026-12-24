@@ -230,7 +230,7 @@
                 inputmode="numeric"
                 class="field w-24"
                 min={p.min_seats ?? 1}
-                max={p.max_seats}
+                max={info.plan === p.id && info.seats !== null && p.max_seats ? Math.max(p.max_seats, info.seats) : p.max_seats}
                 value={seats}
                 oninput={(e) => (seatsChosen[p.id] = e.currentTarget.valueAsNumber)}
               />

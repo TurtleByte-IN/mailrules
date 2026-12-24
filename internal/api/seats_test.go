@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -558,6 +560,101 @@ func TestFillingSeatsAboveTheMost(t *testing.T) {
 	}
 }
 
+// A team on 8 seats where the plan sells 6 may keep its 8 at the other interval (MAI-380), but the
+// number it has is the one it has when its change gets its turn (MAI-396): not the 8 reported when
+// the seat worker is just giving two of them back, and the 8 agreed to when an old report says 6.
+func TestKeptSeatsAreThoseOfTheTurn(t *testing.T) {
+	const keep8 = `{"plan":"team","interval":"year","seats":8}`
+	svc := &seatService{plan: store.PlanTeam, interval: store.IntervalMonth, seats: 3}
+	w := seatWorld{svc: svc, teamWorld: newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
+		ms := sixSeatModules(ft, fb)
+		ms[1].Billing.ChangePlan = svc.change
+		return ms
+	})}
+	svc.set(func(s *seatService) { s.seats = 8 })
+	w.report(t)
+	for _, who := range []string{"d", "e", "f"} {
+		if r := w.invite(who); r.status != http.StatusCreated {
+			t.Fatalf("invitation of %s = %d %s", who, r.status, r.raw)
+		}
+	}
+	if err := w.owner.st.QueueSeatCheck(t.Context(), w.tenant, w.owner.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	svc.set(func(s *seatService) { s.bought = 0 })
+	var r reply
+	wait := w.beside(func() { r = w.switchTo(keep8) })
+	w.seatWorker(t) // 8 to 6, not reported yet
+	wait()
+	if r.status != http.StatusBadRequest || r.body.Error.Message != "Choose from 2 to 6 seats. For more, write to support@mailrules.app." {
+		t.Errorf("keeping 8 seats just after two went back = %d %s", r.status, r.raw)
+	}
+	if plan, paid := svc.stands(); plan != store.PlanTeam || paid != 6 || svc.bought != 0 || svc.interval != store.IntervalMonth {
+		t.Errorf("%s, %s, %d seats paid for, %d bought; want 6 monthly and none bought", plan, svc.interval, paid, svc.bought)
+	}
+
+	// Support gives them back, and an old report of 6 comes after the 8 were agreed to.
+	svc.set(func(s *seatService) { s.seats = 8 })
+	w.report(t)
+	if r := w.invite("g"); r.status != http.StatusCreated {
+		t.Fatalf("seventh person = %d %s", r.status, r.raw)
+	}
+	svc.set(func(s *seatService) { s.seats = 6 })
+	w.reportAt(t, w.owner.ck.t.Add(-time.Second))
+	svc.set(func(s *seatService) { s.seats = 8 })
+	if r := w.switchTo(`{"plan":"team","interval":"year","seats":9}`); !strings.Contains(r.body.Error.Message, "or keep the 8 you have") {
+		t.Errorf("9 seats = %d %s", r.status, r.raw)
+	}
+	if r := w.switchTo(keep8); r.status != http.StatusAccepted || svc.interval != store.IntervalYear || svc.seats != 8 {
+		t.Errorf("keeping 8 seats = %d %s, at the billing service %s %d", r.status, r.raw, svc.interval, svc.seats)
+	}
+}
+
+// A browser that is slow to send its change does not hold the team's turn: others may invite.
+func TestSlowChangeDoesNotHoldTheTurn(t *testing.T) {
+	w := newSeatWorld(t)
+	body, send := io.Pipe()
+	reading, done := make(chan struct{}), make(chan int, 1)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/plan/change", nil)
+	req.Body = readTold{body, sync.OnceFunc(func() { close(reading) })}
+	req.ContentLength = -1
+	for name, value := range w.owner.cookies {
+		req.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	req.Header.Set(csrfHeader, w.owner.cookies[csrfCookie])
+	go func() {
+		rec := httptest.NewRecorder()
+		w.owner.h.ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+	select {
+	case <-reading:
+	case code := <-done:
+		t.Fatalf("the change was answered %d before its body was read", code)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if r := w.owner.send(ctx, http.MethodPost, "/api/invitations", `{"email":"d@team.test","role":"member"}`, nil); r.status != http.StatusCreated {
+		t.Errorf("an invitation while a change is still being sent = %d %s", r.status, r.raw)
+	}
+	_, _ = io.WriteString(send, `{"plan":"team","interval":"year","seats":4}`)
+	_ = send.Close()
+	if code := <-done; code != http.StatusAccepted {
+		t.Errorf("the change, once sent = %d", code)
+	}
+}
+
+// readTold is a body that tells when it is first read.
+type readTold struct {
+	io.ReadCloser
+	told func()
+}
+
+func (r readTold) Read(p []byte) (int, error) {
+	r.told()
+	return r.ReadCloser.Read(p)
+}
+
 // The seats the billing service agreed to count, not those it reported last (MAI-396): a seat it
 // sold for an invitation that was not kept is given back though the report still says it was paid
 // for all along.
@@ -771,16 +868,18 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusConflict || r.body.Error.Code != "payment_due" || r.body.Error.Message != owner {
 		t.Errorf("change = %d %s", r.status, r.raw)
 	}
-	w.svc.set(func(s *seatService) { s.err = ext.ErrChargeLimit })
-	invited(w.owner, http.StatusBadGateway, "billing_error", "")
-	waits(false, "nothing was bought")
+	for _, refusal := range []error{ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
+		w.svc.set(func(s *seatService) { s.err = refusal })
+		invited(w.owner, http.StatusBadGateway, "billing_error", "")
+		waits(false, "nothing was bought")
+	}
 
 	// Five seats agreed to and three used, but the billing service has only three.
 	w.svc.set(func(s *seatService) { s.err = nil })
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusAccepted {
 		t.Fatalf("change = %d %s", r.status, r.raw)
 	}
-	for _, refusal := range []error{ext.ErrPaymentDeclined, ext.ErrChargeLimit} {
+	for _, refusal := range []error{ext.ErrPaymentDeclined, ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
 		w.svc.set(func(s *seatService) { s.seats, s.err = 3, refusal })
 		if errors.Is(refusal, ext.ErrPaymentDeclined) {
 			invited(w.owner, http.StatusConflict, "payment_due", owner)
