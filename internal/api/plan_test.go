@@ -338,7 +338,7 @@ func TestPlanCheckoutWhilePaymentPending(t *testing.T) {
 func TestPlanCheckoutNamesEveryOwner(t *testing.T) {
 	w := newTeamWorld(t)
 	e := w.owner
-	if err := e.st.SetRole(t.Context(), w.tenant, w.ids["admin"], store.RoleOwner, e.ck.t.Unix()); err != nil {
+	if err := e.st.SetRole(t.Context(), w.tenant, w.ids["owner"], w.ids["admin"], store.RoleOwner, e.ck.t.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := e.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, e.ck.t.Unix()); err != nil {
