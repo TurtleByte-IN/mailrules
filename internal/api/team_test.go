@@ -279,7 +279,7 @@ func TestTeamMembersInvitationsAndAudit(t *testing.T) {
 
 	// An invitation that cannot be sent is withdrawn; one revoked is taken back.
 	w.ft.inviteErr = errors.New("service down")
-	o.refuse(http.MethodPost, "/api/invitations", `{"email":"later@team.test","role":"member"}`, http.StatusBadGateway, "invite_failed", "")
+	o.refuse(http.MethodPost, "/api/invitations", `{"email":"later@team.test","role":"member"}`, statusUpstream, "invite_failed", "")
 	w.ft.inviteErr = nil
 	inv := o.call(http.MethodPost, "/api/invitations", `{"email":"later@team.test","role":"member"}`, http.StatusCreated)["invitation"].(map[string]any)
 	conform(t, o.doc, "Invitation", inv)
@@ -615,7 +615,7 @@ func TestInvitationAddsSeat(t *testing.T) {
 	}
 	w.fb.err = errors.New("card declined")
 	r := a.do(http.MethodPost, "/api/invitations", `{"email":"sixth@team.test","role":"member"}`)
-	if r.status != http.StatusBadGateway || r.body.Error.Code != "billing_error" || !strings.Contains(r.body.Error.Message, "nobody was invited") {
+	if r.status != statusUpstream || r.body.Error.Code != "billing_error" || !strings.Contains(r.body.Error.Message, "nobody was invited") {
 		t.Fatalf("invitation the billing service refused a seat for = %d %s", r.status, r.raw)
 	}
 	w.fb.err = nil
@@ -756,7 +756,7 @@ func TestFreedSeatsGoBack(t *testing.T) {
 	paid(2)
 
 	w.ft.inviteErr = errors.New("service down")
-	o.refuse(http.MethodPost, "/api/invitations", `{"email":"b@team.test","role":"member"}`, http.StatusBadGateway, "invite_failed", "")
+	o.refuse(http.MethodPost, "/api/invitations", `{"email":"b@team.test","role":"member"}`, statusUpstream, "invite_failed", "")
 	w.ft.inviteErr = nil
 	if got := settle(o.ck.t); !slices.Equal(got, two) {
 		t.Errorf("after a seat bought for an invitation that could not be sent: %q, want %q", got, two)

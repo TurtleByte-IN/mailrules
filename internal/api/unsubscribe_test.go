@@ -123,7 +123,7 @@ func TestUnsubscribe(t *testing.T) {
 		t.Errorf("links called for senders without one: %d", n-1)
 	}
 
-	// A site that refuses, or a link to a private network: 502 naming the host, never the
+	// A site that refuses, or a link to a private network: 503 naming the host, never the
 	// link, and nothing is recorded.
 	fake.SetErr(func(link string) error {
 		switch unsubscribe.Host(link) {
@@ -139,7 +139,7 @@ func TestUnsubscribe(t *testing.T) {
 		"news@six.example":  "The unsubscribe link of six.example leads to a private network",
 	} {
 		r := e.do(http.MethodPost, "/api/senders/address/"+strings.ReplaceAll(addr, "@", "%40")+"/unsubscribe", "")
-		if r.status != http.StatusBadGateway || r.body.Error.Code != "unsubscribe_failed" || !strings.Contains(r.body.Error.Message, want) ||
+		if r.status != statusUpstream || r.body.Error.Code != "unsubscribe_failed" || !strings.Contains(r.body.Error.Message, want) ||
 			strings.Contains(r.body.Error.Message, "token") {
 			t.Errorf("%s = %d %+v", addr, r.status, r.body.Error)
 		}
@@ -168,7 +168,7 @@ func TestUnsubscribe(t *testing.T) {
 		return nil
 	})
 	before := len(fake.Calls())
-	e.refuse(http.MethodPost, "/api/senders/address/news%40eight.example/unsubscribe", "", http.StatusBadGateway, "unsubscribe_failed", "")
+	e.refuse(http.MethodPost, "/api/senders/address/news%40eight.example/unsubscribe", "", statusUpstream, "unsubscribe_failed", "")
 	if row := e.sendersByValue()["news@eight.example"]; row["unsubscribed_at"] != nil || row["verdict"] != nil {
 		t.Errorf("half unsubscribed = %v", row)
 	}

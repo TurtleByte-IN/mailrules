@@ -18,6 +18,7 @@ const info = (over: Partial<PlanInfo> = {}): PlanInfo => ({
   status: null,
   period_end: null,
   seats: null,
+  seats_agreed: over.seats ?? null,
   seats_used: null,
   company_sign_in: null,
   trial_ends_at: trialEnd,
@@ -243,6 +244,35 @@ describe('the Team plan, sold by the seat', () => {
     expect([seats.value, seats.min, seats.max]).toEqual(['25', '2', '25']);
     await fireEvent.click(within(team).getByRole('button', { name: 'Switch to Team' }));
     await waitFor(() => expect(calls.find((c) => c.call === 'POST /api/plan/change')?.body).toEqual({ plan: 'team', interval: 'year', seats: 25 }));
+  });
+
+  it('offers the seats last agreed to while a seat given back is not reported yet', async () => {
+    const current = pro({ plan: 'team', seats: 8, seats_agreed: 7, seats_used: 7, plans: [...info().plans, teamTerms] });
+    const calls = daemon(() => current, (call) => (call === 'POST /api/plan/change' ? [202, current] : [404]));
+    render(Plan);
+    expect((await screen.findByRole('region', { name: 'Your plan' })).textContent).toContain('Your plan has 7 seats; 7 are taken');
+    await fireEvent.click(screen.getByRole('button', { name: /^Yearly/ }));
+    await fireEvent.click(within(await card('Team')).getByRole('button', { name: 'Switch to Team' }));
+    await waitFor(() => expect(calls.find((c) => c.call === 'POST /api/plan/change')?.body).toEqual({ plan: 'team', interval: 'year', seats: 7 }));
+  });
+
+  it('leaves the way back open after a change of interval and seats that is not reported yet', async () => {
+    // Monthly with 5 seats is reported; yearly with 3 is agreed to.
+    const current = pro({ plan: 'team', seats: 5, seats_agreed: 3, seats_used: 3, plans: [...info().plans, teamTerms] });
+    const calls = daemon(() => current, (call) => (call === 'POST /api/plan/change' ? [202, current] : [404]));
+    render(Plan);
+    const team = await card('Team');
+    expect(within(team).queryByRole('button', { name: 'Current plan' })).toBeNull();
+    await fireEvent.click(within(team).getByRole('button', { name: 'Change seats' }));
+    await waitFor(() => expect(calls.find((c) => c.call === 'POST /api/plan/change')?.body).toEqual({ plan: 'team', interval: 'month', seats: 3 }));
+  });
+
+  it('lets a team keep the seats last agreed to, past the most sold, before they are reported', async () => {
+    const current = pro({ plan: 'team', seats: 8, seats_agreed: 25, seats_used: 7, plans: [...info().plans, teamTerms] });
+    daemon(() => current);
+    render(Plan);
+    const seats = within(await card('Team')).getByLabelText('Seats') as HTMLInputElement;
+    expect([seats.value, seats.max]).toEqual(['25', '25']);
   });
 
   it('sends no seats for a plan not sold by the seat', async () => {

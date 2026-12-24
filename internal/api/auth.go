@@ -450,7 +450,7 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, errNotSaid) {
 				msg = "The sign-in service did not confirm the deletion. MailRules keeps checking and finishes it if it went through. If your account still works later, delete it again."
 			}
-			writeError(w, http.StatusBadGateway, "sign_in_error", msg, "")
+			writeError(w, statusUpstream, "sign_in_error", msg, "")
 			return
 		}
 	}

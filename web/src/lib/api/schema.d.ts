@@ -94,7 +94,7 @@ export interface paths {
          *     case and surrounding spaces); another one is 400 `invalid_input` at `email` and changes
          *     nothing. When the sign-in module can delete people at its sign-in service
          *     (`ext.Module.DeleteIdentity`), the service deletes them first: when it fails and
-         *     still has them, the answer is 502 `sign_in_error` and nothing is deleted. When it fails
+         *     still has them, the answer is 503 `sign_in_error` and nothing is deleted. When it fails
          *     without saying whether it has, the answer is the same with a message that says so, and
          *     the daemon finishes the deletion by itself should the service later say that they are gone. That a team keeps an owner (409
          *     `last_owner`) is decided before the service is asked, not counting an owner who is
@@ -1347,7 +1347,10 @@ export interface paths {
          *
          *     A team that has more seats than the plan sells (support gave them) keeps that number at
          *     the other interval, unless the billing service does not sell it there (409
-         *     `seats_not_sold`): then nothing changed.
+         *     `seats_not_sold`): then nothing changed. The number it has is `seats_agreed`.
+         *
+         *     When the billing service does not answer (503), the change may have been made. A number
+         *     of seats chosen then stays if it was, and the change may be asked for again.
          *
          *     The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
          *     move to any other plan. Fewer seats than company sign-in comes with
@@ -1686,7 +1689,7 @@ export interface paths {
         /**
          * Remove a member from the team
          * @description The sign-in service takes them out of the team's organisation first; when it does not,
-         *     nothing is removed (502 `sign_in_error`). When it fails without saying whether it has,
+         *     nothing is removed (503 `sign_in_error`). When it fails without saying whether it has,
          *     the answer is the same with a message that says so, and the daemon finishes the removal by itself should the service
          *     later say that they are gone; until it has said, they count as gone in what is decided
          *     about the team. Before it is asked the daemon decides whether
@@ -1737,7 +1740,7 @@ export interface paths {
         /**
          * Invite a person by email
          * @description The daemon keeps the invitation, which takes a seat, then the module has the sign-in
-         *     service send it; when that fails the invitation is withdrawn (502 `invite_failed`).
+         *     service send it; when that fails the invitation is withdrawn (503 `invite_failed`).
          *     The caller's role is read again as it is kept: someone who has lost it, or whose own
          *     removal is under way, invites nobody (403 `role_required`).
          *     Once the person accepts and signs in under the team's organisation, they join with
@@ -1746,7 +1749,7 @@ export interface paths {
          *     the daemon first has the billing service agree to the seats the team then needs, a
          *     missing one added at once and charged for the rest of the period, and keeps the
          *     invitation only once it agrees, or when it does not answer and the seats it last
-         *     agreed to are enough (502 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when a renewal is unpaid or the payment for the seat is declined; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
+         *     agreed to are enough (503 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when a renewal is unpaid or the payment for the seat is declined; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
          *     the plan sells (`seats.max`), and on any other plan, it is refused (409 `seat_limit`,
          *     the message says what to do). Refused for a member (409 `already_member`), for an address with a MailRules account of its own in any team
          *     (409 `has_account`, at `email`: that person must delete their own account first) and
@@ -1880,7 +1883,7 @@ export interface paths {
          *     | `usage.updated` | `EventEmpty` | a model call was recorded: refetch stats |
          *     | `notifications.changed` | `EventEmpty` | a notification destination was added or removed, or a delivery recorded: refetch `/api/notifications` |
          *     | `questions.changed` | `EventEmpty` | a question about the person's moves was asked, brought up to date or answered: refetch `/api/activity/questions` |
-         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended): refetch `/api/plan`, `/api/settings` (its `features`) and `/api/limits` |
+         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended), or an invitation took a seat or a freed one was given back: refetch `/api/plan`, `/api/settings` (its `features`), `/api/limits` and `/api/members` |
          *
          *     The daemon keeps the last 200 events. A client that reconnects sends the last id it saw
          *     in `Last-Event-ID` (EventSource does this by itself) and is first sent what it missed;
@@ -3208,8 +3211,10 @@ export interface components {
              * @description When the paid period ends (renews, or ends when cancelled)
              */
             period_end: number | null;
-            /** @description The seats bought of a plan sold by the seat (Team), while it runs; null otherwise */
+            /** @description The seats bought of a plan sold by the seat (Team), while it runs, as last reported: the limits and company sign-in go by them; null otherwise */
             seats: number | null;
+            /** @description The seats the billing service last agreed to, the number to show and to keep: ahead of `seats` until a change, or a seat given back, is reported; null when `seats` is */
+            seats_agreed: number | null;
             /** @description The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner always; null otherwise */
             seats_used: number | null;
             /** @description Where the tenant stands with company sign-in, for every role; null in a build that does not sell it (no sign-in module offers it, or the Team plan does not sell it) */
@@ -3589,7 +3594,7 @@ export interface components {
         Seats: {
             /** @description Members still in the team and invitations waiting; a removed member holds none */
             used: number;
-            /** @description The seats the plan has; null = any number (a build that sells no plans) */
+            /** @description The seats the plan has, on one sold by the seat those the billing service last agreed to (`seats_agreed` on GET /api/plan); null = any number (a build that sells no plans) */
             limit: number | null;
             /** @description With `price`: the most seats the plan sells (`max_seats`); an invitation past it is refused. Null otherwise */
             max: number | null;
@@ -3752,7 +3757,12 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description A mail server, model provider or sign-in service failed; `code` says which */
+        /**
+         * @description A service behind MailRules failed: a mail server, a model provider, the sign-in or the
+         *     billing service, a site; `code` says which and `message` is for the person. Never a 502 or
+         *     504: Cloudflare, in front of the hosted build, probably replaces the body of those with a
+         *     page of its own.
+         */
         Upstream: {
             headers: {
                 [name: string]: unknown;
@@ -3944,7 +3954,7 @@ export interface operations {
             403: components["responses"]["CsrfFailed"];
             404: components["responses"]["NotAvailable"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     authMe: {
@@ -4277,7 +4287,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     createRules: {
@@ -4307,7 +4317,7 @@ export interface operations {
             400: components["responses"]["Invalid"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     reorderRules: {
@@ -4367,7 +4377,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     suggestRules: {
@@ -4398,7 +4408,7 @@ export interface operations {
             403: components["responses"]["CsrfFailed"];
             404: components["responses"]["NotAvailable"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     exportRules: {
@@ -4565,7 +4575,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     undoRuleSince: {
@@ -4718,7 +4728,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["CsrfFailed"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     listActivity: {
@@ -4876,7 +4886,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     undoMessage: {
@@ -4903,7 +4913,7 @@ export interface operations {
             403: components["responses"]["CsrfFailed"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     listReview: {
@@ -4987,7 +4997,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     undoSince: {
@@ -5042,7 +5052,7 @@ export interface operations {
             403: components["responses"]["CsrfFailed"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     listBatches: {
@@ -5185,7 +5195,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["CsrfFailed"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     discardCleanupCheck: {
@@ -5291,7 +5301,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["CsrfFailed"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     listTemplates: {
@@ -5669,7 +5679,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["CsrfFailed"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     listNotifications: {
@@ -5794,7 +5804,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     updateMember: {
@@ -5890,7 +5900,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotAvailable"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     revokeInvitation: {
@@ -5977,7 +5987,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotAvailable"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     companySignInPortal: {
@@ -6011,7 +6021,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotAvailable"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["Upstream"];
         };
     };
     streamEvents: {

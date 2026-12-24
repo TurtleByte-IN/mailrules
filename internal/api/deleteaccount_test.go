@@ -84,7 +84,7 @@ func TestDeleteAccount(t *testing.T) {
 	// The service failing deletes nothing, and says so.
 	fail = errors.New("sign-in service: 503")
 	r := e.do(http.MethodPost, deletePath, `{"email":"dee@example.test"}`)
-	if r.status != http.StatusBadGateway || r.body.Error.Code != "sign_in_error" || r.body.Error.Message == "" {
+	if r.status != statusUpstream || r.body.Error.Code != "sign_in_error" || r.body.Error.Message == "" {
 		t.Fatalf("a failing service = %d %s", r.status, r.raw)
 	}
 	unchanged("after the service failed")

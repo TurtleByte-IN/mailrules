@@ -540,11 +540,18 @@ func fail(w http.ResponseWriter, r *http.Request, err error, what string) {
 		writeError(w, http.StatusConflict, "account_offline", "The mail account is not connected right now. Try again once it is live.", "")
 	case isMailError(err):
 		slog.WarnContext(r.Context(), "mail server error", "method", r.Method, "path", r.URL.Path, "error", err.Error())
-		writeError(w, http.StatusBadGateway, "mailbox_error", "The mail server refused the change or could not be reached. Try again.", "")
+		writeError(w, statusUpstream, "mailbox_error", "The mail server refused the change or could not be reached. Try again.", "")
 	default:
 		internalError(w, r, err)
 	}
 }
+
+// statusUpstream is the status when a service behind the daemon failed: a mail server, a model
+// provider, the sign-in or the billing service, a site asked to unsubscribe. It is never 502 or 504:
+// Cloudflare, in front of the hosted build, probably replaces the body of those with a page of its
+// own, so that the message never reaches the browser (MAI-299, MAI-392). Its docs disagree on that
+// (their pages "Error 502 or 504" and "Error responses"), and nobody has seen it happen here.
+const statusUpstream = http.StatusServiceUnavailable
 
 func isMailError(err error) bool {
 	for _, target := range []error{mail.ErrAuth, mail.ErrReconnect, mail.ErrTLS, mail.ErrConnection, mail.ErrThrottled, mail.ErrUnsupported, mail.ErrNoFolder, mail.ErrNotFound} {
