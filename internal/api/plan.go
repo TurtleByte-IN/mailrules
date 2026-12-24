@@ -610,18 +610,34 @@ func (s *server) applyPlan(ctx context.Context, tenantID int64, before, after st
 	s.Hub.Publish(tenantID, 0, events.PlanChanged, nil)
 }
 
+// storedPlan is a module's plan as the store keeps it.
+func storedPlan(p ext.Plan) store.Plan {
+	out := store.Plan{Plan: p.Plan, Interval: p.Interval, Status: p.Status, Record: p.Record, Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}
+	if !p.PeriodEnd.IsZero() {
+		out.PeriodEnd = p.PeriodEnd.Unix()
+	}
+	return out
+}
+
+// NextPlan is the build's ext.Billing.Next as the store asks it (store.WithNextPlan), or nil.
+func NextPlan(modules []ext.Module) store.NextPlan {
+	b := billingOf(modules)
+	if b == nil || b.Next == nil {
+		return nil
+	}
+	return func(record string, at int64) (store.Plan, bool) {
+		p, ok := b.Next(record, time.Unix(at, 0))
+		return storedPlan(p), ok
+	}
+}
+
 // SetPlan records the tenant's plan as the billing module reports it and acts on it (ext.Host).
 // The change is recorded in the audit log under the billing service.
 func (h host) SetPlan(ctx context.Context, tenantID int64, p ext.Plan) error {
-	var end int64
-	if !p.PeriodEnd.IsZero() {
-		end = p.PeriodEnd.Unix()
-	}
 	if _, ok := store.ActorOf(ctx); !ok {
 		ctx = store.WithActor(ctx, store.Actor{Name: "Billing service"})
 	}
-	before, after, err := h.s.store.SetPlan(ctx, tenantID, store.Plan{Plan: p.Plan, Interval: p.Interval, Status: p.Status,
-		PeriodEnd: end, Record: p.Record, Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}, h.s.now().Unix())
+	before, after, err := h.s.store.SetPlan(ctx, tenantID, storedPlan(p), h.s.now().Unix())
 	if errors.Is(err, store.ErrNotFound) {
 		return ext.ErrNoTenant
 	}

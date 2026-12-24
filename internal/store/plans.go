@@ -86,32 +86,39 @@ func (p PlanState) Ended() bool { return p.EndedAt != 0 }
 
 // TenantPlan returns the tenant's plan at now: the one the billing module last reported, or
 // the trial while no plan was bought and TrialDays have not passed since the tenant was
-// made, else ended. ErrNotFound for a tenant that does not exist.
+// made, else ended. One cancelled at its period's end is over from that moment, with no report:
+// the plan is then the one that follows it (WithNextPlan), if any. ErrNotFound for a tenant that does not exist.
 func (s *Store) TenantPlan(ctx context.Context, tenantID, now int64) (PlanState, error) {
-	return tenantPlan(WithTenant(ctx, tenantID), s.db, tenantID, now)
+	return s.tenantPlan(WithTenant(ctx, tenantID), s.db, tenantID, now)
 }
 
 // tenantPlan is TenantPlan on q, the database or a transaction.
-func tenantPlan(ctx context.Context, q querier, tenantID, now int64) (PlanState, error) {
+func (s *Store) tenantPlan(ctx context.Context, q querier, tenantID, now int64) (PlanState, error) {
+	st, _, err := s.planAt(ctx, q, tenantID, now)
+	return st, err
+}
+
+// planAt is tenantPlan, and the plan as it was last stored: the same state, unless that plan
+// ended by the clock and another followed it, which nothing has recorded yet.
+func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st, stored PlanState, err error) {
 	var (
 		created   int64
 		plan      sql.NullString
 		periodEnd sql.NullInt64
 		endedAt   sql.NullInt64
 		ssoEnds   sql.NullInt64
-		st        PlanState
 	)
-	err := q.QueryRowContext(ctx,
+	err = q.QueryRowContext(ctx,
 		`SELECT t.created_at, p.plan, COALESCE(p.interval, ''), COALESCE(p.status, ''), p.period_end, COALESCE(p.record, ''),
 		        p.ended_at, COALESCE(p.warned, 0), COALESCE(p.secrets_deleted, FALSE), COALESCE(p.seats, 0), COALESCE(p.company_sign_in, FALSE),
 		        p.company_sign_in_ends_at
 		 FROM tenants t LEFT JOIN plans p ON p.tenant_id = t.id WHERE t.id = ?`, tenantID).
 		Scan(&created, &plan, &st.Interval, &st.Status, &periodEnd, &st.Record, &endedAt, &st.Warned, &st.SecretsDeleted, &st.Seats, &st.CompanySignInAddOn, &ssoEnds)
 	if errors.Is(err, sql.ErrNoRows) {
-		return PlanState{}, ErrNotFound
+		return PlanState{}, PlanState{}, ErrNotFound
 	}
 	if err != nil {
-		return PlanState{}, fmt.Errorf("read the tenant's plan: %w", err)
+		return PlanState{}, PlanState{}, fmt.Errorf("read the tenant's plan: %w", err)
 	}
 	st.TrialEnd = created + TrialDays*day
 	st.PeriodEnd, st.CompanySignInEndsAt = periodEnd.Int64, ssoEnds.Int64
@@ -126,12 +133,28 @@ func tenantPlan(ctx context.Context, q querier, tenantID, now int64) (PlanState,
 		if st.EndedAt == 0 {
 			st.EndedAt = now
 		}
-	case st.Status == StatusCancelsAtPeriodEnd && st.PeriodEnd != 0 && now >= st.PeriodEnd:
-		st.Plan.Plan, st.EndedAt = PlanEnded, st.PeriodEnd
 	default:
 		st.Plan.Plan = plan.String
+		stored = st
+		for st.Plan.over(now) {
+			end := st.PeriodEnd
+			if s.next != nil {
+				if next, ok := s.next(st.Record, end); ok && !next.over(end) {
+					st.Plan = next
+					continue
+				}
+			}
+			st.Plan.Plan, st.EndedAt = PlanEnded, end
+			return st, st, nil
+		}
+		return st, stored, nil
 	}
-	return st, nil
+	return st, st, nil
+}
+
+// over reports whether p has ended at now with no report of it: cancelled, and its period over.
+func (p Plan) over(now int64) bool {
+	return p.Plan == PlanEnded || p.Status == StatusCancelsAtPeriodEnd && p.PeriodEnd != 0 && now >= p.PeriodEnd
 }
 
 // SetPlan stores the tenant's plan as the billing module reports it, at now, and returns the
@@ -144,6 +167,25 @@ func tenantPlan(ctx context.Context, q querier, tenantID, now int64) (PlanState,
 // interval or status it does not know, a team plan with no seat or another plan with seats
 // or the add-on; ErrNotFound for a tenant that does not exist.
 func (s *Store) SetPlan(ctx context.Context, tenantID int64, p Plan, now int64) (before, after PlanState, err error) {
+	return s.setPlan(ctx, tenantID, p, now, nil)
+}
+
+// FollowPlan stores, at now, the plan that followed the tenant's last stored one when that ended
+// by the clock (WithNextPlan), and reports whether there was one to store. TenantPlan answers with
+// it from the first moment; this puts it in the audit log and where queries look. A report of the
+// module's meanwhile (SetPlan) wins.
+func (s *Store) FollowPlan(ctx context.Context, tenantID, now int64) (bool, error) {
+	st, stored, err := s.planAt(WithTenant(ctx, tenantID), s.db, tenantID, now)
+	if err != nil || st == stored {
+		return false, err
+	}
+	before, after, err := s.setPlan(ctx, tenantID, st.Plan, now, &stored.Record)
+	return before != after, err
+}
+
+// setPlan is SetPlan, which changes nothing when onlyAfter is given and is not the record of the
+// plan stored.
+func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, onlyAfter *string) (before, after PlanState, err error) {
 	if !slices.Contains([]string{PlanPersonal, PlanPro, PlanTeam, PlanEnded}, p.Plan) ||
 		!slices.Contains([]string{"", IntervalMonth, IntervalYear}, p.Interval) ||
 		!slices.Contains([]string{"", StatusActive, StatusPastDue, StatusCancelsAtPeriodEnd}, p.Status) ||
@@ -157,10 +199,13 @@ func (s *Store) SetPlan(ctx context.Context, tenantID int64, p Plan, now int64) 
 		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
-	if before, err = tenantPlan(ctx, tx, tenantID, now); err != nil {
+	if _, before, err = s.planAt(ctx, tx, tenantID, now); err != nil {
 		return PlanState{}, PlanState{}, err
 	}
-	stillEnded := p.Plan == PlanEnded || p.Status == StatusCancelsAtPeriodEnd && p.PeriodEnd != 0 && now >= p.PeriodEnd
+	if onlyAfter != nil && before.Record != *onlyAfter {
+		return before, before, nil
+	}
+	stillEnded := p.over(now)
 	keep := stillEnded && before.Ended() // the end-of-plan job's progress stays
 	var endedAt any                      // NULL: the plan runs, or ends at its period's end
 	if p.Plan == PlanEnded {
@@ -173,18 +218,24 @@ func (s *Store) SetPlan(ctx context.Context, tenantID int64, p Plan, now int64) 
 	if keep {
 		warned, deleted = before.Warned, before.SecretsDeleted
 	}
-	if _, err := tx.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO plans (tenant_id, plan, interval, status, period_end, record, ended_at, warned, secrets_deleted, updated_at, seats, company_sign_in)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (tenant_id) DO UPDATE SET plan = excluded.plan, interval = excluded.interval, status = excluded.status,
 		   period_end = excluded.period_end, record = excluded.record, ended_at = excluded.ended_at, warned = excluded.warned,
 		   warned_at = CASE WHEN ? THEN plans.warned_at ELSE NULL END,
 		   secrets_deleted = excluded.secrets_deleted, updated_at = excluded.updated_at, seats = excluded.seats,
-		   company_sign_in = excluded.company_sign_in`,
-		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep); err != nil {
+		   company_sign_in = excluded.company_sign_in
+		 WHERE ? OR plans.record = ?`,
+		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep,
+		onlyAfter == nil, before.Record)
+	if err != nil {
 		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
 	}
-	if after, err = tenantPlan(ctx, tx, tenantID, now); err != nil {
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return before, before, err
+	}
+	if after, err = s.tenantPlan(ctx, tx, tenantID, now); err != nil {
 		return PlanState{}, PlanState{}, err
 	}
 	if planLine(before) != planLine(after) {

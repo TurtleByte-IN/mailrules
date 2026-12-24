@@ -240,11 +240,11 @@ func seatsUsed(ctx context.Context, q querier, tenantID, now int64) (int, error)
 
 // takeSeat answers a *SeatLimitError, read in tx, when the tenant has no seat left for one
 // more person.
-func takeSeat(ctx context.Context, tx *txn, tenantID, now int64, seats SeatLimit) error {
+func (s *Store) takeSeat(ctx context.Context, tx *txn, tenantID, now int64, seats SeatLimit) error {
 	if seats == nil {
 		return nil
 	}
-	p, err := tenantPlan(ctx, tx, tenantID, now)
+	p, err := s.tenantPlan(ctx, tx, tenantID, now)
 	if err != nil {
 		return err
 	}
@@ -328,7 +328,7 @@ func (s *Store) CreateInvitation(ctx context.Context, tenantID int64, inv Invita
 		if waiting {
 			return ErrAlreadyInvited
 		}
-		if err := takeSeat(ctx, tx, tenantID, now, seats); err != nil {
+		if err := s.takeSeat(ctx, tx, tenantID, now, seats); err != nil {
 			return err
 		}
 		inv.TenantID, inv.CreatedAt, inv.ExpiresAt = tenantID, now, now+InvitationDays*day
@@ -466,7 +466,7 @@ func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email stri
 // invitation, else ErrRemovedMember; joining with one, it is no longer a removed one. how is
 // the audit log's detail of the join: the inviter is named by their user id, never their
 // address (no audit detail holds one).
-func joinRole(ctx context.Context, tx *txn, tenantID int64, id Identity, now int64, seats SeatLimit) (role, how string, err error) {
+func (s *Store) joinRole(ctx context.Context, tx *txn, tenantID int64, id Identity, now int64, seats SeatLimit) (role, how string, err error) {
 	var removed bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM removed_identities WHERE tenant_id = ? AND provider = ? AND subject = ?)`,
 		tenantID, id.Provider, id.Subject).Scan(&removed); err != nil {
@@ -480,7 +480,7 @@ func joinRole(ctx context.Context, tx *txn, tenantID int64, id Identity, now int
 		if removed {
 			return "", "", ErrRemovedMember
 		}
-		if err := takeSeat(ctx, tx, tenantID, now, seats); err != nil {
+		if err := s.takeSeat(ctx, tx, tenantID, now, seats); err != nil {
 			return "", "", err
 		}
 		return RoleMember, "as " + RoleName(RoleMember) + ", without an invitation", nil

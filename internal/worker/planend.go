@@ -33,7 +33,8 @@ const (
 // mailboxes stopped, emails its members the three warnings, deletes its mailbox passwords
 // and tokens and its model keys after store.EndedSecretsDays, and removes the tenant after
 // store.EndedRemovalDays. Each step is recorded on the tenant's plan, so it is taken once,
-// across ticks and restarts; a plan bought again clears them, and stops the schedule.
+// across ticks and restarts; a plan bought again clears them, and stops the schedule. One that
+// another plan followed (store.WithNextPlan) has not ended: the job stores the plan it is on now.
 // Before that, it emails the owners of a tenant still in its trial, once,
 // store.TrialReminderDays before the trial ends (remindTrials).
 //
@@ -121,7 +122,15 @@ func (j PlanEnd) tenant(ctx context.Context, tenantID int64, now time.Time) (int
 func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int, error) {
 	at := now.Unix()
 	p, err := j.Store.EndedPlan(ctx, tenantID, at)
-	if err != nil || !p.Ended() {
+	if err != nil {
+		return 0, err
+	}
+	if !p.Ended() {
+		// Another plan followed at once (store.TenantPlan): nothing stopped, nothing is due.
+		changed, err := j.Store.FollowPlan(store.WithActor(ctx, store.Actor{Name: "Billing service"}), tenantID, at)
+		if changed && j.Hub != nil {
+			j.Hub.Publish(tenantID, 0, events.PlanChanged, nil)
+		}
 		return 0, err
 	}
 	if p.Warned == 0 && !p.SecretsDeleted {

@@ -21,6 +21,19 @@ var ErrAlreadySetUp = errors.New("already set up")
 type Store struct {
 	db   *conn
 	keys *Keyring
+	next NextPlan
+}
+
+// NextPlan is the plan that runs on once the one whose Plan.Record is record ended at at (unix
+// seconds), as the billing module has it (ext.Billing.Next); false for none.
+type NextPlan func(record string, at int64) (Plan, bool)
+
+// WithNextPlan returns the same store asking next what follows a plan that ends by the clock.
+// Without it nothing does.
+func (s *Store) WithNextPlan(next NextPlan) *Store {
+	c := *s
+	c.next = next
+	return &c
 }
 
 // New wraps an open, migrated database, SQLite (Open) or Postgres (OpenPostgres).

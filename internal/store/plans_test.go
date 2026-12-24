@@ -43,6 +43,76 @@ func TestSetPlanCompanySignInAddOn(t *testing.T) {
 	}
 }
 
+// A plan cancelled at its period's end is followed, that very moment, by the one the billing
+// module says runs on, and that one by the next. It ended, when it did, at the last one's end.
+func TestPlanThatFollowsByTheClock(t *testing.T) {
+	s, _ := open(t)
+	plans := map[string]Plan{
+		"a": {Plan: PlanPersonal, Interval: IntervalYear, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 100, Record: "a"},
+		"b": {Plan: PlanTeam, Interval: IntervalMonth, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 200, Record: "b", Seats: 3},
+		"c": {Plan: PlanPro, Interval: IntervalMonth, Status: StatusActive, Record: "c"},
+	}
+	follows := map[string]string{"a": "b"}
+	s = s.WithNextPlan(func(record string, at int64) (Plan, bool) {
+		p, ok := plans[follows[record]]
+		if want := plans[record].PeriodEnd; at != want {
+			t.Errorf("asked what follows %s at %d, want its end %d", record, at, want)
+		}
+		return p, ok
+	})
+	ctx := WithActor(t.Context(), Actor{Name: "Billing service"})
+	id, err := s.CreateTenant(ctx, "workos", "org", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SetPlan(ctx, id, plans["a"], 10); err != nil {
+		t.Fatal(err)
+	}
+	want := func(now int64, record string, endedAt int64) {
+		t.Helper()
+		got, err := s.TenantPlan(ctx, id, now)
+		if err != nil || got.Record != record || got.EndedAt != endedAt || (got.Plan.Plan == PlanEnded) != (endedAt != 0) {
+			t.Fatalf("at %d = %+v, %v; want %s, ended at %d", now, got, err, record, endedAt)
+		}
+	}
+	follow := func(now int64, changes bool) {
+		t.Helper()
+		if got, err := s.FollowPlan(ctx, id, now); err != nil || got != changes {
+			t.Fatalf("FollowPlan at %d = %t, %v, want %t", now, got, err, changes)
+		}
+	}
+	want(99, "a", 0)
+	follow(99, false)
+	want(100, "b", 0)
+	want(200, "b", 200)
+	follow(200, false) // over: the end-of-plan job's
+	follows["b"] = "c"
+	want(200, "c", 0) // both ended while nothing looked
+
+	follow(150, true)
+	follow(150, false)
+	want(150, "b", 0)
+	if err := s.QueueSeatCheck(ctx, id, 150); err != nil {
+		t.Fatal(err)
+	}
+	if checks, err := s.WaitingSeatChecks(ctx, 150, 10); err != nil || len(checks) != 1 {
+		t.Errorf("seat checks = %v, %v, want the team's", checks, err)
+	}
+	// The module's report is a change from the plan stored, though the clock made it before.
+	before, after, err := s.SetPlan(ctx, id, plans["c"], 200)
+	if err != nil || before.Record != "b" || after.Record != "c" {
+		t.Fatalf("SetPlan = %+v, %+v, %v", before, after, err)
+	}
+	log := []string{
+		"plan.changed personal: trial to personal, year, cancels_at_period_end (Billing service)",
+		"plan.changed team: personal, year, cancels_at_period_end to team, month, cancels_at_period_end, 3 seats (Billing service)",
+		"plan.changed pro: team, month, cancels_at_period_end, 3 seats to pro, month, active (Billing service)",
+	}
+	if got := audited(t, s, id); !slices.Equal(got, log) {
+		t.Errorf("audit log = %q, want %q", got, log)
+	}
+}
+
 func TestTenantPlan(t *testing.T) {
 	const made, day0 = int64(1_000_000), int64(1_000_000 + TrialDays*day) // the tenant's creation, and its trial's end
 	tests := []struct {

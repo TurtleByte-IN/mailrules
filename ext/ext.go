@@ -503,6 +503,12 @@ type Billing struct {
 	// subscribed, where its people cancel, change the payment method and get invoices
 	// (Manage billing).
 	Portal func(ctx context.Context, tenantID int64, record string) (url string, err error)
+	// Next is the plan a tenant is on once the one last reported, whose Record is record, was
+	// cancelled and its period ended, at at: another subscription that still runs then, with its
+	// own Record. False for none: the plan has ended. The daemon ends such a plan by the clock,
+	// with no report of the service's, so it asks at that moment, and often: Next reads the
+	// record and calls nobody. nil = never another.
+	Next func(record string, at time.Time) (Plan, bool)
 	// Script is the path of the module's Public GET route that serves the checkout script.
 	// Plan and billing loads it (same origin) and calls what it defines:
 	// window.mailrulesCheckout.open(checkout, done), where checkout is what Checkout
