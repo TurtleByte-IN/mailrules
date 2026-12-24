@@ -378,6 +378,14 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		defer close(seating)
 		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules, seatTurns), hub: hub}).Run(ctx)
 	}()
+	// What a team that was deleted pays for is ended at the billing service (MAI-412): what is
+	// waiting now, then each within seconds. A build that sells no plans has nothing to end.
+	ending := make(chan struct{})
+	defer func() { stopAll(); <-ending }()
+	go func() {
+		defer close(ending)
+		(&planEndWorker{store: wst, end: planEnder(modules)}).Run(ctx)
+	}()
 	dryRun, err := st.DryRun(ctx, store.SelfHostTenant, cfg.DryRun)
 	if err != nil {
 		return err

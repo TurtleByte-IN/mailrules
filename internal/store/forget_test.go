@@ -43,6 +43,12 @@ func identity(sub, email, org string) Identity {
 func forgetWorld(t *testing.T) fworld {
 	t.Helper()
 	s, db := open(t)
+	return forgetWorldIn(t, s, db)
+}
+
+// forgetWorldIn is forgetWorld in a database of the test's own.
+func forgetWorldIn(t *testing.T, s *Store, db *sql.DB) fworld {
+	t.Helper()
 	ctx := t.Context()
 	w := fworld{s: s, db: db}
 	var err error

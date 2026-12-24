@@ -73,7 +73,11 @@ func billingModule(fb *fakeBilling, plans map[string]ext.PlanTerms) ext.Module {
 		},
 		Billing: &ext.Billing{
 			Plans: plans,
-			Checkout: func(_ context.Context, c ext.CheckoutRequest) (json.RawMessage, error) {
+			Checkout: func(ctx context.Context, c ext.CheckoutRequest) (json.RawMessage, error) {
+				if err := c.Keep(ctx, c.Opened+"+"+c.Plan); err != nil {
+					return nil, err
+				}
+				c.Keep = nil // DeepEqual compares no functions
 				fb.checkouts = append(fb.checkouts, c)
 				return json.RawMessage(`{"price":"pri_` + c.Plan + `_` + c.Interval + `"}`), fb.err
 			},
@@ -92,6 +96,7 @@ func billingModule(fb *fakeBilling, plans map[string]ext.PlanTerms) ext.Module {
 			Portal: func(_ context.Context, _ int64, record string) (string, error) {
 				return "https://billing.example/portal/" + record, fb.err
 			},
+			End:     func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error) { return ext.PlanEndAnswer{}, nil },
 			Script:  "/api/billing/checkout.js",
 			Sources: ext.CheckoutSources{Scripts: []string{"https://cdn.billing.example"}, Frames: []string{"https://*.billing.example"}},
 			Note:    "Billed by Example, taxes included at checkout.",
@@ -177,6 +182,7 @@ func TestCheckModulesBilling(t *testing.T) {
 		}, pro, "sold by the seat"},
 		{"a feature the build lacks", func(*ext.Module) {}, pro[1:], `feature "suggest"`},
 		{"no checkout", func(m *ext.Module) { m.Billing.Checkout = nil }, pro, "needs Checkout"},
+		{"no end", func(m *ext.Module) { m.Billing.End = nil }, pro, "Portal and End"},
 		{"a script that is not a public route", func(m *ext.Module) { m.Billing.Script = "/api/billing/who" }, pro, "Script"},
 		{"a source that is not https", func(m *ext.Module) { m.Billing.Sources.Scripts = []string{"http://cdn.billing.example"} }, pro, "not an https origin"},
 		{"a source with a path", func(m *ext.Module) { m.Billing.Sources.Frames = []string{"https://x.example/a"} }, pro, "not an https origin"},
@@ -278,7 +284,7 @@ func TestPlanTrialCheckoutAndChange(t *testing.T) {
 	e.refuse(http.MethodPost, "/api/plan/checkout", `{"plan":"team","interval":"year"}`, http.StatusBadRequest, "invalid_input", "plan")
 	co := e.call(http.MethodPost, "/api/plan/checkout", `{"plan":"pro","interval":"year"}`, http.StatusOK)
 	if co["script"] != "/api/billing/checkout.js" || co["checkout"].(map[string]any)["price"] != "pri_pro_year" ||
-		len(fb.checkouts) != 1 || !reflect.DeepEqual(fb.checkouts[0], ext.CheckoutRequest{TenantID: 1, Email: "me@icloud.com", Plan: "pro", Interval: "year", OwnerEmails: []string{"me@icloud.com"}}) {
+		len(fb.checkouts) != 1 || !reflect.DeepEqual(fb.checkouts[0], ext.CheckoutRequest{TenantID: 1, Email: "me@icloud.com", Plan: "pro", Interval: "year", OwnerEmails: []string{"me@icloud.com"}, Made: made(t, e.st, 1)}) {
 		t.Fatalf("checkout = %v, asked %+v", co, fb.checkouts)
 	}
 
@@ -335,6 +341,20 @@ func TestPlanCheckoutWhilePaymentPending(t *testing.T) {
 	}
 	fb.err = nil
 	e.call(http.MethodPost, "/api/plan/checkout", `{"plan":"pro","interval":"year"}`, http.StatusOK)
+	// What the module kept of the first is given to the next.
+	if got := fb.checkouts[len(fb.checkouts)-1].Opened; !strings.HasSuffix(got, "+pro") {
+		t.Errorf("the checkout opened before = %q", got)
+	}
+}
+
+// made is when the tenant was made.
+func made(t *testing.T, st *store.Store, tenant int64) time.Time {
+	t.Helper()
+	p, err := st.TenantPlan(t.Context(), tenant, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return time.Unix(p.Made, 0)
 }
 
 // The module gets what it needs to find a checkout another owner opened: every owner's address,
