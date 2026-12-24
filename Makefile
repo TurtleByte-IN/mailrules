@@ -25,8 +25,15 @@ lint:
 COVER_MIN  ?= 80
 COVER_PKGS := internal/rules internal/pipeline internal/actions
 
+# The race detector watches our code and the packages it calls, but not the inside of two that use
+# most of a test run's time under it: SQLite, translated from C by a machine, and the password hash.
+# Nothing of ours runs inside either; the driver and all that calls them stay watched. That makes
+# `make test` take 94 seconds in CI where it took 455 (MAI-435).
+UNWATCHED := -d=checkptr=0 -race=false
+RACE      := -race '-gcflags=modernc.org/sqlite/lib=$(UNWATCHED)' '-gcflags=golang.org/x/crypto/argon2=$(UNWATCHED)'
+
 test:
-	@out=$$(mktemp); go test -race -cover -timeout 20m ./... > $$out 2>&1; status=$$?; cat $$out; \
+	@out=$$(mktemp); go test $(RACE) -cover -timeout 20m ./... > $$out 2>&1; status=$$?; cat $$out; \
 	if [ $$status -ne 0 ]; then rm -f $$out; exit $$status; fi; \
 	awk -v min=$(COVER_MIN) -v pkgs="$(COVER_PKGS)" ' \
 		BEGIN { n = split(pkgs, want, " ") } \
@@ -44,7 +51,7 @@ test:
 # statements never ran: SQL that Postgres reads differently cannot ship untested.
 test-postgres:
 	@if [ -z "$$MAILRULES_TEST_POSTGRES_DSN" ]; then echo "set MAILRULES_TEST_POSTGRES_DSN (make pg-up starts a local Postgres)"; exit 1; fi
-	@out=$$(mktemp); go test -race -coverpkg=./internal/store -coverprofile=$$out ./... && \
+	@out=$$(mktemp); go test $(RACE) -coverpkg=./internal/store -coverprofile=$$out ./... && \
 		go run ./internal/store/querycover $$out; status=$$?; rm -f $$out; exit $$status
 
 PG_DSN := postgres://postgres:pw@127.0.0.1:55432/postgres?sslmode=disable
