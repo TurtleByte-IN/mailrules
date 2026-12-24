@@ -61,8 +61,8 @@ func (l *mailLogins) login(ctx context.Context, provider, secret string) (ext.Ma
 }
 
 // stored is imap.Config.Token for a stored mailbox: each call reads its secret, asks the
-// module, and stores a rotated secret before the token is used. A secret that was deleted
-// (store.ErrNoSecret) needs the person to sign in to the provider again (mail.ErrReconnect).
+// module, and stores a rotated secret before the token is used. A secret that was deleted, before
+// or meanwhile (store.ErrNoSecret), needs the person to sign in to the provider again (mail.ErrReconnect).
 func (l *mailLogins) stored(acct store.Account) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		mu := l.lock(acct.ID)
@@ -81,7 +81,11 @@ func (l *mailLogins) stored(acct store.Account) func(context.Context) (string, e
 		}
 		if tok.Secret != "" && tok.Secret != secret {
 			// The provider rotated it: nobody changed the mailbox, so nothing is recorded.
-			if err := l.st.SetAccountSecret(store.WithoutActor(ctx), acct.ID, tok.Secret); err != nil {
+			err := l.st.RenewAccountSecret(store.WithoutActor(ctx), acct.ID, secret, tok.Secret)
+			if errors.Is(err, store.ErrNoSecret) { // deleted while the provider answered
+				return "", fmt.Errorf("%w: %w", mail.ErrReconnect, err)
+			}
+			if err != nil {
 				return "", fmt.Errorf("store the renewed secret: %w", err)
 			}
 		}

@@ -731,10 +731,10 @@ func TestAuditRecordsChanges(t *testing.T) {
 	if err := s.UpdateAccount(ctx, a); err != nil { // the same again: nothing to record
 		t.Fatal(err)
 	}
-	if err := s.SetAccountSecret(ctx, a.ID, "new-app-password"); err != nil {
+	if err := s.SetAccountSecretWithin(ctx, a.ID, "new-app-password", NoLimit); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAccountSecret(WithoutActor(ctx), a.ID, "rotated"); err != nil { // a provider's rotation
+	if err := s.RenewAccountSecret(WithoutActor(ctx), a.ID, "new-app-password", "rotated"); err != nil { // a provider's rotation
 		t.Fatal(err)
 	}
 	if _, err := s.DeleteAccount(ctx, a.ID, 6); err != nil {

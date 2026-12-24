@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -517,45 +519,147 @@ func TestSeatsBoughtAheadStay(t *testing.T) {
 // A workspace with more seats than the plan sells, as support may arrange, fills them, and gives
 // none back that would leave a number the billing service does not sell.
 func TestFillingSeatsAboveTheMost(t *testing.T) {
+	for name, remove := range map[string]func(*testing.T, seatWorld, string){
+		"removed at once":        func(_ *testing.T, w seatWorld, role string) { w.remove(role) },
+		"removal finished later": func(t *testing.T, w seatWorld, role string) { w.finishLater(t, role) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &seatService{plan: store.PlanTeam, interval: store.IntervalMonth, seats: 3}
+			tw := newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
+				ms := sixSeatModules(ft, fb)
+				ms[1].Billing.ChangePlan = svc.change
+				return ms
+			})
+			w := seatWorld{teamWorld: tw, svc: svc}
+			svc.set(func(s *seatService) { s.seats = 8 })
+			w.report(t)
+			for _, who := range []string{"d", "e", "f", "g", "h"} {
+				if r := w.invite(who); r.status != http.StatusCreated {
+					t.Fatalf("invitation of %s = %d %s", who, r.status, r.raw)
+				}
+			}
+			svc.set(func(s *seatService) { s.asked = nil })
+			if r := w.invite("i"); r.status != http.StatusConflict || r.body.Error.Code != "seat_limit" || !strings.Contains(r.body.Error.Message, "has 8 seats") {
+				t.Errorf("ninth person = %d %s", r.status, r.raw)
+			}
+			remove(t, w, "member")
+			w.seatWorker(t)
+			if len(svc.asked) != 0 {
+				t.Errorf("asked for %+v, want nothing: 7 seats are not sold", svc.asked)
+			}
+			// Reported as 6 by an old report: the 8 the billing service last spoke of still count.
+			svc.set(func(s *seatService) { s.seats = 6 })
+			w.reportAt(t, w.owner.ck.t.Add(-time.Second))
+			svc.set(func(s *seatService) { s.seats = 8 })
+			if r := w.invite("i"); r.status != http.StatusCreated {
+				t.Errorf("eighth person, on 8 seats agreed to and 6 reported = %d %s", r.status, r.raw)
+			}
+			svc.set(func(s *seatService) { s.asked = nil })
+			if r := w.owner.do(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(w.invitation(t, "i"), 10), ""); r.status != http.StatusNoContent {
+				t.Fatalf("revoke = %d %s", r.status, r.raw)
+			}
+			remove(t, w, "admin")
+			w.seatWorker(t)
+			if _, paid := svc.stands(); paid != 6 {
+				t.Errorf("%d seats paid for, want 6 once that many are used", paid)
+			}
+		})
+	}
+}
+
+// A team on 8 seats where the plan sells 6 may keep its 8 at the other interval (MAI-380), but the
+// number it has is the one it has when its change gets its turn (MAI-396): not the 8 reported when
+// the seat worker is just giving two of them back, and the 8 agreed to when an old report says 6.
+func TestKeptSeatsAreThoseOfTheTurn(t *testing.T) {
+	const keep8 = `{"plan":"team","interval":"year","seats":8}`
 	svc := &seatService{plan: store.PlanTeam, interval: store.IntervalMonth, seats: 3}
-	tw := newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
+	w := seatWorld{svc: svc, teamWorld: newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 		ms := sixSeatModules(ft, fb)
 		ms[1].Billing.ChangePlan = svc.change
 		return ms
-	})
-	w := seatWorld{teamWorld: tw, svc: svc}
+	})}
 	svc.set(func(s *seatService) { s.seats = 8 })
 	w.report(t)
-	for _, who := range []string{"d", "e", "f", "g", "h"} {
+	for _, who := range []string{"d", "e", "f"} {
 		if r := w.invite(who); r.status != http.StatusCreated {
 			t.Fatalf("invitation of %s = %d %s", who, r.status, r.raw)
 		}
 	}
-	svc.set(func(s *seatService) { s.asked = nil })
-	if r := w.invite("i"); r.status != http.StatusConflict || r.body.Error.Code != "seat_limit" || !strings.Contains(r.body.Error.Message, "has 8 seats") {
-		t.Errorf("ninth person = %d %s", r.status, r.raw)
+	if err := w.owner.st.QueueSeatCheck(t.Context(), w.tenant, w.owner.ck.t.Unix()); err != nil {
+		t.Fatal(err)
 	}
-	w.remove("member")
-	w.seatWorker(t)
-	if len(svc.asked) != 0 {
-		t.Errorf("asked for %+v, want nothing: 7 seats are not sold", svc.asked)
+	svc.set(func(s *seatService) { s.bought = 0 })
+	var r reply
+	wait := w.beside(func() { r = w.switchTo(keep8) })
+	w.seatWorker(t) // 8 to 6, not reported yet
+	wait()
+	if r.status != http.StatusBadRequest || r.body.Error.Message != "Choose from 2 to 6 seats. For more, write to support@mailrules.app." {
+		t.Errorf("keeping 8 seats just after two went back = %d %s", r.status, r.raw)
 	}
-	// Reported as 6 by an old report: the 8 the billing service last spoke of still count.
+	if plan, paid := svc.stands(); plan != store.PlanTeam || paid != 6 || svc.bought != 0 || svc.interval != store.IntervalMonth {
+		t.Errorf("%s, %s, %d seats paid for, %d bought; want 6 monthly and none bought", plan, svc.interval, paid, svc.bought)
+	}
+
+	// Support gives them back, and an old report of 6 comes after the 8 were agreed to.
+	svc.set(func(s *seatService) { s.seats = 8 })
+	w.report(t)
+	if r := w.invite("g"); r.status != http.StatusCreated {
+		t.Fatalf("seventh person = %d %s", r.status, r.raw)
+	}
 	svc.set(func(s *seatService) { s.seats = 6 })
 	w.reportAt(t, w.owner.ck.t.Add(-time.Second))
 	svc.set(func(s *seatService) { s.seats = 8 })
-	if r := w.invite("i"); r.status != http.StatusCreated {
-		t.Errorf("eighth person, on 8 seats agreed to and 6 reported = %d %s", r.status, r.raw)
+	if r := w.switchTo(`{"plan":"team","interval":"year","seats":9}`); !strings.Contains(r.body.Error.Message, "or keep the 8 you have") {
+		t.Errorf("9 seats = %d %s", r.status, r.raw)
 	}
-	svc.set(func(s *seatService) { s.asked = nil })
-	if r := w.owner.do(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(w.invitation(t, "i"), 10), ""); r.status != http.StatusNoContent {
-		t.Fatalf("revoke = %d %s", r.status, r.raw)
+	if r := w.switchTo(keep8); r.status != http.StatusAccepted || svc.interval != store.IntervalYear || svc.seats != 8 {
+		t.Errorf("keeping 8 seats = %d %s, at the billing service %s %d", r.status, r.raw, svc.interval, svc.seats)
 	}
-	w.remove("admin")
-	w.seatWorker(t)
-	if _, paid := svc.stands(); paid != 6 {
-		t.Errorf("%d seats paid for, want 6 once that many are used", paid)
+}
+
+// A browser that is slow to send its change does not hold the team's turn: others may invite.
+func TestSlowChangeDoesNotHoldTheTurn(t *testing.T) {
+	w := newSeatWorld(t)
+	body, send := io.Pipe()
+	reading, done := make(chan struct{}), make(chan int, 1)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/plan/change", nil)
+	req.Body = readTold{body, sync.OnceFunc(func() { close(reading) })}
+	req.ContentLength = -1
+	for name, value := range w.owner.cookies {
+		req.AddCookie(&http.Cookie{Name: name, Value: value})
 	}
+	req.Header.Set(csrfHeader, w.owner.cookies[csrfCookie])
+	go func() {
+		rec := httptest.NewRecorder()
+		w.owner.h.ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+	select {
+	case <-reading:
+	case code := <-done:
+		t.Fatalf("the change was answered %d before its body was read", code)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if r := w.owner.send(ctx, http.MethodPost, "/api/invitations", `{"email":"d@team.test","role":"member"}`, nil); r.status != http.StatusCreated {
+		t.Errorf("an invitation while a change is still being sent = %d %s", r.status, r.raw)
+	}
+	_, _ = io.WriteString(send, `{"plan":"team","interval":"year","seats":4}`)
+	_ = send.Close()
+	if code := <-done; code != http.StatusAccepted {
+		t.Errorf("the change, once sent = %d", code)
+	}
+}
+
+// readTold is a body that tells when it is first read.
+type readTold struct {
+	io.ReadCloser
+	told func()
+}
+
+func (r readTold) Read(p []byte) (int, error) {
+	r.told()
+	return r.ReadCloser.Read(p)
 }
 
 // The seats the billing service agreed to count, not those it reported last (MAI-396): a seat it
@@ -771,16 +875,18 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusConflict || r.body.Error.Code != "payment_due" || r.body.Error.Message != owner {
 		t.Errorf("change = %d %s", r.status, r.raw)
 	}
-	w.svc.set(func(s *seatService) { s.err = ext.ErrChargeLimit })
-	invited(w.owner, http.StatusBadGateway, "billing_error", "")
-	waits(false, "nothing was bought")
+	for _, refusal := range []error{ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
+		w.svc.set(func(s *seatService) { s.err = refusal })
+		invited(w.owner, http.StatusBadGateway, "billing_error", "")
+		waits(false, "nothing was bought")
+	}
 
 	// Five seats agreed to and three used, but the billing service has only three.
 	w.svc.set(func(s *seatService) { s.err = nil })
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusAccepted {
 		t.Fatalf("change = %d %s", r.status, r.raw)
 	}
-	for _, refusal := range []error{ext.ErrPaymentDeclined, ext.ErrChargeLimit} {
+	for _, refusal := range []error{ext.ErrPaymentDeclined, ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
 		w.svc.set(func(s *seatService) { s.seats, s.err = 3, refusal })
 		if errors.Is(refusal, ext.ErrPaymentDeclined) {
 			invited(w.owner, http.StatusConflict, "payment_due", owner)
@@ -900,27 +1006,59 @@ func TestRoleLostWhileASeatIsBought(t *testing.T) {
 	}
 }
 
-// A removal finished later by the job frees its seat like one that went through at once.
-func TestSeatOfARemovalFinishedLater(t *testing.T) {
-	w := newSeatWorld(t)
-	l, err := w.owner.st.StartRemoval(t.Context(), w.tenant, w.ids["owner"], w.ids["member"], w.owner.ck.t.Unix())
+// finishLater has a removal, whose request never ended, finished by the job (LeavingJob).
+func (w seatWorld) finishLater(t *testing.T, role string) {
+	t.Helper()
+	e := w.owner
+	l, err := e.st.StartRemoval(t.Context(), w.tenant, w.ids["owner"], w.ids[role], e.ck.t.Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.owner.st.AskLeavingAt(t.Context(), l, w.owner.ck.t.Unix()); err != nil {
+	if err := e.st.AskLeavingAt(t.Context(), l, e.ck.t.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	modules := append([]ext.Module(nil), w.modules...)
 	team := *modules[0].Team
 	team.MemberRemoved = func(context.Context, int64, ext.Identity) (bool, error) { return true, nil }
 	modules[0].Team = &team
-	e := w.owner
 	job := NewLeavingJob(Options{Store: e.st, Now: e.ck.now, Hub: e.hub, StopAccount: e.mgr.Stop, Modules: modules, SeatTurns: e.turns})
 	if err := job.Once(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A removal finished later by the job frees its seat like one that went through at once.
+func TestSeatOfARemovalFinishedLater(t *testing.T) {
+	w := newSeatWorld(t)
+	w.finishLater(t, "member")
 	w.seatWorker(t)
 	if _, paid := w.svc.stands(); paid != 2 || w.people(t) != 2 {
 		t.Errorf("%d seats paid for, %d people; want 2 and 2", paid, w.people(t))
+	}
+}
+
+// Whoever invites loses the right to while the billing service refuses the seat, which its price
+// does not sell: nobody is invited, and nothing is bought or given back.
+func TestRoleLostWhileASeatIsNotSold(t *testing.T) {
+	w := newSeatWorld(t)
+	w.svc.set(func(s *seatService) {
+		s.err = ext.ErrSeatsNotSold
+		s.during = func(ext.PlanChange) {
+			w.owner.call(http.MethodPatch, "/api/members/"+strconv.FormatInt(w.ids["admin"], 10), `{"role":"member"}`, http.StatusOK)
+		}
+	})
+	body := `{"email":"fourth@team.test","role":"member"}`
+	if r := w.admin.do(http.MethodPost, "/api/invitations", body); r.status != http.StatusBadGateway || r.body.Error.Code != "billing_error" {
+		t.Errorf("invitation = %d %s, want 502 billing_error", r.status, r.raw)
+	}
+	if _, err := w.owner.st.SeatCheck(t.Context(), w.tenant); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a seat check is queued (%v), want none", err)
+	}
+	asked := len(w.svc.asked)
+	if r := w.admin.do(http.MethodPost, "/api/invitations", body); r.status != http.StatusForbidden || r.body.Error.Code != "role_required" {
+		t.Errorf("the next invitation = %d %s, want 403 role_required", r.status, r.raw)
+	}
+	if len(w.svc.asked) != asked || w.svc.bought != 0 || w.people(t) != 3 {
+		t.Errorf("asked %d times more, %d seats bought, %d people; want 0, 0 and 3", len(w.svc.asked)-asked, w.svc.bought, w.people(t))
 	}
 }

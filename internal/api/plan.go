@@ -397,19 +397,25 @@ type choice struct {
 	seats          int // of a plan sold by the seat; 0 for any other
 }
 
-// readChoice reads a plan and interval on sale, and the seats of a plan sold by the seat,
-// from the request.
-func (s *server) readChoice(w http.ResponseWriter, r *http.Request) (choice, bool) {
-	var in struct {
-		Plan     string `json:"plan"`
-		Interval string `json:"interval"`
-		Seats    *int   `json:"seats"`
-	}
-	if !readJSON(w, r, &in) {
-		return choice{}, false
-	}
+// choiceAsked is a choice as a request's body has it, not checked yet.
+type choiceAsked struct {
+	Plan     string `json:"plan"`
+	Interval string `json:"interval"`
+	Seats    *int   `json:"seats"`
+}
+
+// checkChoice is the plan and interval on sale, and the seats of a plan sold by the seat, that
+// in asks for. now is the plan the tenant is subscribed to: it may keep its own number of
+// seats when that is more than the plan sells (support gave them), and is the zero PlanState
+// for a tenant that is buying one. Its own number is the one last agreed to
+// (PlanState.SeatsAgreed): the seats last reported may be behind.
+func (s *server) checkChoice(w http.ResponseWriter, in choiceAsked, now store.PlanState) (choice, bool) {
 	sold := soldPlans(s.billing())
 	t := s.billing().Plans[in.Plan]
+	extra := 0 // the seats it has already past what the plan sells
+	if t.PerSeat && in.Plan == now.Plan.Plan && now.SeatsAgreed > maxSeats(t) {
+		extra = now.SeatsAgreed
+	}
 	switch {
 	case !slices.Contains(sold, in.Plan):
 		names := make([]string, len(sold))
@@ -421,8 +427,12 @@ func (s *server) readChoice(w http.ResponseWriter, r *http.Request) (choice, boo
 	case in.Interval != store.IntervalMonth && in.Interval != store.IntervalYear:
 		invalid(w, "interval", "Choose monthly or yearly.")
 		return choice{}, false
-	case t.PerSeat && (in.Seats == nil || *in.Seats < minSeats(t) || *in.Seats > maxSeats(t)):
-		invalid(w, "seats", fmt.Sprintf("Choose from %d to %d seats.", minSeats(t), maxSeats(t)))
+	case t.PerSeat && (in.Seats == nil || (*in.Seats < minSeats(t) || *in.Seats > maxSeats(t)) && (extra == 0 || *in.Seats != extra)):
+		msg := fmt.Sprintf("Choose from %d to %d seats. For more, write to support@mailrules.app.", minSeats(t), maxSeats(t))
+		if extra > 0 {
+			msg = fmt.Sprintf("Choose from %d to %d seats, or keep the %d you have. For any other number, write to support@mailrules.app.", minSeats(t), maxSeats(t), extra)
+		}
+		invalid(w, "seats", msg)
 		return choice{}, false
 	case !t.PerSeat && in.Seats != nil:
 		invalid(w, "seats", t.Name+" is not sold by the seat.")
@@ -437,8 +447,10 @@ func (s *server) readChoice(w http.ResponseWriter, r *http.Request) (choice, boo
 
 // downgradeRefused answers 409 downgrade_refused and returns true when the tenant has more
 // mailboxes than c allows, naming them so the person knows which to remove, or more people
-// (members and invitations waiting) than its seats.
-func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choice) bool {
+// (members and invitations waiting) than its seats. ended is whether the tenant's plan has
+// ended, when only an Owner may remove anything (readOnly). An Owner removes their own mailboxes;
+// a teammate's only that teammate may, or it goes with them.
+func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choice, ended bool) bool {
 	t := s.billing().Plans[c.plan]
 	l := limitsOf(s.billing(), store.PlanState{Plan: store.Plan{Plan: c.plan, Seats: c.seats}})
 	ctx, tenantID := r.Context(), viewer(r).TenantID
@@ -470,20 +482,43 @@ func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choi
 	if over <= 0 {
 		return false
 	}
-	names := make([]string, len(have))
+	names, mine := make([]string, len(have)), 0
 	for i, a := range have {
 		names[i] = a.Label
+		if a.UserID == user(r).ID {
+			mine++
+		}
 	}
 	mailboxes := "mailboxes"
 	if l.Mailboxes == 1 {
 		mailboxes = "mailbox"
 	}
-	what := "one of them"
+	what, What := "one of them", "One of them"
 	if over > 1 {
 		what = fmt.Sprintf("%d of them", over)
+		What = what
 	}
-	writeError(w, http.StatusConflict, "downgrade_refused", fmt.Sprintf("%s allows %d %s, and %d are connected: %s. Remove %s on Mailboxes first.",
-		t.Name, l.Mailboxes, mailboxes, len(have), strings.Join(names, ", "), what), "")
+	todo := "Remove " + what + " on Mailboxes first."
+	if mine < len(have) {
+		todo = What + " must go first. "
+		if mine > 0 {
+			todo += "Remove your own on Mailboxes. "
+		}
+		if ended {
+			todo += "To remove a teammate's, remove the teammate on Members."
+		} else {
+			todo += "Only a teammate can remove theirs, or you can remove the teammate on Members."
+		}
+	}
+	team := ""
+	if t.PerSeat && mine < len(have) {
+		team = fmt.Sprintf(" with %d seats", c.seats)
+		if c.seats == 1 {
+			team = " with 1 seat"
+		}
+	}
+	writeError(w, http.StatusConflict, "downgrade_refused", fmt.Sprintf("%s%s allows %d %s, and %d are connected: %s. %s",
+		t.Name, team, l.Mailboxes, mailboxes, len(have), strings.Join(names, ", "), todo), "")
 	return true
 }
 
@@ -534,7 +569,11 @@ func (s *server) ownerEmails(ctx context.Context, tenantID int64) ([]string, err
 }
 
 func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.readChoice(w, r)
+	var asked choiceAsked
+	if !readJSON(w, r, &asked) {
+		return
+	}
+	c, ok := s.checkChoice(w, asked, store.PlanState{})
 	if !ok {
 		return
 	}
@@ -546,7 +585,7 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "subscribed", "You have a plan already. Switch plans instead.", "")
 		return
 	}
-	if s.downgradeRefused(w, r, c) {
+	if s.downgradeRefused(w, r, c, p.Ended()) {
 		return
 	}
 	who := user(r)
@@ -570,8 +609,8 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.readChoice(w, r)
-	if !ok {
+	var asked choiceAsked
+	if !readJSON(w, r, &asked) { // before the turn: a slow browser must not hold it
 		return
 	}
 	ctx, tenantID := r.Context(), viewer(r).TenantID
@@ -583,6 +622,14 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	}
 	defer end()
 	p, ok := s.currentPlan(w, r)
+	if !ok {
+		return
+	}
+	var now store.PlanState
+	if p.Record != "" && !p.Ended() {
+		now = p
+	}
+	c, ok := s.checkChoice(w, asked, now) // in the turn: the one before may have changed the seats it has
 	if !ok {
 		return
 	}
@@ -599,7 +646,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	if s.downgradeRefused(w, r, c) {
+	if s.downgradeRefused(w, r, c, false) {
 		return
 	}
 	// The add-on stays on a Team subscription that keeps the Team plan and goes with any other.
@@ -607,6 +654,13 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	seats, err := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: c.plan,
 		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam})
 	if err != nil {
+		// Seats past what the plan sells can be kept only as far as the billing service sells
+		// them at the other interval's price too. Trying again later changes nothing.
+		if errors.Is(err, ext.ErrSeatsNotSold) && c.seats > maxSeats(s.billing().Plans[c.plan]) {
+			slog.WarnContext(ctx, "billing does not sell the seats a team has at the other interval", "seats", c.seats, "interval", c.interval, "error", err.Error())
+			writeError(w, http.StatusConflict, "seats_not_sold", fmt.Sprintf("The billing service can't switch a plan with %d seats by itself, so nothing was changed. Write to support@mailrules.app to switch and keep your %d seats.", c.seats, c.seats), "")
+			return
+		}
 		billingFailed(w, r, "change plan", changeFailed, err)
 		return
 	}

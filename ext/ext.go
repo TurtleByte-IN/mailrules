@@ -514,6 +514,11 @@ type Billing struct {
 	// afresh for each, and waits for each answer: the module must answer from what the
 	// subscription is at that moment, and never go on with a change after it has answered.
 	//
+	// c.Seats is above MaxSeats only when the tenant has that many seats already and changes
+	// its interval: support gave them. A number of seats the billing service does not sell is
+	// ErrSeatsNotSold, wrapped or not, also when only the seats change: a clear refusal, asked
+	// about again after a day.
+	//
 	// A change the billing service refuses for as long as the subscription stands as it does
 	// is ErrCancellationScheduled, ErrPauseScheduled, ErrPaused or ErrPaymentDue, wrapped or
 	// not; one whose payment is refused is ErrPaymentDeclined or ErrChargeLimit. A cancellation, a
@@ -708,6 +713,9 @@ var (
 	ErrChargeLimit = errors.New("the subscription was charged too often lately: no change that is charged at once for now")
 	// ErrPaymentDue is Billing.ChangePlan refusing a change because a renewal is unpaid.
 	ErrPaymentDue = errors.New("a payment is due: the subscription cannot be changed until it is paid")
+	// ErrSeatsNotSold is Billing.ChangePlan refusing a number of seats outside what the billing
+	// service sells at the price the change moves to.
+	ErrSeatsNotSold = errors.New("the billing service does not sell that number of seats at this price")
 )
 
 // Plan is a tenant's plan as the module reports it (Host.SetPlan).
@@ -1082,6 +1090,12 @@ var (
 	// many mailboxes as its Limits allow. The error's text is the sentence to show the
 	// person, such as a form step's Message. Nothing changed.
 	ErrMailboxLimit = store.ErrMailboxLimit
+	// ErrMailboxNoPlace is what Host.ReconnectMailbox returns for a mailbox whose secret was
+	// deleted with its owner's sign-in, when the tenant has as many running mailboxes as its
+	// Limits allow by the time the person is back. It is an ErrMailboxLimit too, so test for
+	// this one first and answer MailboxNoPlace, or a form step's Message: the error's text is
+	// the sentence to show the person. Nothing changed.
+	ErrMailboxNoPlace = store.ErrNoPlace
 	// ErrMailboxUnverified is wrapped by what Host.AddMailbox and Host.ReconnectMailbox
 	// return when the mail server took the sign-in but will not open the mailbox until the
 	// person verifies the account with the provider, as Outlook.com answers for a new account
@@ -1108,6 +1122,8 @@ const (
 	MailboxConnectFailed = "connect_failed"
 	// MailboxLimitReached: Host.AddMailbox returned ErrMailboxLimit.
 	MailboxLimitReached = "mailbox_limit"
+	// MailboxNoPlace: Host.ReconnectMailbox returned ErrMailboxNoPlace.
+	MailboxNoPlace = "no_place"
 	// MailboxPlanEnded: Host.AddMailbox or Host.ReconnectMailbox returned ErrPlanEnded.
 	MailboxPlanEnded = "plan_ended"
 	// MailboxWorkspaceOnly: a personal Google account (not in a Google Workspace
@@ -1564,7 +1580,8 @@ type Host interface {
 	// provider as. It logs in once with the new secret, then stores it, encrypted, in place
 	// of the old one and connects the mailbox again, with its rules, activity and undo
 	// history as they were: how a mailbox in reconnect_needed comes back. It fails,
-	// changing nothing, with ErrNoMailbox, ErrMailboxMismatch, or as AddMailbox does.
+	// changing nothing, with ErrNoMailbox, ErrMailboxMismatch, ErrMailboxNoPlace (checked before
+	// the login and again as it stores the secret), or as AddMailbox does.
 	ReconnectMailbox(ctx context.Context, accountID int64, address, secret string) error
 	// MailboxAdded sends the browser to the add-mailbox wizard at its Rules step for the
 	// mailbox AddMailbox connected (303 to /#/accounts?added=<id>).

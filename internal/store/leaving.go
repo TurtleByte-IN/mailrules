@@ -112,12 +112,22 @@ type roster []teammate
 
 // readTeam reads, in tx, the tenant's members and who of them is leaving.
 func readTeam(ctx context.Context, tx *txn, tenantID int64) (roster, error) {
-	marks, unreadable, err := leavings(ctx, tx, tenantID)
+	t, unreadable, err := members(ctx, tx, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	if len(unreadable) > 0 { // someone is leaving, and it is not known who
 		return nil, fmt.Errorf("read who is leaving: %w", unreadable[0])
+	}
+	return t, nil
+}
+
+// members is readTeam, with the marks it cannot read apart: whoever they are of is not told as
+// leaving. Nothing is decided about the team's people by it while there are any.
+func members(ctx context.Context, tx *txn, tenantID int64) (roster, []UnreadableLeaving, error) {
+	marks, unreadable, err := leavings(ctx, tx, tenantID)
+	if err != nil {
+		return nil, nil, err
 	}
 	leaving := map[int64]bool{}
 	for _, l := range marks {
@@ -125,22 +135,22 @@ func readTeam(ctx context.Context, tx *txn, tenantID int64) (roster, error) {
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, role FROM users WHERE tenant_id = ? AND `+activeUsers, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("read the team: %w", err)
+		return nil, nil, fmt.Errorf("read the team: %w", err)
 	}
 	defer rows.Close()
 	var out roster
 	for rows.Next() {
 		var m teammate
 		if err := rows.Scan(&m.id, &m.role); err != nil {
-			return nil, fmt.Errorf("read the team: %w", err)
+			return nil, nil, fmt.Errorf("read the team: %w", err)
 		}
 		m.leaving = leaving[m.id]
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the team: %w", err)
+		return nil, nil, fmt.Errorf("read the team: %w", err)
 	}
-	return out, nil
+	return out, unreadable, nil
 }
 
 // UnreadableLeaving is a leaving mark that is not one the daemon writes.

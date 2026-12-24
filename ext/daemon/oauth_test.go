@@ -25,7 +25,9 @@ import (
 
 	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/config"
+	"github.com/TurtleByte-IN/mailrules/internal/mail"
 	"github.com/TurtleByte-IN/mailrules/internal/mail/imap/imaptest"
+	"github.com/TurtleByte-IN/mailrules/internal/store"
 	"github.com/TurtleByte-IN/mailrules/internal/store/storetest"
 )
 
@@ -403,5 +405,32 @@ func TestOneClickMailboxEndToEnd(t *testing.T) {
 	}
 	if got := d.storedSecret(t, id); got != "refresh-2" {
 		t.Errorf("stored secret = %q; want the one the reconnect handed over", got)
+	}
+}
+
+// The mailbox's owner is deleted while the provider renews its token: the renewed one is not
+// stored, and the login ends as it does for any mailbox without a secret.
+func TestRenewedTokenOfADeletedPersonIsNotStored(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := t.Context()
+	u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: "ana", Email: "ana@example.test", Tenant: "org_a"}, 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := st.CreateAccount(ctx, store.Account{UserID: u.ID, Label: "m", Preset: "gmail", Host: "imap.test", Port: 993, TLSMode: "implicit",
+		Username: "m@imap.test", OAuth: true}, "refresh-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newMailLogins(st, []ext.Module{{Mailboxes: &ext.MailboxSignIn{Providers: []string{"gmail"},
+		Login: func(context.Context, string, string) (ext.MailToken, error) {
+			_, err := st.ForgetIdentity(ctx, "workos", "ana", 20)
+			return ext.MailToken{AccessToken: "access", Secret: "refresh-2"}, err
+		}}}})
+	if tok, err := l.stored(a)(ctx); tok != "" || !errors.Is(err, mail.ErrReconnect) {
+		t.Errorf("login = %q, %v; want none and ErrReconnect", tok, err)
+	}
+	if _, err := st.AccountSecret(ctx, a.ID); !errors.Is(err, store.ErrNoSecret) {
+		t.Errorf("the mailbox's secret: %v, want ErrNoSecret", err)
 	}
 }

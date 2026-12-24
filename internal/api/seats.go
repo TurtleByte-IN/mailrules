@@ -101,7 +101,7 @@ func (s *server) seatsAgreed(ctx context.Context, tenantID int64, seats int) {
 // looked at the subscription, which has too few and gets no more now: nothing was bought. Any other error may be
 // silence, that tells nothing of the seats.
 func seatsRefused(err error) bool {
-	for _, refusal := range []error{ext.ErrPaymentDue, ext.ErrPaymentDeclined, ext.ErrChargeLimit, ext.ErrNotSoldBySeat, ext.ErrPaused, ext.ErrPauseScheduled, ext.ErrCancellationScheduled, ext.ErrRenewing} {
+	for _, refusal := range []error{ext.ErrPaymentDue, ext.ErrPaymentDeclined, ext.ErrChargeLimit, ext.ErrSeatsNotSold, ext.ErrNotSoldBySeat, ext.ErrPaused, ext.ErrPauseScheduled, ext.ErrCancellationScheduled, ext.ErrRenewing} {
 		if errors.Is(err, refusal) {
 			return true
 		}
@@ -125,14 +125,15 @@ func seatsNeeded(b *ext.Billing, p store.PlanState, full *store.SeatLimitError) 
 	}
 	need := max(full.Used+1, minSeats(t))
 	if most := max(maxSeats(t), p.Seats, p.SeatsAgreed); need > most {
-		full.Limit, full.Most = most, most
+		full.Limit, full.Most = most, maxSeats(t)
 		return 0
 	}
 	return need
 }
 
 // SeatsHeld is LowerSeats refused for as long as the subscription stands as it does: it is
-// cancelled, paused or about to be, or a payment is due or was refused. Asking again before Until is no use,
+// cancelled, paused or about to be, a payment is due or was refused, or it has fewer seats than the
+// team needs and its price sells no more. Asking again before Until is no use,
 // unless the module reports the subscription active first (store.SetPlan makes the check due then).
 type SeatsHeld struct {
 	Until time.Time
@@ -143,7 +144,7 @@ func (e SeatsHeld) Error() string { return e.Err.Error() }
 func (e SeatsHeld) Unwrap() error { return e.Err }
 
 // seatsHeldFor is how long a check is held when what refused it may pass on any day, with a
-// report that may be lost: a payment is made, a card replaced, a pause ends. So it is when the end of the paid
+// report that may be lost: a payment is made, a card replaced, a pause ends, a price sells more seats. So it is when the end of the paid
 // period, which a cancellation waits for, is not known or has passed.
 const seatsHeldFor = 24 * time.Hour
 
@@ -243,7 +244,7 @@ func lowerSeats(st *store.Store, b *ext.Billing) func(ctx context.Context, check
 			}
 		}
 		switch {
-		case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined), errors.Is(err, ext.ErrChargeLimit), errors.Is(err, ext.ErrPaused):
+		case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined), errors.Is(err, ext.ErrChargeLimit), errors.Is(err, ext.ErrSeatsNotSold), errors.Is(err, ext.ErrPaused):
 			return SeatsHeld{Until: now.Add(seatsHeldFor), Err: err}
 		case errors.Is(err, ext.ErrRenewing):
 			return SeatsHeld{Until: now.Add(renewingFor), Err: err}

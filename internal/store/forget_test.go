@@ -322,7 +322,7 @@ func TestForgottenIdentityComesBack(t *testing.T) {
 		t.Errorf("the model key came back: %v", err)
 	}
 	// A new password brings the mailbox back.
-	if err := s.SetAccountSecret(ctx, w.soloBox, "new-pw"); err != nil {
+	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "new-pw", NoLimit); err != nil {
 		t.Fatal(err)
 	}
 	if a, _ := s.Account(ctx, w.soloBox); a.SecretGone {

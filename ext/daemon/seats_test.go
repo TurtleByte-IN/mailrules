@@ -127,6 +127,7 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 		{"payment due", ext.ErrPaymentDue, store.StatusPastDue, 24 * 3600},
 		{"payment declined", ext.ErrPaymentDeclined, store.StatusActive, 24 * 3600},
 		{"charged too often", ext.ErrChargeLimit, store.StatusActive, 24 * 3600},
+		{"more seats than are sold", ext.ErrSeatsNotSold, store.StatusActive, 24 * 3600},
 		{"about to pause", ext.ErrPauseScheduled, store.StatusActive, 0},
 		{"about to renew", ext.ErrRenewing, store.StatusActive, 30 * 60},
 	} {
