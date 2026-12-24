@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,5 +250,88 @@ func TestDeleteAccountNotAvailable(t *testing.T) {
 	e.refuse(http.MethodPost, deletePath, `{"email":"admin@example.test"}`, http.StatusNotFound, "not_available", "")
 	if len(calls) != 0 {
 		t.Errorf("the service was asked %v", calls)
+	}
+}
+
+// Nothing ends the subscription of a team that goes with its last member yet, so each such
+// team with a billing record is one error, whichever way the person goes, that names the team
+// and nobody (MAI-445).
+func TestDeletedPayingTeamIsReportedOnce(t *testing.T) {
+	month := store.Plan{Plan: store.PlanPro, Interval: store.IntervalMonth, Status: "active", Record: `{"customer":"ctm_1"}`}
+	for name, c := range map[string]struct {
+		plan store.Plan
+		want int
+	}{
+		"paid":           {month, 1},
+		"ended":          {store.Plan{Plan: store.PlanEnded, Record: month.Record}, 1}, // a paused one can resume
+		"never paid":     {store.Plan{}, 0},
+		"without record": {store.Plan{Plan: store.PlanEnded}, 0},
+	} {
+		for _, way := range []string{"themselves", "at the service", "finished later"} {
+			t.Run(name+"/"+way, func(t *testing.T) {
+				var (
+					calls [][2]string
+					fail  error
+				)
+				gone := errors.New("503")
+				m := deletingModule(&calls, &fail, nil)
+				m.IdentityDeleted = func(context.Context, ext.Identity) (bool, error) { return gone == nil, gone }
+				e := newEnv(t, m)
+				e.signInAs("sub-dee", "dee@example.test", "org-dee")
+				tenant := e.tenantOf("dee@example.test")
+				if c.plan.Plan != "" {
+					if _, _, err := e.st.SetPlan(t.Context(), tenant, c.plan, e.ck.t.Unix()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				server := &client{t: t, h: e.h, cookies: map[string]string{}, noCSRF: true}
+				notice := func() {
+					t.Helper()
+					if r := server.do(http.MethodPost, forgetPath+"?sub=sub-dee", ""); r.status != http.StatusNoContent {
+						t.Fatalf("forget = %d %s", r.status, r.raw)
+					}
+				}
+				var log *bytes.Buffer
+				switch way {
+				case "themselves":
+					log = errorsLogged(t)
+					e.call(http.MethodPost, deletePath, `{"email":"dee@example.test"}`, http.StatusNoContent)
+				case "at the service":
+					log = errorsLogged(t)
+					notice()
+				case "finished later":
+					fail = errors.New("503")
+					e.refuse(http.MethodPost, deletePath, `{"email":"dee@example.test"}`, statusUpstream, "sign_in_error", "")
+					log = errorsLogged(t)
+					fail, gone = nil, nil
+					e.ck.t = e.ck.t.Add(time.Hour)
+					if err := NewLeavingJob(Options{Store: e.st, Now: e.ck.now, Hub: e.hub, StopAccount: e.mgr.Stop, Modules: []ext.Module{m}}).Once(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if n := e.count(`SELECT COUNT(*) FROM forgotten`); n != 1 {
+					t.Fatalf("%d people forgotten, want 1", n)
+				}
+				notice() // told again
+				got := log.String()
+				if n := strings.Count(got, "level=ERROR"); n != c.want || strings.Count(got, fmt.Sprintf("team %d was deleted", tenant)) != c.want {
+					t.Errorf("logged %d errors, want %d: %s", n, c.want, got)
+				}
+				if strings.Contains(got, "dee") || strings.Contains(got, "ctm_1") {
+					t.Errorf("the error says whose it is: %s", got)
+				}
+			})
+		}
+	}
+}
+
+// A team that stays keeps its plan, so a member who goes is no error.
+func TestLeavingAPayingTeamIsNotReported(t *testing.T) {
+	w := newTwoOwners(t, true)
+	log := errorsLogged(t)
+	w.admin.call(http.MethodPost, deletePath, `{"email":"admin@team.test"}`, http.StatusNoContent)
+	w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+	if log.Len() != 0 {
+		t.Errorf("logged: %s", log)
 	}
 }
