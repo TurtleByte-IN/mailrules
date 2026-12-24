@@ -45,6 +45,9 @@ const (
 	// EndedRemovalDays is how many days after a plan ends everything else of the tenant is
 	// removed.
 	EndedRemovalDays = 90
+	// EndedNoticeDays is the least time in days between the email that announces either and the
+	// deletion.
+	EndedNoticeDays = 7
 )
 
 // ErrBadPlan is what SetPlan returns for a plan, interval, status or seat count it does not

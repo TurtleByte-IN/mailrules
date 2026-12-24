@@ -14,6 +14,9 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
 	end := teamEnd(t, w)
 	now := end + EndedRemovalDays*day
+	if err := s.PlanWarned(ctx, team, end, 3, now-EndedNoticeDays*day); err != nil {
+		t.Fatal(err)
+	}
 	for _, sub := range []string{"user_mate", "user_leaver"} {
 		if _, err := s.ForgetIdentity(ctx, "workos", sub, now-day); err != nil {
 			t.Fatal(err)
@@ -31,8 +34,129 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	if _, err := s.SignInIdentity(ctx, identity("user_mate", "mate@example.com", "org_team"), now, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Back at once, before the job ran with nobody there: the warnings they had count no more.
+	if _, err := s.DeleteTenantSecrets(ctx, team, end, now); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("DeleteTenantSecrets with a member back = %v, want ErrNotWarned", err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, end, now); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("RemoveEndedTenant with a member back = %v, want ErrNotWarned", err)
+	}
+	if err := s.PlanWarned(ctx, team, end, 3, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, end, now+EndedNoticeDays*day-1); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("RemoveEndedTenant within the notice = %v, want ErrNotWarned", err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, end, now+EndedNoticeDays*day); err != nil {
+		t.Errorf("after the notice: %v", err)
+	}
+}
+
+// The warnings are taken back for whoever comes to a team with nobody left, the same person or a
+// new one; a sign-in to a team with a member leaves them as they are.
+func TestSignInTakesWarningsBack(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		left   []string
+		sub    string
+		warned int
+	}{
+		{"the last one comes back", []string{"user_leaver", "user_mate"}, "user_mate", 1},
+		{"a new person joins with nobody left", []string{"user_leaver", "user_mate"}, "user_new", 1},
+		{"one comes back to the others", []string{"user_leaver"}, "user_leaver", 3},
+		{"a member signs in", nil, "user_mate", 3},
+		{"a new person joins the others", nil, "user_new", 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := forgetWorld(t)
+			s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+			end := teamEnd(t, w)
+			at := end + 85*day
+			if err := s.PlanWarned(ctx, team, end, 3, at-day); err != nil {
+				t.Fatal(err)
+			}
+			for _, sub := range c.left {
+				if _, err := s.ForgetIdentity(ctx, "workos", sub, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.SignInIdentity(ctx, identity(c.sub, c.sub+"@example.com", "org_team"), at, nil); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := s.EndedPlan(ctx, team, at); err != nil || p.Warned != c.warned {
+				t.Errorf("warned = %d, %v; want %d", p.Warned, err, c.warned)
+			}
+		})
+	}
+}
+
+// The secrets count as deleted once none is left, whoever deleted them; a tenant that never had
+// any lost none, and one whose plan runs is not asked about.
+func TestEndedPlanSecretsGone(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+	end := teamEnd(t, w)
+	gone := func(tenant, at int64) bool {
+		t.Helper()
+		p, err := s.EndedPlan(ctx, tenant, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.SecretsDeleted
+	}
+	empty, err := s.SignInIdentity(ctx, identity("user_empty", "empty@example.com", "org_empty"), 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gone(team, end) || gone(empty.TenantID, end+day) {
+		t.Error("secrets there, or never there, count as deleted")
+	}
+	for _, sub := range []string{"user_mate", "user_leaver"} {
+		if _, err := s.ForgetIdentity(ctx, "workos", sub, end-day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gone(team, end-1) || !gone(team, end) {
+		t.Error("want the secrets that went with the last sign-in to count as deleted once the plan ended")
+	}
+	for what, put := range map[string]string{
+		"a mailbox's password":     fmt.Sprintf(`UPDATE accounts SET secret_enc = ? WHERE id = %d`, w.mateBox),
+		"a notification's address": fmt.Sprintf(`UPDATE notify_destinations SET secret_enc = ? WHERE tenant_id = %d`, team),
+	} {
+		for _, secret := range [][]byte{[]byte("x"), {}} {
+			if _, err := w.db.ExecContext(ctx, put, secret); err != nil {
+				t.Fatal(err)
+			}
+			if gone(team, end) != (len(secret) == 0) {
+				t.Errorf("%s of %d bytes: secrets deleted = %v", what, len(secret), len(secret) != 0)
+			}
+		}
+	}
+	if err := s.SetSetting(ctx, team, "key.anthropic_api_key", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if gone(team, end) {
+		t.Error("a model key is left, and the secrets count as deleted")
+	}
+}
+
+// A tenant removed while it is being reported leaves nothing behind.
+func TestReportUnreachableRemovedTenant(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+	end := teamEnd(t, w)
+	now := end + EndedRemovalDays*day
+	if err := s.PlanWarned(ctx, team, end, 3, now-EndedNoticeDays*day); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.RemoveEndedTenant(ctx, team, end, now); err != nil {
-		t.Errorf("with a member back: %v", err)
+		t.Fatal(err)
+	}
+	if err := s.ReportUnreachable(ctx, team, end, func() { t.Error("a removed tenant was reported") }); err != nil {
+		t.Error(err)
+	}
+	if n := w.tenantRows(t, team)["settings"]; n != 0 {
+		t.Errorf("%d settings rows of a removed tenant", n)
 	}
 }
 

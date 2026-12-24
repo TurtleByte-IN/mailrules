@@ -230,6 +230,88 @@ func TestPlanEndMemberComesBackAfterTheSecretsWent(t *testing.T) {
 	}
 }
 
+// Whoever leaves last and is back before the job runs again is warned anew, and nothing goes sooner
+// than the notice that gives; also when that happens between the job's look and its deletion
+// (MAI-389).
+func TestPlanEndBackBeforeTheNextRun(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during a run %v", during), func(t *testing.T) {
+			w := newPlanWorld(t)
+			j := w.job(w.sender)
+			for _, d := range []float64{0, 23, 30, 83, 89} {
+				w.at(t, j, d)
+			}
+			before := len(w.sender.Sent())
+			stop, stops := j.Stop, 0
+			j.Stop = func(id int64) {
+				stop(id)
+				// Both mailboxes are stopped as the run begins and again before the deletion.
+				if stops++; during && stops == 3 {
+					w.leave(t, 90)
+					w.comeBack(t, 90)
+				}
+			}
+			if !during {
+				w.leave(t, 89)
+				w.comeBack(t, 89)
+			}
+			w.at(t, j, 90)
+			if !w.teamExists(t) {
+				t.Fatal("the team was removed on day 90 without a new notice")
+			}
+			want := "owner@example.com: MailRules will delete your data on " + date(w.end+97*day)
+			if got := subjects(w.sender)[before:]; !slices.Equal(got, []string{want}) {
+				t.Fatalf("sent %q, want %q", got, want)
+			}
+			w.at(t, j, 96.9)
+			if !w.teamExists(t) {
+				t.Fatal("the team was removed within the notice")
+			}
+			w.at(t, j, 97)
+			if w.teamExists(t) {
+				t.Error("the team was not removed after the notice")
+			}
+		})
+	}
+}
+
+// Passwords that went with the last sign-in are not announced again to whoever comes back, whether
+// they left in the trial or after it (MAI-389).
+func TestPlanEndPasswordsWentWithTheSignIn(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		left, back int64
+	}{{"left and back in the trial", -5, -4}, {"left in the trial, back after it", -5, 25}, {"left and back after it", 10, 12}, {"back after day 30", 10, 35}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			j := w.job(w.sender)
+			for d := int64(-6); d <= 83; d++ {
+				if d == c.left {
+					w.leave(t, d)
+				}
+				if d == c.back {
+					w.comeBack(t, d)
+				}
+				before := len(w.sender.Sent())
+				w.at(t, j, float64(d))
+				if d < c.left || d < 0 {
+					continue
+				}
+				for _, m := range w.sender.Sent()[before:] {
+					if strings.Contains(m.Subject, "passwords") || strings.Contains(m.Text, ", the passwords") ||
+						!strings.Contains(m.Text, "were deleted already") {
+						t.Errorf("day %d: %q announces passwords that are gone:\n%s", d, m.Subject, m.Text)
+					}
+				}
+			}
+			want := "owner@example.com: MailRules will delete your data on " + date(w.end+90*day)
+			if got := subjects(w.sender); len(got) == 0 || got[len(got)-1] != want {
+				t.Errorf("sent %q, want %q last", got, want)
+			}
+		})
+	}
+}
+
 // brokenFor fails every email to one address, with err or a broken connection, and hands the
 // rest on.
 type brokenFor struct {

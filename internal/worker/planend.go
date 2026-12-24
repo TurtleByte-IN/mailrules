@@ -21,7 +21,7 @@ import (
 // everything else goes (store.EndedRemovalDays).
 const (
 	// NoticeDays is the least time between a warning and the deletion it announces.
-	NoticeDays    = 7
+	NoticeDays    = store.EndedNoticeDays
 	warn2Days     = store.EndedSecretsDays - NoticeDays
 	warn3Days     = store.EndedRemovalDays - NoticeDays
 	planEndPeriod = time.Minute
@@ -51,7 +51,7 @@ const (
 // Its passwords and keys went with the last sign-in, and the rest goes store.ForgetDays after
 // it (Removal), because until then whoever signs in again gets everything back. When one does,
 // the latest warning due goes to them, though it was sent before, and the deletions wait its
-// notice (store.Unwarn).
+// notice (store.Store.SignIn takes the earlier warnings back).
 //
 // A tenant with members none of whose addresses can take an email is different: they were
 // never warned, so nothing of theirs is deleted. That is reported once (unreachable), and the
@@ -109,11 +109,11 @@ func (j PlanEnd) Once(ctx context.Context) (steps int, err error) {
 }
 
 // tenant takes one tenant's steps due by now. A plan bought again meanwhile
-// (store.ErrPlanNotEnded), or its last member gone (store.ErrNobodyLeft), ends it, with nothing
-// more done.
+// (store.ErrPlanNotEnded), or its last member gone (store.ErrNobodyLeft), or back
+// without having had the warning (store.ErrNotWarned), ends it, with nothing more done.
 func (j PlanEnd) tenant(ctx context.Context, tenantID int64, now time.Time) (int, error) {
 	n, err := j.steps(ctx, tenantID, now)
-	if errors.Is(err, store.ErrPlanNotEnded) || errors.Is(err, store.ErrNobodyLeft) || errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrPlanNotEnded) || errors.Is(err, store.ErrNobodyLeft) || errors.Is(err, store.ErrNotWarned) || errors.Is(err, store.ErrNotFound) {
 		return n, nil
 	}
 	return n, err
@@ -133,7 +133,7 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		}
 		return 0, err
 	}
-	if p.Warned == 0 && !p.SecretsDeleted {
+	if p.Warned == 0 {
 		if _, err := j.Store.EndTrial(ctx, tenantID, at); err != nil {
 			return 0, err
 		}
@@ -147,9 +147,6 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		return 0, err
 	}
 	if len(to) == 0 {
-		if p.Warned > 1 {
-			return 0, j.Store.Unwarn(ctx, tenantID)
-		}
 		return 0, nil
 	}
 	steps := 0
