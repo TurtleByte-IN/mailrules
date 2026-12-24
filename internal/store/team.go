@@ -408,12 +408,28 @@ func (s *Store) RevokeInvitation(ctx context.Context, tenantID, id int64, why st
 // its role. ErrNotFound when the tenant has no invitation for the address that has not
 // expired.
 func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email string, now int64) error {
+	return s.acceptInvitation(ctx, tenantID, email, "", now)
+}
+
+// AcceptInvitationSent is AcceptInvitation for the invitation with the module's record alone
+// (SetInvitationRecord): ErrNotFound when the one waiting for the address is another. One
+// accepted already is left as it is, how long it waits included.
+func (s *Store) AcceptInvitationSent(ctx context.Context, tenantID int64, email, record string, now int64) error {
+	if record == "" { // an invitation has none until the service has sent it
+		return ErrNotFound
+	}
+	return s.acceptInvitation(ctx, tenantID, email, record, now)
+}
+
+// acceptInvitation is AcceptInvitation, or with a record AcceptInvitationSent.
+func (s *Store) acceptInvitation(ctx context.Context, tenantID int64, email, rec string, now int64) error {
 	return s.change(ctx, tenantID, "accept invitation", func(ctx context.Context, tx *txn) error {
 		var id int64
-		var role string
-		err := tx.QueryRowContext(ctx, `SELECT id, role FROM invitations WHERE tenant_id = ? AND lower(email) = lower(?) AND expires_at > ?`,
-			tenantID, email, now).Scan(&id, &role)
-		if errors.Is(err, sql.ErrNoRows) {
+		var role, sent string
+		var accepted sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT id, role, record, accepted_at FROM invitations WHERE tenant_id = ? AND lower(email) = lower(?) AND expires_at > ?`,
+			tenantID, email, now).Scan(&id, &role, &sent, &accepted)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && rec != "" && sent != rec {
 			return ErrNotFound
 		}
 		if err != nil {
@@ -425,6 +441,9 @@ func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email stri
 			tenantID, email).Scan(&userID, &was)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			if rec != "" && accepted.Valid {
+				return nil
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE invitations SET accepted_at = ?, expires_at = ? WHERE id = ?`,
 				now, now+InvitationDays*day, id); err != nil {
 				return fmt.Errorf("accept invitation: %w", err)
