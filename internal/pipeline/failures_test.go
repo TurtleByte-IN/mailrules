@@ -315,7 +315,7 @@ func TestFlappingModelDoesNotFlood(t *testing.T) {
 			f, now := &Failures{}, time.Unix(1_800_000_000, 0)
 			for i := range int(24 * time.Hour / tt.every) {
 				if tt.works(i) {
-					f.answered(asked)
+					f.answered(asked, now)
 				} else {
 					f.failed(t.Context(), bad, false, now)
 				}
@@ -337,7 +337,7 @@ func TestOwnKeyAnswerIsNoRecovery(t *testing.T) {
 	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
 	for range 3 {
 		f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(401)}, false, now)
-		f.answered(own)
+		f.answered(own, now)
 		now = now.Add(15 * time.Minute)
 	}
 	if got := lines(); len(got) != 1 {
@@ -345,18 +345,180 @@ func TestOwnKeyAnswerIsNoRecovery(t *testing.T) {
 	}
 }
 
-// Model names the operator did not choose are somebody's free text: none is in the line,
-// and thirty of them are one failure.
+// Model names the operator did not choose are somebody's free text: none is in a line, and
+// thirty of them are a few lines an hour.
 func TestTypedModelNamesAreNotReported(t *testing.T) {
 	lines := errorLines(t)
 	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
-	for i := range 30 {
-		name := fmt.Sprintf("clef:priya%d@example.com", i)
+	for i := range 300 {
+		name := fmt.Sprintf("clef:priya%d@example.com", i%30)
+		now = now.Add(time.Second)
 		f.failed(t.Context(), &models.AskError{Asked: models.Asked{Decider: "clef", Provider: "cloudflare", Model: name}, Err: status(404)}, false, now)
 	}
 	got := lines()
-	if len(got) != 1 || got[0]["model"] != models.OtherModel || strings.Contains(fmt.Sprint(got), "priya") {
+	if len(got) != typedLines || got[0]["model"] != models.OtherModel || strings.Contains(fmt.Sprint(got), "priya") {
 		t.Errorf("lines = %v", got)
+	}
+}
+
+// The limit is on lines, not on models: typed models that fail on and off, each failure a new
+// one, stay within it in every hour of a day. The operator's own models are not held to it.
+func TestTheLimitOnTypedModelsIsOnLines(t *testing.T) {
+	for _, operator := range []bool{false, true} {
+		lines := errorLines(t)
+		f, now, seen := &Failures{}, time.Unix(1_800_000_000, 0), 0
+		var at []time.Time
+		for i := range 24 * 60 {
+			for m := range 30 {
+				asked := models.Asked{Decider: "clef", Provider: "cloudflare", Model: fmt.Sprint(m), OperatorModel: operator}
+				if i/11%2 == 0 {
+					f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(401)}, false, now)
+				} else {
+					f.answered(asked, now)
+				}
+			}
+			if i%11 == 0 || i < 5 {
+				for n := len(lines()); seen < n; seen++ {
+					at = append(at, now)
+				}
+			}
+			now = now.Add(time.Minute)
+		}
+		most := 0
+		for i := range at {
+			n := 0
+			for _, a := range at[i:] {
+				if a.Sub(at[i]) < FailureEvery {
+					n++
+				}
+			}
+			most = max(most, n)
+		}
+		if operator && most < 30 || !operator && most != typedLines {
+			t.Errorf("operator's %t: %d lines in one hour", operator, most)
+		}
+		if last := at[len(at)-1]; now.Sub(last) > 2*FailureEvery { // the limit is an hour's, not a day's
+			t.Errorf("operator's %t: no line in the last %s of the day", operator, now.Sub(last))
+		}
+	}
+}
+
+// Each provider, role and cause has a limit of its own: one that is used up hides no other.
+func TestTheLimitOnTypedModelsIsNotShared(t *testing.T) {
+	lines := errorLines(t)
+	f, now, want := &Failures{}, time.Unix(1_800_000_000, 0), 0
+	for _, of := range []struct {
+		provider string
+		fallback bool
+		code     int
+	}{{"cloudflare", false, 401}, {"openai", false, 401}, {"cloudflare", true, 401}, {"cloudflare", false, 404}} {
+		for m := range typedLines + 1 {
+			asked := models.Asked{Decider: "clef", Provider: of.provider, Model: fmt.Sprint(m), Fallback: of.fallback}
+			f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(of.code)}, false, now)
+		}
+		want += typedLines
+		if n := len(lines()); n != want {
+			t.Errorf("%+v: %d lines so far, want %d", of, n, want)
+		}
+	}
+}
+
+// A model that kept failing on and off gets its lines further and further apart. After an hour
+// without a failure that starts afresh.
+func TestTheWaitStartsAfreshAfterAnHourWell(t *testing.T) {
+	lines := errorLines(t)
+	asked := models.Asked{Decider: "clef", Provider: "cloudflare", Model: "clef", OperatorModel: true}
+	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+	// told is how many lines three failures get, each 11 minutes after an answer.
+	told := func() int {
+		before := len(lines())
+		for range 3 {
+			f.answered(asked, now)
+			now = now.Add(11 * time.Minute)
+			f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(401)}, false, now)
+		}
+		return len(lines()) - before
+	}
+	for range 7 {
+		told()
+	}
+	if n := told(); n > 1 {
+		t.Errorf("%d lines in half an hour after hours of failing on and off", n)
+	}
+	now = now.Add(2 * time.Hour)
+	if n := told(); n != 2 {
+		t.Errorf("%d lines in half an hour after two hours well, want 2", n)
+	}
+}
+
+// A typed name that is also the operator's model is another failure, reported without the name.
+func TestATypedNameLikeTheOperators(t *testing.T) {
+	lines := errorLines(t)
+	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+	for _, operator := range []bool{true, false} {
+		f.failed(t.Context(), &models.AskError{Asked: models.Asked{Provider: "cloudflare", Model: "clef", OperatorModel: operator}, Err: status(401)}, false, now)
+	}
+	if got := lines(); len(got) != 2 || got[0]["model"] != "clef" || got[1]["model"] != models.OtherModel {
+		t.Errorf("lines = %v", got)
+	}
+}
+
+// Two models with typed names are two: an answer from one is no recovery of the other, and
+// each failure has its own line.
+func TestTypedModelsAreToldApart(t *testing.T) {
+	typed := func(name string, fallback bool) models.Asked {
+		return models.Asked{Fallback: fallback, Decider: "clef", Provider: "cloudflare", Model: name}
+	}
+	for _, fallback := range []bool{false, true} {
+		one, other := typed("priya's", fallback), typed("asha's", fallback)
+		t.Run(fmt.Sprintf("an answer, fallback %t", fallback), func(t *testing.T) {
+			lines := errorLines(t)
+			f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+			for range 4 { // 45 minutes: a recovery in between would give a second line
+				f.failed(t.Context(), &models.AskError{Asked: one, Err: status(401)}, false, now)
+				f.answered(other, now)
+				now = now.Add(15 * time.Minute)
+			}
+			if got := lines(); len(got) != 1 {
+				t.Errorf("%d lines, want 1: %v", len(got), got)
+			}
+		})
+		t.Run(fmt.Sprintf("a second failure, fallback %t", fallback), func(t *testing.T) {
+			lines := errorLines(t)
+			f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+			for range 5 {
+				f.failed(t.Context(), &models.AskError{Asked: one, Err: status(401)}, false, now)
+				f.failed(t.Context(), &models.AskError{Asked: other, Err: status(401)}, false, now)
+			}
+			if got := lines(); len(got) != 2 || strings.Contains(fmt.Sprint(got), "priya") || strings.Contains(fmt.Sprint(got), "asha") {
+				t.Errorf("%d lines, want 2 without a name: %v", len(got), got)
+			}
+		})
+	}
+	t.Run("an outage", func(t *testing.T) {
+		lines := errorLines(t)
+		f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+		for range 31 {
+			f.answered(typed("asha's", true), now)
+			f.failed(t.Context(), &models.AskError{Asked: typed("priya's", true), Err: status(503)}, false, now)
+			now = now.Add(time.Minute)
+		}
+		if got := lines(); len(got) != 1 {
+			t.Errorf("%d lines after half an hour, want 1: %v", len(got), got)
+		}
+	})
+}
+
+// What typed names leave in memory goes a day after the last failure.
+func TestOldFailuresAreForgotten(t *testing.T) {
+	errorLines(t)
+	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+	for i := range 100 {
+		f.failed(t.Context(), &models.AskError{Asked: models.Asked{Provider: "cloudflare", Model: fmt.Sprint(i)}, Err: status(404)}, false, now)
+		now = now.Add(time.Hour)
+	}
+	if n := len(f.known); n != 24 {
+		t.Errorf("%d failures remembered, want a day's", n)
 	}
 }
 
