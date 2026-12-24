@@ -1,16 +1,40 @@
 package daemon
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"runtime"
+	"runtime/pprof"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/TurtleByte-IN/mailrules/internal/config"
 	"github.com/TurtleByte-IN/mailrules/internal/telemetry"
 )
+
+// startedBy runs f and returns the goroutines it started that are still there, as the
+// goroutine profile lists them; empty when there are none. A goroutine inherits the profiler
+// labels of the one that starts it, so f runs under a label of its own and only what it
+// started, directly or not, carries it: not what earlier tests left running.
+func startedBy(t *testing.T, f func(context.Context)) string {
+	t.Helper()
+	pprof.Do(t.Context(), pprof.Labels("started-by", t.Name()), f)
+	var all bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&all, 1); err != nil {
+		t.Fatal(err)
+	}
+	var started []string
+	for _, g := range strings.Split(all.String(), "\n\n") {
+		if strings.Contains(g, `"started-by":"`+t.Name()+`"`) {
+			started = append(started, g)
+		}
+	}
+	return strings.Join(started, "\n\n")
+}
 
 // Without OTEL_EXPORTER_OTLP_ENDPOINT the log goes to standard error alone, and nothing
 // is started: no goroutine, so no connection either.
@@ -21,22 +45,25 @@ func TestStartExportOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := runtime.NumGoroutine()
-	w, stop, err := startExport(t.Context(), cfg, "dev", telemetry.NewMetrics("dev"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	if w != os.Stderr {
-		t.Errorf("log writer = %T, want os.Stderr", w)
-	}
-	if after := runtime.NumGoroutine(); after > before { // fewer: an earlier test's goroutine ended
-		t.Errorf("goroutines %d -> %d", before, after)
+	metrics := telemetry.NewMetrics("dev") // before startedBy: Prometheus starts goroutines of its own to register them
+	started := startedBy(t, func(ctx context.Context) {
+		w, stop, err := startExport(ctx, cfg, "dev", metrics)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		if w != os.Stderr {
+			t.Errorf("log writer = %T, want os.Stderr", w)
+		}
+	})
+	if started != "" {
+		t.Errorf("goroutines were started:\n%s", started)
 	}
 }
 
 // With an endpoint, what is written to the log writer reaches the receiver, with the
-// headers, by the time stop returns.
+// headers, by the time stop returns. The export runs on goroutines startedBy sees, which is
+// what makes TestStartExportOff's "none" mean something.
 func TestStartExportOn(t *testing.T) {
 	var mu sync.Mutex
 	got := map[string]string{} // path -> X-Obs-Key
@@ -56,9 +83,17 @@ func TestStartExportOn(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	w, stop, err := startExport(t.Context(), cfg, "dev", telemetry.NewMetrics("dev"))
+	metrics := telemetry.NewMetrics("dev")
+	var w io.Writer
+	var stop func()
+	started := startedBy(t, func(ctx context.Context) {
+		w, stop, err = startExport(ctx, cfg, "dev", metrics)
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(started, "daemon.startExport") {
+		t.Errorf("the export's goroutine was not seen among those started: %q", started)
 	}
 	if _, err := w.Write([]byte(`{"level":"INFO","msg":"exported"}` + "\n")); err != nil {
 		t.Fatal(err)
