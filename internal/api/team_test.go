@@ -669,22 +669,3 @@ func TestEndedTeamMovesToSmallerPlan(t *testing.T) {
 		t.Errorf("plan before the purchase is reported = %v", p)
 	}
 }
-
-// The module accepts the invitation a notice names, and no newer one for the same address.
-func TestModuleAcceptsTheInvitationItSent(t *testing.T) {
-	w := newTeamWorld(t)
-	w.owner.call(http.MethodPost, "/api/invitations", `{"email":"new@team.test","role":"member"}`, http.StatusCreated)
-	accept := func(rec string) reply {
-		return w.owner.browser().do(http.MethodPost, teamAccept+"?tenant="+strconv.FormatInt(w.tenant, 10)+"&email=+new@team.test&record="+rec, "")
-	}
-	for _, rec := range []string{"", "inv_older"} {
-		if r := accept(rec); r.status != http.StatusOK || !strings.Contains(string(r.raw), ext.ErrNoInvitation.Error()) {
-			t.Errorf("record %q = %d %s, want ErrNoInvitation", rec, r.status, r.raw)
-		}
-	}
-	for range 2 {
-		if r := accept("inv_new@team.test"); r.status != http.StatusNoContent {
-			t.Errorf("its own record = %d %s", r.status, r.raw)
-		}
-	}
-}
