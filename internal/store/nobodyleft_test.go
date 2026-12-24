@@ -52,20 +52,25 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	}
 }
 
-// The warnings are taken back for whoever comes to a team with nobody left, the same person or a
-// new one; a sign-in to a team with a member leaves them as they are.
+// The warnings are taken back for whoever comes to a team with nobody left, and for whoever comes to
+// the others without having had the latest: they were away as it was sent, or are new (MAI-453).
+// Someone who had it changes nothing, however often they leave and come back.
 func TestSignInTakesWarningsBack(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		left   []string
+		after  int64 // seconds from the warning to their leaving
 		sub    string
 		warned int
 	}{
-		{"the last one comes back", []string{"user_leaver", "user_mate"}, "user_mate", 1},
-		{"a new person joins with nobody left", []string{"user_leaver", "user_mate"}, "user_new", 1},
-		{"one comes back to the others", []string{"user_leaver"}, "user_leaver", 3},
-		{"a member signs in", nil, "user_mate", 3},
-		{"a new person joins the others", nil, "user_new", 3},
+		{"the last one comes back", []string{"user_leaver", "user_mate"}, day, "user_mate", 1},
+		{"a new person joins with nobody left", []string{"user_leaver", "user_mate"}, day, "user_new", 1},
+		{"one who had it comes back to the others", []string{"user_leaver"}, 1, "user_leaver", 3},
+		{"one away as it was sent comes back to the others", []string{"user_leaver"}, -day, "user_leaver", 1},
+		{"one who left at that moment comes back", []string{"user_leaver"}, 0, "user_leaver", 1},
+		{"a member signs in while another is away", []string{"user_leaver"}, -day, "user_mate", 3},
+		{"a member signs in", nil, 0, "user_mate", 3},
+		{"a new person joins the others", nil, 0, "user_new", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := forgetWorld(t)
@@ -76,7 +81,7 @@ func TestSignInTakesWarningsBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, sub := range c.left {
-				if _, err := s.ForgetIdentity(ctx, "workos", sub, at); err != nil {
+				if _, err := s.ForgetIdentity(ctx, "workos", sub, at-day+c.after); err != nil {
 					t.Fatal(err)
 				}
 			}
