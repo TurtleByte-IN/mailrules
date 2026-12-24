@@ -167,7 +167,7 @@ func TestOpenMasterKeyStartFresh(t *testing.T) {
 	if again, err := openMasterKey(t.Context(), loadCfg(t, dir, nil), st); err != nil || !bytes.Equal(again, key) {
 		t.Fatalf("restart before entering the password again: %v", err)
 	}
-	if err := st.WithKeys(key).SetAccountSecret(t.Context(), 1, "entered again"); err != nil {
+	if err := st.WithKeys(key).SetAccountSecretWithin(t.Context(), 1, "entered again", store.NoLimit); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := openMasterKey(t.Context(), loadCfg(t, dir, nil), st); err != nil || !bytes.Equal(again, key) {
@@ -213,7 +213,7 @@ func TestNewMasterKeyLetsSecretsBeEnteredAgain(t *testing.T) {
 				t.Fatalf("secrets left after the new key: %+v, %v", check, err)
 			}
 
-			if err := keyed.SetAccountSecret(ctx, 1, "entered again"); err != nil {
+			if err := keyed.SetAccountSecretWithin(ctx, 1, "entered again", store.NoLimit); err != nil {
 				t.Fatalf("entering the password again: %v", err)
 			}
 			if got, err := keyed.AccountSecret(ctx, 1); err != nil || got != "entered again" {

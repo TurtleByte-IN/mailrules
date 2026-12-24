@@ -141,7 +141,7 @@ func TestStartWithAKeyServiceNeedsTheMasterKeyUntilMoved(t *testing.T) {
 	if _, err := keyed.AccountSecret(t.Context(), 1); !errors.Is(err, store.ErrNoSecret) {
 		t.Fatalf("the password only the master key opened: %v, want ErrNoSecret", err)
 	}
-	if err := keyed.SetAccountSecret(t.Context(), 1, "entered again"); err != nil {
+	if err := keyed.SetAccountSecretWithin(t.Context(), 1, "entered again", store.NoLimit); err != nil {
 		t.Fatal(err)
 	}
 	if kekOf(t, st) != kmsKey {

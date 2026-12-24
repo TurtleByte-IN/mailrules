@@ -235,6 +235,13 @@ func (h host) ReconnectMailbox(ctx context.Context, accountID int64, address, se
 	if secret == "" {
 		return errors.New("reconnect mailbox: a secret is needed")
 	}
+	places, err := h.s.placeFor(ctx, a)
+	if errors.Is(err, ext.ErrMailboxNoPlace) {
+		return err // its text is the sentence to show
+	}
+	if err != nil {
+		return fmt.Errorf("reconnect mailbox: %w", err)
+	}
 	// The new secret is tried before it replaces the stored one.
 	var mb mail.Mailbox
 	if a.OAuth {
@@ -247,7 +254,11 @@ func (h host) ReconnectMailbox(ctx context.Context, accountID int64, address, se
 	}
 	_ = mb.Close()
 	h.s.StopAccount(a.ID) // before the row changes, so the old supervisor cannot write over it
-	if err := h.s.store.SetAccountSecret(ctx, a.ID, secret); err != nil {
+	err = h.s.store.SetAccountSecretWithin(ctx, a.ID, secret, places)
+	if errors.Is(err, ext.ErrMailboxNoPlace) {
+		return err // a teammate took the last place meanwhile
+	}
+	if err != nil {
 		return fmt.Errorf("reconnect mailbox: %w", err)
 	}
 	a.SecretGone = false

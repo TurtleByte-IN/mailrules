@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { auth } from './auth.svelte';
 import { mailboxReturn, setupReturn, startOneClick } from './oneclick';
 
 it.each([
@@ -15,6 +16,16 @@ it.each([
   ['added=x', {}],
 ])('reads %j', (query, want) => {
   expect(JSON.parse(JSON.stringify(mailboxReturn(query)))).toEqual(want);
+});
+
+it.each([
+  ['owner', 'Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first.'],
+  ['admin', 'Ask an Owner of your team for more room.'],
+  ['member', 'Ask an Owner of your team for more room.'],
+] as const)('tells a returning %s with no place what they can do', (role, todo) => {
+  auth.user = { ...auth.user!, role };
+  expect(mailboxReturn('mailbox_error=no_place').error).toBe('Your plan has no room for this mailbox, so it stays stopped. ' + todo);
+  auth.user = null;
 });
 
 it('takes the answer to a sign-in started from setup back to setup, once', () => {

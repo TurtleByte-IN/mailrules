@@ -105,6 +105,17 @@ func (s *server) mailboxRoomFor(ctx context.Context, tenantID int64) (int, error
 	return l.Mailboxes, nil
 }
 
+// placeFor checks that the tenant has a place for a, a mailbox whose secret was deleted and
+// which is about to get a new one (store.PlaceFor), and returns how many mailboxes it may have,
+// for store.SetAccountSecretWithin to check again as it stores the secret.
+func (s *server) placeFor(ctx context.Context, a store.Account) (int, error) {
+	l, err := s.limits(ctx, a.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return l.Mailboxes, s.store.PlaceFor(ctx, a, l.Mailboxes)
+}
+
 type mailboxUseJSON struct {
 	Used  int `json:"used"`
 	Limit int `json:"limit"`

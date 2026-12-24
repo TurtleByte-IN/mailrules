@@ -233,6 +233,18 @@ describe('the Team plan, sold by the seat', () => {
     expect(calls.find((c) => c.call === 'POST /api/plan/change')?.body).toEqual({ plan: 'team', interval: 'month', seats: 8 });
   });
 
+  it('lets a team keep seats past the most sold when it changes its interval', async () => {
+    const current = pro({ plan: 'team', seats: 25, seats_used: 4, plans: [...info().plans, teamTerms] });
+    const calls = daemon(() => current, (call) => (call === 'POST /api/plan/change' ? [202, current] : [404]));
+    render(Plan);
+    await fireEvent.click(await screen.findByRole('button', { name: /^Yearly/ }));
+    const team = await card('Team');
+    const seats = within(team).getByLabelText('Seats') as HTMLInputElement;
+    expect([seats.value, seats.min, seats.max]).toEqual(['25', '2', '25']);
+    await fireEvent.click(within(team).getByRole('button', { name: 'Switch to Team' }));
+    await waitFor(() => expect(calls.find((c) => c.call === 'POST /api/plan/change')?.body).toEqual({ plan: 'team', interval: 'year', seats: 25 }));
+  });
+
   it('sends no seats for a plan not sold by the seat', async () => {
     const current = pro({ plan: 'team', seats: 5, plans: [...info().plans, teamTerms] });
     const calls = daemon(() => current, (call) => (call === 'POST /api/plan/change' ? [202, current] : [404]));

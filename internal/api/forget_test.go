@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/mail"
 	"github.com/TurtleByte-IN/mailrules/internal/settings"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
@@ -67,6 +68,124 @@ func TestModuleForgetOneClickMailbox(t *testing.T) {
 		_, mbErr := e.mgr.Mailbox(acct)
 		return err == nil && a.Status == worker.StatusLive && !a.SecretGone && mbErr == nil
 	})
+}
+
+// placeWorld is someone alone on a plan of one mailbox whose sign-in was deleted and who is back:
+// their mailbox (id 1), added by add, waits without a secret. take connects another mailbox, which
+// uses the place, and returns what frees it.
+func placeWorld(t *testing.T, e *env, add func()) (back *env, take func() (free func())) {
+	t.Helper()
+	e.signInAs("sub-jo", "jo@example.test", "org-jo")
+	add()
+	server := &client{t: t, h: e.h, cookies: map[string]string{}, noCSRF: true}
+	if r := server.do(http.MethodPost, forgetPath+"?sub=sub-jo", ""); r.status != http.StatusNoContent {
+		t.Fatalf("forget = %d %s", r.status, r.raw)
+	}
+	back = e.browser()
+	back.signInAs("sub-jo", "jo@example.test", "org-jo")
+	a, err := e.st.Account(t.Context(), 1)
+	if err != nil || !a.SecretGone {
+		t.Fatalf("the mailbox once back = %+v, %v; want it without a secret", a, err)
+	}
+	return back, func() func() {
+		other, err := e.st.CreateAccount(t.Context(), store.Account{UserID: a.UserID, Label: "other", Preset: "generic", Host: "h", Port: 993,
+			TLSMode: "implicit", Username: "other@example.test"}, "pw")
+		if err != nil {
+			t.Error(err)
+		}
+		return func() {
+			if _, err := e.st.DeleteAccount(t.Context(), other.ID, e.ck.t.Unix()); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}
+
+// Coming back to a plan whose places are used, the one-click mailbox stays stopped: the module is
+// told there is no place before the provider is asked for anything, and also when the place goes
+// while the provider answers.
+func TestReconnectOneClickFindsNoPlace(t *testing.T) {
+	logins := 0
+	during := func() {}
+	var e *env
+	e = newEnvWith(t, func(o *Options) {
+		o.ConnectOAuth = func(_ context.Context, acct store.Account, secret *string) (mail.Mailbox, error) {
+			if secret != nil {
+				logins++
+				during()
+			}
+			return e.box(acct), nil
+		}
+	}, signInModule(), oneClickModule(), limitsModule(ext.Limits{Mailboxes: 1}))
+	back, take := placeWorld(t, e, func() {
+		if r := e.do(http.MethodGet, "/api/oneclick/connect?provider=outlook&address=jo@outlook.test&secret=refresh-1", ""); r.status != http.StatusSeeOther {
+			t.Fatalf("add = %d %s", r.status, r.raw)
+		}
+	})
+	logins = 0
+	reconnect := func(when, want string, asked int) {
+		t.Helper()
+		r := back.do(http.MethodGet, "/api/oneclick/connect?account=1&address=jo@outlook.test&secret=refresh-2", "")
+		if got := r.header.Get("Location"); got != "/#/accounts?"+want || logins != asked {
+			t.Errorf("%s: %d %s %s after %d logins; want %s after %d", when, r.status, got, r.raw, logins, want, asked)
+		}
+		if _, err := e.st.AccountSecret(t.Context(), 1); (err == nil) != (want == "reconnected=1") {
+			t.Errorf("%s: its refresh token: %v", when, err)
+		}
+	}
+	free := take()
+	reconnect("no place", "mailbox_error=no_place", 0)
+	free()
+	during = func() { free = take() }
+	reconnect("the place goes during the login", "mailbox_error=no_place", 1)
+	free()
+	during = func() {}
+	reconnect("room", "reconnected=1", 2)
+}
+
+// The same with a password, sent together with a new server and name: nothing is dialed without a
+// place, and when the place goes during the login none of the edits is saved.
+func TestNewPasswordFindsNoPlace(t *testing.T) {
+	logins := 0
+	during := func() {}
+	var e *env
+	e = newEnvWith(t, func(o *Options) {
+		o.Connect = func(_ context.Context, acct store.Account, _ string) (mail.Mailbox, string, error) {
+			logins++
+			during()
+			return e.box(acct), acct.Username, nil
+		}
+	}, signInModule(), limitsModule(ext.Limits{Mailboxes: 1}))
+	back, take := placeWorld(t, e, func() { e.call(http.MethodPost, "/api/accounts", accountBody, http.StatusCreated) })
+	was, err := e.st.Account(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logins = 0
+	const edit = `{"password":"app-password-5678","host":"imap2.example.test","label":"Renamed"}`
+	refused := func(when string, asked int) {
+		t.Helper()
+		// Jo is the Owner, so is told what an Owner can do.
+		const want = "This mailbox stays stopped: your plan allows 1 mailbox, and 1 other is connected. Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first."
+		r := back.do(http.MethodPatch, "/api/accounts/1", edit)
+		if r.status != http.StatusConflict || r.body.Error.Code != "mailbox_limit" || r.body.Error.Path != "password" || r.body.Error.Message != want || logins != asked {
+			t.Errorf("%s: %d %s after %d logins; want %q after %d", when, r.status, r.raw, logins, want, asked)
+		}
+		if a, err := e.st.Account(t.Context(), 1); err != nil || !a.SecretGone || a.Label != was.Label || a.Host != was.Host {
+			t.Errorf("%s: the mailbox is now %+v, %v; want nothing changed", when, a, err)
+		}
+	}
+	free := take()
+	refused("no place", 0)
+	free()
+	during = func() { free = take() }
+	refused("the place goes during the login", 1)
+	free()
+	during = func() {}
+	back.call(http.MethodPatch, "/api/accounts/1", edit, http.StatusOK)
+	if a, err := e.st.Account(t.Context(), 1); err != nil || a.SecretGone || a.Label != "Renamed" || a.Host != "imap2.example.test" {
+		t.Errorf("once there is room: %+v, %v", a, err)
+	}
 }
 
 // A person the sign-in service deleted, forgotten through ext.Host.ForgetIdentity: signed
