@@ -689,7 +689,8 @@ type PlanChange struct {
 	// Owner may have changed them since (MAI-386). Empty for a change an Owner asked for.
 	SeatsOnly SeatChange
 	// Kept, with SeatsFreed only, is what the Owner chose after the seat was freed, where the
-	// answer was lost or the daemon stopped before it had one (MAI-408): a subscription that has
+	// answer was lost or the daemon stopped before it had one (MAI-408), and the seats it kept where
+	// the other interval does not sell them (ErrSeatsNotSold, MAI-425): a subscription that has
 	// one of these numbers of seats, billed at its interval, is the Owner's choice made. It is
 	// left as it is, with no error, whatever else would refuse the change. A choice made for another
 	// subscription than Record's says nothing of this one: the module tells by SeatChoice.Record.
