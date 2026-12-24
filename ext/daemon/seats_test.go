@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,20 +41,20 @@ func TestSeatWorker(t *testing.T) {
 	refuse := 1
 	billing := &ext.Billing{
 		Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
-		ChangePlan: func(_ context.Context, c ext.PlanChange) error {
+		ChangePlan: func(_ context.Context, c ext.PlanChange) (int, error) {
 			if c.TenantID != tenant || c.Record != "sub_t" || c.Plan != store.PlanTeam || c.Interval != store.IntervalMonth {
 				t.Errorf("change = %+v", c)
 			}
 			asked = append(asked, c.Seats)
 			if refuse > 0 {
 				refuse--
-				return errors.New("billing service down")
+				return 0, errors.New("billing service down")
 			}
-			return nil
+			return c.Seats, nil
 		},
 	}
 	now := time.Unix(1000, 0)
-	w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+	w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 	waiting := func(at time.Time) []store.SeatCheck {
 		t.Helper()
 		cs, err := st.WaitingSeatChecks(ctx, at.Unix(), 10)
@@ -109,18 +111,24 @@ func TestSeatWorker(t *testing.T) {
 
 // A freed seat the billing module refuses for as long as the subscription stands as it does,
 // cancelled or with a payment due (MAI-375), is asked about once, then not again until the
-// module reports the subscription active or the paid period is over.
+// module reports the subscription active or the paid period is over; about once a day while a
+// payment is due or refused, and after half an hour while it is about to renew (MAI-395).
 func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 	const paidUntil = 5_000_000
 	for _, c := range []struct {
 		name    string
 		refusal error
 		status  string // the plan's, as reported
+		again   int64  // seconds until it is asked again; 0: not before the paid period is over
 	}{
-		{"cancelled", ext.ErrCancellationScheduled, store.StatusCancelsAtPeriodEnd},
-		{"cancelled, not reported yet", ext.ErrCancellationScheduled, store.StatusActive},
-		{"payment due", ext.ErrPaymentDue, store.StatusPastDue},
-		{"about to pause", ext.ErrPauseScheduled, store.StatusActive},
+		{"cancelled", ext.ErrCancellationScheduled, store.StatusCancelsAtPeriodEnd, 0},
+		{"cancelled, not reported yet", ext.ErrCancellationScheduled, store.StatusActive, 0},
+		// Paid on any day, and the report may be lost.
+		{"payment due", ext.ErrPaymentDue, store.StatusPastDue, 24 * 3600},
+		{"payment declined", ext.ErrPaymentDeclined, store.StatusActive, 24 * 3600},
+		{"charged too often", ext.ErrChargeLimit, store.StatusActive, 24 * 3600},
+		{"about to pause", ext.ErrPauseScheduled, store.StatusActive, 0},
+		{"about to renew", ext.ErrRenewing, store.StatusActive, 30 * 60},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -140,13 +148,13 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 			asked, refusal := 0, c.refusal
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
-				ChangePlan: func(context.Context, ext.PlanChange) error {
+				ChangePlan: func(context.Context, ext.PlanChange) (int, error) {
 					asked++
-					return refusal
+					return 3, refusal
 				},
 			}
 			now := time.Unix(1000, 0)
-			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 			run := func(at int64, want int, why string) {
 				t.Helper()
 				now = time.Unix(at, 0)
@@ -161,23 +169,30 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			run(1000, 1, "a seat was freed")
-			run(paidUntil-1, 1, "nothing changed until the paid period's last second")
+			before := 1
+			if c.again != 0 {
+				run(1000+c.again-1, 1, "before it is time")
+				run(1000+c.again, 2, "when it is time")
+				run(1000+c.again+60, 2, "a minute after that")
+				before = 3
+			}
+			run(paidUntil-1, before, "nothing changed until the paid period's last second")
 
 			// The cancellation is undone, or the payment made: the seat goes back at once.
 			refusal, plan.Status = nil, store.StatusActive
 			report(plan)
-			run(paidUntil-1, 2, "the subscription is active again")
-			run(paidUntil+1, 2, "the seat was given back")
+			run(paidUntil-1, before+1, "the subscription is active again")
+			run(paidUntil+1, before+1, "the seat was given back")
 
 			// The plan ends instead: the check goes with it, and never lowers seats bought later.
 			refusal = c.refusal
 			if err := st.QueueSeatCheck(ctx, u.TenantID, paidUntil-1); err != nil {
 				t.Fatal(err)
 			}
-			run(paidUntil-1, 3, "another seat was freed")
+			run(paidUntil-1, before+2, "another seat was freed")
 			report(store.Plan{Plan: store.PlanEnded, Record: "sub_t"})
 			report(plan)
-			run(paidUntil+1, 3, "Team was bought again")
+			run(paidUntil+1, before+2, "Team was bought again")
 		})
 	}
 }
@@ -211,13 +226,13 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 			answer := ext.ErrCancellationScheduled
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
-				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
-					return answer
+					return ch.Seats, answer
 				},
 			}
 			now := time.Unix(1000, 0)
-			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 			run := func(at int64, want int) {
 				t.Helper()
 				now = time.Unix(at, 0)
@@ -285,16 +300,16 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 			var asked []ext.PlanChange
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}, store.PlanPro: {Name: "Pro"}},
-				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
 					if ch.Record == "sub_a" {
-						return ext.ErrCancellationScheduled
+						return 0, ext.ErrCancellationScheduled
 					}
-					return nil
+					return ch.Seats, nil
 				},
 			}
 			now := time.Unix(1000, 0)
-			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 			run := func() {
 				t.Helper()
 				if err := w.once(ctx); err != nil {
@@ -332,4 +347,288 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A seat freed before or during a pause is given back once the subscription runs again, and the
+// billing module is not asked while it is paused. Seats an Owner bought ahead stay when nothing was
+// freed, and so do those of a subscription bought instead of resuming (MAI-395).
+func TestSeatWorkerAcrossAPause(t *testing.T) {
+	const day = 24 * 3600
+	for _, c := range []struct {
+		name          string
+		before        bool // a seat is freed before the pause
+		during        bool // a seat is freed during the pause
+		pauseUnheard  bool // the report of the pause never arrives
+		boughtInstead bool
+		seats         int // paid for in the end, of 5
+	}{
+		{"freed before", true, false, false, false, 3},
+		{"freed during", false, true, false, false, 3},
+		{"freed before and during", true, true, false, false, 2},
+		{"nothing freed", false, false, false, false, 5},
+		{"freed before, the pause not reported", true, false, true, false, 3},
+		{"another subscription bought", true, true, false, true, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _ := storetest.New(t)
+			var tenant int64
+			for _, sub := range []string{"owner", "m1", "m2", "m3"} {
+				u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: sub, Email: sub + "@team.test", Tenant: "org_team"}, 1, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tenant = u.TenantID
+			}
+			now := time.Unix(1000, 0)
+			report := func(p store.Plan) {
+				t.Helper()
+				if _, _, err := st.SetPlan(ctx, tenant, p, now.Unix()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			free := func(sub string) {
+				t.Helper()
+				if _, err := st.RemoveMember(ctx, "workos", sub, now.Unix()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seats, asked := 5, 0
+			answer := ext.ErrPauseScheduled
+			billing := &ext.Billing{
+				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
+					asked++
+					if answer == nil {
+						seats = min(seats, ch.Seats)
+					}
+					return seats, answer
+				},
+			}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
+			run := func() {
+				t.Helper()
+				if err := w.once(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			team := store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusActive, PeriodEnd: 10 * day, Record: "sub_t", Seats: 5}
+			report(team)
+			if c.before {
+				free("m1")
+				run()
+			}
+
+			now, answer = time.Unix(10*day, 0), ext.ErrPaused
+			if !c.pauseUnheard {
+				report(store.Plan{Plan: store.PlanEnded, Status: store.StatusPaused, Record: "sub_t"})
+			}
+			if p, err := st.TenantPlan(ctx, tenant, now.Unix()); err != nil || p.Ended() == c.pauseUnheard {
+				t.Fatalf("plan while paused = %+v, %v", p, err)
+			}
+			was := asked
+			if c.during {
+				free("m2")
+			}
+			for range 5 {
+				run()
+				now = now.Add(day * time.Second)
+			}
+			if want := map[bool]int{true: 5}[c.pauseUnheard]; asked-was != want {
+				t.Errorf("asked %d times in 5 days of the pause, want %d", asked-was, want)
+			}
+
+			answer = nil
+			if c.boughtInstead {
+				report(store.Plan{Plan: store.PlanEnded, Record: "sub_t"})
+				team.Record = "sub_new"
+			}
+			team.PeriodEnd = now.Unix() + 30*day
+			report(team)
+			run()
+			if seats != c.seats {
+				t.Errorf("%d seats paid for in the end, want %d", seats, c.seats)
+			}
+			if cs, err := st.WaitingSeatChecks(ctx, 1<<40, 10); err != nil || len(cs) != 0 {
+				t.Errorf("still waiting: %+v, %v", cs, err)
+			}
+		})
+	}
+}
+
+// A check that waits, for its team's turn or for the billing service, holds up no other team's, in
+// the same look or a later one.
+func TestSeatWorkerStuckOnOneTeam(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	st, _ := storetest.New(t)
+	var tenants []int64
+	for _, org := range []string{"org_stuck", "org_beside", "org_later"} {
+		u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: org, Email: org + "@team.test", Tenant: org}, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.SetPlan(ctx, u.TenantID, store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusActive, Record: org, Seats: 3}, 1); err != nil {
+			t.Fatal(err)
+		}
+		tenants = append(tenants, u.TenantID)
+	}
+	free := func(tenant int64) {
+		t.Helper()
+		if err := st.QueueSeatCheck(ctx, tenant, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var started atomic.Int32
+	handled := make(chan int64, 10)
+	w := &seatWorker{store: st, every: 10 * time.Millisecond, lower: func(ctx context.Context, tenant int64, _ time.Time, settle func(store.SeatCheck, error) error) error {
+		if tenant == tenants[0] {
+			started.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		handled <- tenant
+		return doneOnce(ctx, st, tenant, settle)
+	}}
+	free(tenants[0])
+	free(tenants[1])
+	ended := make(chan struct{})
+	go func() { defer close(ended); w.Run(ctx) }()
+	for i, tenant := range tenants[1:] {
+		if i == 1 {
+			free(tenant)
+		}
+		select {
+		case got := <-handled:
+			if got != tenant {
+				t.Errorf("handled tenant %d, want %d", got, tenant)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a stuck team held up another's freed seat")
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := started.Load(); n != 1 {
+		t.Errorf("the stuck check was started %d times, want once", n)
+	}
+	stop()
+	<-ended
+}
+
+// doneOnce settles the tenant's check as handled.
+func doneOnce(ctx context.Context, st *store.Store, tenant int64, settle func(store.SeatCheck, error) error) error {
+	c, err := st.SeatCheck(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	return settle(c, nil)
+}
+
+// seatTeams are n teams on 3 seats, one of them freed; cover: and a seat may be missing.
+func seatTeams(t *testing.T, st *store.Store, n int, cover bool) {
+	t.Helper()
+	ctx := t.Context()
+	for i := range n {
+		org := fmt.Sprintf("org_%d", i)
+		u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: org, Email: org + "@team.test", Tenant: org}, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.SetPlan(ctx, u.TenantID, store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusActive, Record: org, Seats: 3}, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.QueueSeatCheck(ctx, u.TenantID, 1); err != nil {
+			t.Fatal(err)
+		}
+		if cover {
+			if err := st.CoverSeats(ctx, u.TenantID, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// However many teams wait, the worker makes at most seatsCalls calls of the billing module at a
+// look, 65 in a minute of looks. The hosted module makes two requests for each and Paddle takes 240
+// a minute: over half are left. Every team's turn comes.
+func TestSeatWorkerManyTeams(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		teams int
+		cover bool // a seat may be missing too, which takes a second call
+	}{{"300 teams", 300, false}, {"60 teams with two calls each", 60, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _ := storetest.New(t)
+			seatTeams(t, st, c.teams, c.cover)
+			var calls atomic.Int32
+			billing := &ext.Billing{
+				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
+					calls.Add(1)
+					if ch.SeatsOnly == ext.SeatsFreed && c.cover {
+						return 0, nil // as if on no plan with seats: whether everyone has one is asked too
+					}
+					return ch.Seats, nil
+				},
+			}
+			now := time.Unix(1000, 0)
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
+			var looks []int
+			for range c.teams {
+				before := calls.Load()
+				if err := w.once(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if calls.Load() == before {
+					break
+				}
+				looks = append(looks, int(calls.Load()-before))
+				now = now.Add(seatsEvery)
+			}
+			perMinute := int(time.Minute/seatsEvery) + 1 // looks that fall within one minute
+			most := 0
+			for i := range looks {
+				sum := 0
+				for _, n := range looks[i:min(i+perMinute, len(looks))] {
+					sum += n
+				}
+				most = max(most, sum)
+			}
+			const requests, limit = 2, 240 // a call's, and Paddle's a minute
+			t.Logf("%d teams: %d looks, at most %d calls in a minute, %d requests of %d", c.teams, len(looks), most, most*requests, limit)
+			if most > 65 || most*requests > limit*6/10 {
+				t.Errorf("%d calls in one minute, %d requests: too close to %d", most, most*requests, limit)
+			}
+			if cs, err := st.WaitingSeatChecks(ctx, 1<<40, 10); err != nil || len(cs) != 0 {
+				t.Errorf("still waiting: %+v, %v", cs, err)
+			}
+		})
+	}
+}
+
+// The billing service does not answer: no more than seatsAtOnce checks hang at a time.
+func TestSeatWorkerAtMostAtOnce(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	st, _ := storetest.New(t)
+	seatTeams(t, st, seatsAtOnce+2*seatsCalls, false)
+	var hanging atomic.Int32
+	w := &seatWorker{store: st, lower: func(ctx context.Context, _ int64, _ time.Time, _ func(store.SeatCheck, error) error) error {
+		hanging.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	for range 2 * seatsAtOnce / seatsCalls {
+		if err := w.start(ctx, func(err error) { t.Error(err) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); hanging.Load() < seatsAtOnce && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // for one too many
+	if n := hanging.Load(); n != 20 {
+		t.Errorf("%d checks at a time, want 20", n)
+	}
+	stop()
+	w.running.Wait()
 }
