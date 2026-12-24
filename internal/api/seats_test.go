@@ -590,9 +590,8 @@ func TestInvitationWhileBillingIsOutOfReach(t *testing.T) {
 			w.switchTo(`{"plan":"team","interval":"month","seats":8}`)
 		}, http.StatusCreated, 8},
 		{"seats bought ahead, and a report from before them", func(t *testing.T, w seatWorld) {
-			w.svc.set(func(s *seatService) { s.seats = 3 })
 			w.switchTo(`{"plan":"team","interval":"month","seats":8}`)
-			w.svc.set(func(s *seatService) { s.seats = 4 })
+			w.svc.set(func(s *seatService) { s.seats = 3 })
 			w.reportAt(t, w.owner.ck.t.UnixMilli()-1)
 			w.svc.set(func(s *seatService) { s.seats = 8 })
 		}, http.StatusCreated, 8},
