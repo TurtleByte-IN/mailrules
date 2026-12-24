@@ -497,6 +497,16 @@ func TestPeopleLeaving(t *testing.T) {
 	want("not settled", provider, org, both...)
 	want("an organisation nobody has", provider, "org_none")
 	want("another service's", "elsewhere", org)
+	// Someone whose identity is another service's is not this one's to know.
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE identities SET provider = ? WHERE provider = ? AND user_id = ?`, to, from, admin.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename(provider, "elsewhere")
+	want("one is another service's", provider, org, subject(second))
+	rename("elsewhere", provider)
 	if err := s.StopLeaving(ctx, removal); err != nil {
 		t.Fatal(err)
 	}

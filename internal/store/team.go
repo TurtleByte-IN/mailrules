@@ -552,19 +552,16 @@ func (s *Store) joinRole(ctx context.Context, tx *txn, tenantID int64, id Identi
 	return role, how, nil
 }
 
-// RemovedMember reports whether SignIn would refuse id with ErrRemovedMember: the tenant of its
-// organisation removed that very identity, which has no user since, and no invitation waits for
-// id.Email. It changes nothing.
+// RemovedMember reports whether the tenant of id's organisation removed that very identity, which
+// has not joined it again since, and no invitation of it waits for id.Email: SignIn then refuses
+// id there, with ErrRemovedMember, or ErrTenantMismatch once they have a user in another tenant.
+// It changes nothing.
 func (s *Store) RemovedMember(ctx context.Context, id Identity, now int64) (bool, error) {
-	user, err := s.findTenant(ctx, s.db, ofIdentity, id.Provider, id.Subject)
-	if err != nil {
-		return false, fmt.Errorf("find a removal: find user: %w", err)
-	}
 	tenantID, err := s.findTenant(ctx, s.db, ofExternal, id.Provider, id.Tenant)
 	if err != nil {
 		return false, fmt.Errorf("find a removal: find tenant: %w", err)
 	}
-	if user != 0 || tenantID == 0 {
+	if tenantID == 0 {
 		return false, nil
 	}
 	var removed bool

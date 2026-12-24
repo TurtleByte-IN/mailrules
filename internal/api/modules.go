@@ -283,7 +283,7 @@ func (h host) PeopleLeaving(ctx context.Context, provider, organisation string) 
 	return h.s.store.PeopleLeaving(ctx, provider, organisation)
 }
 
-// RemovedMember reports whether SignIn would answer ErrRemovedMember for id (ext.Host).
+// RemovedMember reports whether the team of id.Tenant removed them for good (ext.Host).
 func (h host) RemovedMember(ctx context.Context, id ext.Identity) (bool, error) {
 	return h.s.store.RemovedMember(ctx, store.Identity{Provider: id.Provider, Subject: id.Subject, Email: id.Email, Tenant: id.Tenant}, h.s.now().Unix())
 }

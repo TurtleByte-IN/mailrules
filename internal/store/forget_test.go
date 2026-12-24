@@ -547,10 +547,13 @@ func TestRemovedMemberUnderTheTeamAgain(t *testing.T) {
 	if ms, _ := s.Members(ctx, team); len(ms) != 1 {
 		t.Errorf("members after the refused sign-in = %+v", ms)
 	}
-	if _, err := s.CreateInvitation(as(ctx, w.mate), team, Invitation{Email: "leaver@example.com", Role: RoleAdmin, InvitedBy: w.mate.ID}, nil, fNow+2); err != nil {
+	if _, err := s.CreateInvitation(as(ctx, w.mate), team, Invitation{Email: "Leaver@example.com", Role: RoleAdmin, InvitedBy: w.mate.ID}, nil, fNow+2); err != nil {
 		t.Fatalf("inviting the removed member again: %v", err)
 	}
-	refused("invited again", fNow+2, false)
+	refused("invited again, in other letter case", fNow+2, false)
+	if got, err := s.RemovedMember(ctx, identity("user_leaver", "LEAVER@example.com", "org_team"), fNow+2); got || err != nil {
+		t.Errorf("invited again, the service has the address in capitals: RemovedMember = %v, %v", got, err)
+	}
 	refused("the invitation expired", fNow+2+InvitationDays*day, true)
 	back, err := s.SignInIdentity(ctx, identity("user_leaver", "leaver@example.com", "org_team"), fNow+3, seats(2))
 	if err != nil {
@@ -586,6 +589,24 @@ func TestRemovedMemberUnderTheTeamAgain(t *testing.T) {
 	}
 	if _, err := s.SignInIdentity(ctx, identity("user_leaver", "leaver@example.com", "org_team"), fDue+2, nil); !errors.Is(err, ErrRemovedMember) {
 		t.Errorf("signing in after a second removal: %v, want ErrRemovedMember", err)
+	}
+}
+
+// Whoever was removed and has a team of their own since is still removed from the old one, and
+// not from theirs: a slow sign-in that asks late must not put them back (MAI-436).
+func TestRemovedMemberWithATeamOfTheirOwn(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx := w.s, t.Context()
+	if _, err := s.RemoveMember(as(ctx, w.mate), "workos", "user_leaver", fNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SignInIdentity(ctx, identity("user_leaver", "leaver@example.com", "org_own"), fNow+1, seats(NoLimit)); err != nil {
+		t.Fatal(err)
+	}
+	for org, want := range map[string]bool{"org_team": true, "org_own": false} {
+		if got, err := s.RemovedMember(ctx, identity("user_leaver", "leaver@example.com", org), fNow+2); err != nil || got != want {
+			t.Errorf("RemovedMember of %s = %v, %v; want %v", org, got, err, want)
+		}
 	}
 }
 
