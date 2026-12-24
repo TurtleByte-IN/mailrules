@@ -257,7 +257,7 @@ type planJSON struct {
 	Status           *string            `json:"status"`
 	PeriodEnd        *int64             `json:"period_end"`
 	Seats            *int               `json:"seats"`
-	SeatsUsed        *int               `json:"seats_used"` // members and invitations waiting (store.SeatsUsed): with seats, and to an Owner once ended
+	SeatsUsed        *int               `json:"seats_used"` // members and invitations waiting (store.SeatsUsed): with seats, and always to an Owner
 	CompanySignIn    *companySignInJSON `json:"company_sign_in"`
 	TrialEndsAt      int64              `json:"trial_ends_at"`
 	TrialDaysLeft    *int               `json:"trial_days_left"`
@@ -362,11 +362,11 @@ func (s *server) handlePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // writePlan answers with the tenant's plan (planJSON) and how many seats the team uses,
-// counted as Members counts them: for a plan with seats, and, to an Owner (full), for one that
-// ended, whose team a smaller plan may not fit.
+// counted as Members counts them: for a plan with seats, and, to an Owner (full), for any other,
+// whose team may be too big for it or for the next one.
 func (s *server) writePlan(w http.ResponseWriter, r *http.Request, status int, p store.PlanState, full bool) {
 	out := s.planJSON(p, full)
-	if out.Seats != nil || full && p.Ended() {
+	if out.Seats != nil || full {
 		used, err := s.store.SeatsUsed(r.Context(), viewer(r).TenantID, s.now().Unix())
 		if err != nil {
 			internalError(w, r, err)
@@ -397,24 +397,24 @@ type choice struct {
 	seats          int // of a plan sold by the seat; 0 for any other
 }
 
-// readChoice reads a plan and interval on sale, and the seats of a plan sold by the seat,
-// from the request. now is the plan the tenant is subscribed to: it may keep its own number of
+// choiceAsked is a choice as a request's body has it, not checked yet.
+type choiceAsked struct {
+	Plan     string `json:"plan"`
+	Interval string `json:"interval"`
+	Seats    *int   `json:"seats"`
+}
+
+// checkChoice is the plan and interval on sale, and the seats of a plan sold by the seat, that
+// in asks for. now is the plan the tenant is subscribed to: it may keep its own number of
 // seats when that is more than the plan sells (support gave them), and is the zero PlanState
-// for a tenant that is buying one.
-func (s *server) readChoice(w http.ResponseWriter, r *http.Request, now store.PlanState) (choice, bool) {
-	var in struct {
-		Plan     string `json:"plan"`
-		Interval string `json:"interval"`
-		Seats    *int   `json:"seats"`
-	}
-	if !readJSON(w, r, &in) {
-		return choice{}, false
-	}
+// for a tenant that is buying one. Its own number is the one last agreed to
+// (PlanState.SeatsAgreed): the seats last reported may be behind.
+func (s *server) checkChoice(w http.ResponseWriter, in choiceAsked, now store.PlanState) (choice, bool) {
 	sold := soldPlans(s.billing())
 	t := s.billing().Plans[in.Plan]
 	extra := 0 // the seats it has already past what the plan sells
-	if t.PerSeat && in.Plan == now.Plan.Plan && now.Seats > maxSeats(t) {
-		extra = now.Seats
+	if t.PerSeat && in.Plan == now.Plan.Plan && now.SeatsAgreed > maxSeats(t) {
+		extra = now.SeatsAgreed
 	}
 	switch {
 	case !slices.Contains(sold, in.Plan):
@@ -532,17 +532,21 @@ const statusBillingFailed = http.StatusServiceUnavailable
 // the service can fail to answer after it made the change, and asking again is safe.
 const changeFailed = "The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing."
 
+// paymentFailed is what an Owner reads of a change refused because a payment is due, or because the
+// payment for that change was declined.
+const paymentFailed = "Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again."
+
 // billingFailed answers for an error of the billing module: 409 cancellation_scheduled or
 // payment_due, with the reason, for a change refused while the subscription is cancelled or a
-// payment is due, else 503 billing_error with message.
+// payment is due, or whose own payment was declined, else 503 billing_error with message.
 func billingFailed(w http.ResponseWriter, r *http.Request, what, message string, err error) {
 	switch {
 	case errors.Is(err, ext.ErrCancellationScheduled):
 		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
 		writeError(w, http.StatusConflict, "cancellation_scheduled", "You cancelled this plan, so it can't move to a cheaper plan or fewer seats before it ends. Choose the smaller plan once it has ended, or write to support@mailrules.app to undo the cancellation first.", "")
-	case errors.Is(err, ext.ErrPaymentDue):
+	case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined):
 		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
-		writeError(w, http.StatusConflict, "payment_due", "Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again.", "")
+		writeError(w, http.StatusConflict, "payment_due", paymentFailed, "")
 	default:
 		slog.ErrorContext(r.Context(), "billing failed", "what", what, "error", err.Error())
 		writeError(w, statusBillingFailed, "billing_error", message, "")
@@ -565,7 +569,11 @@ func (s *server) ownerEmails(ctx context.Context, tenantID int64) ([]string, err
 }
 
 func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.readChoice(w, r, store.PlanState{})
+	var asked choiceAsked
+	if !readJSON(w, r, &asked) {
+		return
+	}
+	c, ok := s.checkChoice(w, asked, store.PlanState{})
 	if !ok {
 		return
 	}
@@ -601,6 +609,18 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
+	var asked choiceAsked
+	if !readJSON(w, r, &asked) { // before the turn: a slow browser must not hold it
+		return
+	}
+	ctx, tenantID := r.Context(), viewer(r).TenantID
+	// The people counted here are those the subscription must pay for when it has changed.
+	end, err := s.SeatTurns.take(ctx, tenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	defer end()
 	p, ok := s.currentPlan(w, r)
 	if !ok {
 		return
@@ -609,7 +629,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	if p.Record != "" && !p.Ended() {
 		now = p
 	}
-	c, ok := s.readChoice(w, r, now)
+	c, ok := s.checkChoice(w, asked, now) // in the turn: the one before may have changed the seats it has
 	if !ok {
 		return
 	}
@@ -621,21 +641,36 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
 		return
 	}
+	waiting, err := s.store.SeatCheck(ctx, tenantID) // before the count: a seat freed after it stays queued
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		internalError(w, r, err)
+		return
+	}
 	if s.downgradeRefused(w, r, c, false) {
 		return
 	}
 	// The add-on stays on a Team subscription that keeps the Team plan and goes with any other.
-	if err := s.billing().ChangePlan(r.Context(), ext.PlanChange{TenantID: viewer(r).TenantID, Record: p.Record, Plan: c.plan,
-		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam}); err != nil {
+	// Not cut short by the browser leaving: the turn must not end with a change still under way.
+	seats, err := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: c.plan,
+		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam})
+	if err != nil {
 		// Seats past what the plan sells can be kept only as far as the billing service sells
 		// them at the other interval's price too. Trying again later changes nothing.
 		if errors.Is(err, ext.ErrSeatsNotSold) && c.seats > maxSeats(s.billing().Plans[c.plan]) {
-			slog.WarnContext(r.Context(), "billing does not sell the seats a team has at the other interval", "seats", c.seats, "interval", c.interval, "error", err.Error())
+			slog.WarnContext(ctx, "billing does not sell the seats a team has at the other interval", "seats", c.seats, "interval", c.interval, "error", err.Error())
 			writeError(w, http.StatusConflict, "seats_not_sold", fmt.Sprintf("The billing service can't switch a plan with %d seats by itself, so nothing was changed. Write to support@mailrules.app to switch and keep your %d seats.", c.seats, c.seats), "")
 			return
 		}
 		billingFailed(w, r, "change plan", changeFailed, err)
 		return
+	}
+	s.seatsAgreed(ctx, tenantID, seats)
+	if waiting.TenantID != 0 && c.seats > 0 && c.seats != p.Seats {
+		// The Owner just said how many seats the team is to have, some perhaps for people still
+		// to come: a seat freed before that is no longer to be given back.
+		if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), waiting); err != nil {
+			slog.ErrorContext(ctx, "could not settle a freed seat after the owner chose the seats", "error", err.Error())
+		}
 	}
 	s.writePlan(w, r, http.StatusAccepted, p, true)
 }
@@ -683,6 +718,9 @@ func storedPlan(p ext.Plan) store.Plan {
 	out := store.Plan{Plan: p.Plan, Interval: p.Interval, Status: p.Status, Record: p.Record, Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}
 	if !p.PeriodEnd.IsZero() {
 		out.PeriodEnd = p.PeriodEnd.Unix()
+	}
+	if !p.At.IsZero() {
+		out.AtMilli = p.At.UnixMilli()
 	}
 	return out
 }

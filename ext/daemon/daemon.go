@@ -371,11 +371,12 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	// Seats a team freed are given back at the billing module (MAI-247): those waiting now,
 	// then each within seconds. It runs in every build, so a check no module can handle is
 	// dropped.
+	seatTurns := &api.SeatTurns{} // the API's too, below
 	seating := make(chan struct{})
 	defer func() { stopAll(); <-seating }()
 	go func() {
 		defer close(seating)
-		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules)}).Run(ctx)
+		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules, seatTurns)}).Run(ctx)
 	}()
 	dryRun, err := st.DryRun(ctx, store.SelfHostTenant, cfg.DryRun)
 	if err != nil {
@@ -433,7 +434,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		ConnectOAuth: logins.open,
 		StartAccount: watcher.Start, StopAccount: supervisors.Stop, WakeAccount: supervisors.Wake, Summary: sum,
 		StartCheck: supervisors.StartCheck, Checks: supervisors.Checks(), SortAll: supervisors.SortAll,
-		Modules: modules,
+		Modules: modules, SeatTurns: seatTurns,
 	})
 	srv := &http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)

@@ -53,14 +53,16 @@ it.each([
   }
 });
 
-// An ended plan includes no team, but its Owner must reach Members to fit a smaller plan. The daemon
-// gives seats_used to an Owner only.
+// An ended plan, or Pro, includes no team, but its Owner must reach Members to take out people it has
+// no room for. The daemon gives seats_used to an Owner only.
 it.each([
-  ['with people still in the team', 3, true],
-  ['alone', 1, false],
-  ['who is not told the count (not an Owner)', null, false],
-] as const)('once the plan has ended, someone %s is offered Members: %s, %s', (_who, seats_used, shown) => {
-  plan.value = { plan: 'ended', read_only: true, seats_used } as typeof plan.value;
+  ['ended', 'with people still in the team', 3, true],
+  ['ended', 'alone', 1, false],
+  ['ended', 'who is not told the count (not an Owner)', null, false],
+  ['pro', 'with people still in the team', 3, true],
+  ['pro', 'alone', 1, false],
+] as const)('on plan %s, someone %s is offered Members: %s, %s', (id, _who, seats_used, shown) => {
+  plan.value = { plan: id, read_only: id === 'ended', seats: null, seats_used } as typeof plan.value;
   try {
     render(Nav);
     expect(!!screen.queryByRole('link', { name: 'Members' })).toBe(shown);

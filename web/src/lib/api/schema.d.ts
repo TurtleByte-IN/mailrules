@@ -1340,7 +1340,8 @@ export interface paths {
          *     While the plan is cancelled and runs to the end of its paid period, a cheaper plan or
          *     fewer seats at the same interval is refused (409 `cancellation_scheduled`): there is no
          *     next bill to credit. A dearer plan, more seats or the other interval still goes
-         *     through. While a renewal is unpaid every change is refused (409 `payment_due`).
+         *     through. While a renewal is unpaid every change is refused (409 `payment_due`), and so is
+         *     a change whose own payment is declined.
          *
          *     A team that has more seats than the plan sells (support gave them) keeps that number at
          *     the other interval, unless the billing service does not sell it there (409
@@ -1654,8 +1655,8 @@ export interface paths {
          * The people in the team, and its seats
          * @description Works with a module that invites people (`x-module`: the hosted build), for a tenant
          *     whose plan includes the team (`features.team`; 403 `plan_required` otherwise), and for
-         *     an Owner whose plan has ended, who may remove people to fit a smaller plan. Every
-         *     member sees who is in the team. `seats` counts the members still in the team and the
+         *     an Owner on any other plan, or whose plan has ended, who may remove people to fit it
+         *     or a smaller one. Every member sees who is in the team. `seats` counts the members still in the team and the
          *     invitations waiting (a removed member counts on no screen) against what the plan
          *     allows: the same count as `seats_used` on GET /api/plan and the downgrade check.
          */
@@ -1698,7 +1699,7 @@ export interface paths {
          *     A person the sign-in service did not make cannot be removed (409 `not_removable`).
          *     Their seat is free at once; on a plan sold by the seat the daemon then has the billing
          *     service lower the paid seats to those used (never below `min_seats`), credited on the
-         *     next bill, retrying until it agrees. An Owner may do this while the plan has ended.
+         *     next bill, retrying until it agrees. An Owner may do this on any plan, and once it has ended.
          *     Recorded in the audit log.
          */
         delete: operations["removeMember"];
@@ -1724,7 +1725,7 @@ export interface paths {
         };
         /**
          * The invitations waiting
-         * @description Those not yet used or expired, oldest first. Each holds a seat. An Owner sees them while the plan has ended too.
+         * @description Those not yet used or expired, oldest first. Each holds a seat. An Owner sees them on any plan, and once it has ended.
          */
         get: operations["listInvitations"];
         put?: never;
@@ -1734,10 +1735,11 @@ export interface paths {
          *     service send it; when that fails the invitation is withdrawn (502 `invite_failed`).
          *     Once the person accepts and signs in under the team's organisation, they join with
          *     `role`. It expires after 7 days. Only an owner invites an owner (403
-         *     `role_required`). When every seat is taken on a plan sold by the seat (`seats.price`
-         *     is set on GET /api/members), the daemon first has the billing service add the seat at
-         *     once, charged for the rest of the period, and keeps the invitation only once it
-         *     agrees (502 `billing_error`, nobody invited, when it does not); past the most seats
+         *     `role_required`). On a plan sold by the seat (`seats.price` is set on GET /api/members)
+         *     the daemon first has the billing service agree to the seats the team then needs, a
+         *     missing one added at once and charged for the rest of the period, and keeps the
+         *     invitation only once it agrees, or when it does not answer and the seats it last
+         *     agreed to are enough (502 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when a renewal is unpaid or the payment for the seat is declined; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
          *     the plan sells (`seats.max`), and on any other plan, it is refused (409 `seat_limit`,
          *     the message says what to do). Refused for a member (409 `already_member`), for an address with a MailRules account of its own in any team
          *     (409 `has_account`, at `email`: that person must delete their own account first) and
@@ -1765,7 +1767,7 @@ export interface paths {
         post?: never;
         /**
          * Revoke an invitation
-         * @description It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. An Owner may do this while the plan has ended. Recorded in the audit log.
+         * @description It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. An Owner may do this on any plan, and once it has ended. Recorded in the audit log.
          */
         delete: operations["revokeInvitation"];
         options?: never;
@@ -3201,7 +3203,7 @@ export interface components {
             period_end: number | null;
             /** @description The seats bought of a plan sold by the seat (Team), while it runs; null otherwise */
             seats: number | null;
-            /** @description The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner once the plan has ended; null otherwise */
+            /** @description The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner always; null otherwise */
             seats_used: number | null;
             /** @description Where the tenant stands with company sign-in, for every role; null in a build that does not sell it (no sign-in module offers it, or the Team plan does not sell it) */
             company_sign_in: {

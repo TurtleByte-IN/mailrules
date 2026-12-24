@@ -444,6 +444,11 @@ const (
 	StatusPastDue = store.StatusPastDue
 	// StatusCancelsAtPeriodEnd: cancelled; the plan runs to Plan.PeriodEnd and ends there.
 	StatusCancelsAtPeriodEnd = store.StatusCancelsAtPeriodEnd
+	// StatusPaused, only with PlanEnded: the subscription is paused and may resume with the seats
+	// it had. The tenant has no plan meanwhile, as with any PlanEnded; a seat freed before or
+	// during the pause is given back once the subscription is reported running again. When the
+	// tenant buys another subscription instead, report PlanEnded without it before that one.
+	StatusPaused = store.StatusPaused
 )
 
 const (
@@ -484,22 +489,44 @@ type Billing struct {
 	// then reports with Host.SetPlan; ChangePlan's success alone changes nothing.
 	//
 	// For a plan sold by the seat the daemon also calls it on its own, for the seats alone
-	// (MAI-247), with c.SeatsOnly set: SeatsAdded before it keeps an invitation past the paid
-	// seats, for the seats the team then needs, never above MaxSeats (an error refuses the
-	// invitation), and SeatsFreed after a seat is freed, for the seats the team uses, never
-	// below MinSeats, again until it succeeds. It may ask for the number of seats the
-	// subscription has already, for one not yet reported with Host.SetPlan: that must
-	// succeed and change nothing.
+	// (MAI-247), with c.SeatsOnly set: SeatsAdded before it keeps any invitation, for the seats
+	// the team then needs (an error refuses the invitation), and SeatsFreed after a seat is
+	// freed, for the seats the team uses, never below MinSeats, again until it succeeds. It
+	// asks for more than MaxSeats only when the tenant was reported to have them. It asks even
+	// when the subscription seems to have the seats, since what was last reported may be behind
+	// (MAI-396): for a number it has already the call must succeed and change nothing, also
+	// while the subscription is cancelled or a payment is due.
+	//
+	// The daemon makes a tenant's changes one after the other, counting the team's people
+	// afresh for each, and waits for each answer: the module must answer from what the
+	// subscription is at that moment, and never go on with a change after it has answered.
 	//
 	// c.Seats is above MaxSeats only when the tenant has that many seats already and changes
 	// its interval: support gave them. A number of seats the billing service does not sell is
-	// ErrSeatsNotSold, wrapped or not.
+	// ErrSeatsNotSold, wrapped or not, also when only the seats change: a clear refusal, asked
+	// about again after a day.
 	//
 	// A change the billing service refuses for as long as the subscription stands as it does
-	// is ErrCancellationScheduled, ErrPauseScheduled or ErrPaymentDue, wrapped or not: a
-	// cancellation or a payment due is told to the Owner as the reason, and a freed seat is not asked about again until the module reports the
-	// subscription active (Host.SetPlan). Any other error is a failure that may pass.
-	ChangePlan func(ctx context.Context, c PlanChange) error
+	// is ErrCancellationScheduled, ErrPauseScheduled, ErrPaused or ErrPaymentDue, wrapped or
+	// not; one whose payment is refused is ErrPaymentDeclined or ErrChargeLimit. A cancellation, a
+	// payment due or a payment declined is told to the Owner as the reason. A freed seat
+	// waits until the module reports the subscription active (Host.SetPlan), and is asked about
+	// again before that in case the report was lost: once the paid period is over, and with
+	// ErrPaused or ErrPaymentDue about once a day. So is a seat missing after ErrPaymentDeclined or
+	// ErrChargeLimit, so that a card is not tried over and over. ErrRenewing is asked again after
+	// half an hour. The module should answer such a repeat from what the subscription is, without
+	// having the billing service refuse it again. Any other error is a failure that may pass.
+	//
+	// The daemon begins at most 5 of these calls of its own every 5 seconds, however many teams
+	// wait, to stay well below what a billing service takes in a minute. Invitations and the
+	// Owners' own changes are not counted in that.
+	//
+	// It returns the seats the subscription has after the call, as the billing service has it: 0
+	// for a plan not sold by the seat. The daemon goes by them until a later moment is reported
+	// (Plan.At). When a change of the seats alone fails with no clear refusal, an invitation is
+	// still kept if the seats last agreed to are enough, and SeatsAdded is asked again later, for
+	// everyone in the team.
+	ChangePlan func(ctx context.Context, c PlanChange) (seats int, err error)
 	// CompanySignIn adds the company sign-in add-on to a subscribed Team tenant's
 	// subscription, or removes it, at once, as a second item billed at c.Interval (the
 	// plan's): an Owner's choice on Plan and billing (MAI-246). The daemon calls it only for a
@@ -641,7 +668,8 @@ type SeatChange string
 
 const (
 	// SeatsAdded raises the seats to PlanChange.Seats, for an invitation. A subscription with
-	// that many or more is left as it is; one no longer on a plan sold by the seat is an error.
+	// that many or more is left as it is; one no longer on a plan sold by the seat is
+	// ErrNotSoldBySeat.
 	SeatsAdded SeatChange = "added"
 	// SeatsFreed lowers the seats to PlanChange.Seats. A subscription with that many or fewer,
 	// or no longer on a plan sold by the seat, is left as it is, with no error.
@@ -655,6 +683,21 @@ var (
 	// ErrPauseScheduled is Billing.ChangePlan refusing a cheaper plan or fewer seats because the
 	// subscription is about to be paused.
 	ErrPauseScheduled = errors.New("the subscription is about to be paused: no cheaper plan or fewer seats before it is")
+	// ErrPaused is Billing.ChangePlan refusing a change because the subscription is paused; it may
+	// resume.
+	ErrPaused = errors.New("the subscription is paused: its seats cannot be changed until it resumes")
+	// ErrRenewing is Billing.ChangePlan refusing any change for the moment, because the billing
+	// service is about to renew the subscription: the same change can be made later.
+	ErrRenewing = errors.New("the subscription is about to renew: it can be changed once it has")
+	// ErrNotSoldBySeat is Billing.ChangePlan refusing to add a seat because the subscription is
+	// no longer on a plan sold by the seat: an Owner switched, and it is not reported yet.
+	ErrNotSoldBySeat = errors.New("the subscription is not on a plan sold by the seat")
+	// ErrPaymentDeclined is Billing.ChangePlan refusing a change that is charged at once because
+	// the payment for it was refused, or there is no payment method to charge. Nothing changed.
+	ErrPaymentDeclined = errors.New("the payment for the change was declined")
+	// ErrChargeLimit is Billing.ChangePlan refusing a change that is charged at once because the
+	// subscription was charged too often lately. Nothing changed.
+	ErrChargeLimit = errors.New("the subscription was charged too often lately: no change that is charged at once for now")
 	// ErrPaymentDue is Billing.ChangePlan refusing a change because a renewal is unpaid.
 	ErrPaymentDue = errors.New("a payment is due: the subscription cannot be changed until it is paid")
 	// ErrSeatsNotSold is Billing.ChangePlan refusing a number of seats outside what the billing
@@ -666,7 +709,7 @@ var (
 type Plan struct {
 	Plan     string // PlanPersonal, PlanPro, PlanTeam or PlanEnded
 	Interval string // IntervalMonth or IntervalYear; empty for PlanEnded
-	Status   string // StatusActive, StatusPastDue or StatusCancelsAtPeriodEnd; empty for PlanEnded
+	Status   string // StatusActive, StatusPastDue or StatusCancelsAtPeriodEnd; StatusPaused or empty for PlanEnded
 	// PeriodEnd is when the paid period ends (the plan renews or, cancelled, ends); zero
 	// when not known.
 	PeriodEnd time.Time
@@ -680,6 +723,12 @@ type Plan struct {
 	// CompanySignInAddOn is whether the company sign-in add-on is on the tenant's Team
 	// subscription (Billing.CompanySignIn); false for any other plan.
 	CompanySignInAddOn bool
+	// At is, in a report (Host.SetPlan), the moment at the billing service it tells of, such as when
+	// its event occurred: reports can arrive late, after a newer answer to Billing.ChangePlan, whose
+	// seats then stand. When the plan becomes that of another subscription, it is the moment the
+	// module says so: no answer about the earlier one counts then. Zero when not known; Host.Plan
+	// leaves it zero.
+	At time.Time
 }
 
 // PlanState is a tenant's plan as the daemon has it (Host.Plan).
@@ -1455,6 +1504,12 @@ type Host interface {
 	// EndSessions signs the identity out of every browser at once. An identity nobody has
 	// is not an error.
 	EndSessions(ctx context.Context, provider, subject string) error
+	// EndSessionsBefore is EndSessions for the sessions that started at before or earlier, in
+	// whole seconds of the daemon's clock, and leaves the later ones: for a service's notice
+	// that may come late or more than once, about someone who may have signed in anew since.
+	// before is when the service says it happened, plus what its clock may differ from the
+	// daemon's. The zero time is an error and ends nothing.
+	EndSessionsBefore(ctx context.Context, provider, subject string, before time.Time) error
 
 	// ForgetIdentity is for a person the sign-in service deleted; the daemon does the same
 	// for a person who deletes their own account, except that they never get their data
@@ -1543,6 +1598,11 @@ type Host interface {
 	// has no invitation for the address that has not expired (a tenant that does not exist
 	// has none), or an error of the database.
 	AcceptInvitation(ctx context.Context, tenantID int64, email string) error
+	// AcceptInvitationSent is AcceptInvitation for the one invitation Team.Invite returned
+	// record for: for a service's notice that may come late or more than once, when the
+	// address may have a newer invitation, which it leaves alone (ErrNoInvitation). Accepting
+	// the same invitation again changes nothing. An empty record is ErrNoInvitation.
+	AcceptInvitationSent(ctx context.Context, tenantID int64, email, record string) error
 }
 
 var (
@@ -1558,8 +1618,8 @@ var (
 	// paid for a subscription the daemon has not been told of yet, or whose payment is being
 	// processed: a second checkout would be a second subscription. The person is told to wait.
 	ErrPaymentPending = errors.New("a payment for this tenant is already made or being processed")
-	// ErrNoInvitation is what Host.AcceptInvitation returns for an address the tenant has
-	// no invitation for: revoked, expired, or never sent.
+	// ErrNoInvitation is what Host.AcceptInvitation and AcceptInvitationSent return for an
+	// address the tenant has no such invitation for: used, revoked, expired, or never sent.
 	ErrNoInvitation = errors.New("no such invitation")
 )
 

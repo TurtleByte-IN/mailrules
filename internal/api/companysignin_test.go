@@ -364,7 +364,10 @@ func TestCompanySignInDowngrade(t *testing.T) {
 
 	// The seat worker gives back freed seats with the add-on as it is.
 	w.reportTeam(t, store.IntervalMonth, 9, true)
-	lower := LowerSeats(w.owner.st, w.modules)
+	lower := lowerOnly(w.owner.st, w.modules, w.owner.turns)
+	if err := w.owner.st.QueueSeatCheck(t.Context(), w.tenant, w.owner.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
 	if err := lower(t.Context(), w.tenant, w.owner.ck.t); err != nil {
 		t.Fatal(err)
 	}

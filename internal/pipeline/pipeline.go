@@ -288,7 +288,7 @@ func (p *Pipeline) attempt(ctx context.Context, m *store.Message) error {
 	}
 	res := out.Result
 	if out.Asked {
-		p.Failures.answered(out.Model)
+		p.Failures.answered(out.Model, p.now())
 		p.fallbackAsked(ctx, out)
 		p.Hub.Publish(p.Account.TenantID, 0, events.UsageUpdated, nil)
 		u := out.Usage
@@ -312,7 +312,7 @@ func (p *Pipeline) fallbackAsked(ctx context.Context, out Outcome) {
 	switch {
 	case out.Fallback == nil || ctx.Err() != nil: // stopping is no failure of the model
 	case out.FallbackErr == nil || errors.Is(out.FallbackErr, models.ErrBadOutput):
-		p.Failures.answered(*out.Fallback)
+		p.Failures.answered(*out.Fallback, p.now())
 	default:
 		p.Failures.failed(ctx, out.FallbackErr, false, p.now())
 	}
