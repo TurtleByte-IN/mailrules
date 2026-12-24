@@ -1620,7 +1620,7 @@ paths:
 
         A team that has more seats than the plan sells (support gave them) keeps that number at
         the other interval, unless the billing service does not sell it there (409
-        `seats_not_sold`): then nothing changed. The number it has is `seats_agreed`.
+        `seats_not_sold`): then nothing changed, and a seat freed before no longer lowers it. The number it has is `seats_agreed`.
 
         When the billing service does not answer (503), the change may have been made. A number
         of seats chosen then stays if it was, and the change may be asked for again.

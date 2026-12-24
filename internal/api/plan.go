@@ -674,18 +674,31 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		same, seats, err = false, c.seats, nil
 	}
 	if err != nil {
+		// Seats past what the plan sells can be kept only as far as the billing service sells
+		// them at the other interval's price too. Trying again later changes nothing.
+		extraNotSold := errors.Is(err, ext.ErrSeatsNotSold) && c.seats > maxSeats(s.billing().Plans[c.plan])
 		if keeps && (same || seatsRefused(err)) { // it was not made; one asked for before may have been
-			if err := s.store.KeepSeats(context.WithoutCancel(ctx), waiting, waiting.Kept); err != nil {
-				slog.ErrorContext(ctx, "could not forget the seats of a refused change", "error", err.Error())
+			kept := waiting.Kept
+			if extraNotSold {
+				// The Owner is told to write to support to keep the seats, so they stay at the interval
+				// they have, for a seat freed before too (MAI-425).
+				has := store.SeatsChosen{Record: p.Record, Interval: store.IntervalMonth, Seats: c.seats}
+				if c.interval == store.IntervalMonth {
+					has.Interval = store.IntervalYear
+				}
+				if !slices.Contains(kept, has) {
+					kept = append(slices.Clone(kept), has)
+				}
+			}
+			if err := s.store.KeepSeats(context.WithoutCancel(ctx), waiting, kept); err != nil {
+				slog.ErrorContext(ctx, "could not store which seats stand after a refused change", "error", err.Error())
 			}
 		}
 		if same {
 			writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
 			return
 		}
-		// Seats past what the plan sells can be kept only as far as the billing service sells
-		// them at the other interval's price too. Trying again later changes nothing.
-		if errors.Is(err, ext.ErrSeatsNotSold) && c.seats > maxSeats(s.billing().Plans[c.plan]) {
+		if extraNotSold {
 			slog.WarnContext(ctx, "billing does not sell the seats a team has at the other interval", "seats", c.seats, "interval", c.interval, "error", err.Error())
 			writeError(w, http.StatusConflict, "seats_not_sold", fmt.Sprintf("The billing service can't switch a plan with %d seats by itself, so nothing was changed. Write to support@mailrules.app to switch and keep your %d seats.", c.seats, c.seats), "")
 			return
