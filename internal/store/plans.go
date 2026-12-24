@@ -184,6 +184,9 @@ func (s *Store) SetPlan(ctx context.Context, tenantID int64, p Plan, now int64) 
 		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep); err != nil {
 		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
 	}
+	if err := reportedSeats(ctx, tx, tenantID, now, p); err != nil {
+		return PlanState{}, PlanState{}, err
+	}
 	if after, err = tenantPlan(ctx, tx, tenantID, now); err != nil {
 		return PlanState{}, PlanState{}, err
 	}

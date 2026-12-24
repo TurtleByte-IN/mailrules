@@ -1332,6 +1332,11 @@ export interface paths {
          *     which to remove). The answer is the plan as it stands; the change shows once the
          *     billing service reports it (the `plan.changed` event).
          *
+         *     While the plan is cancelled and runs to the end of its paid period, a cheaper plan or
+         *     fewer seats at the same interval is refused (409 `cancellation_scheduled`): there is no
+         *     next bill to credit. A dearer plan, more seats or the other interval still goes
+         *     through. While a renewal is unpaid every change is refused (409 `payment_due`).
+         *
          *     The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
          *     move to any other plan. Fewer seats than company sign-in comes with
          *     (`company_sign_in.included_seats`) and no add-on, or a move off Team, end company
@@ -3715,6 +3720,20 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
+        /**
+         * @description The billing service refused the request, failed or did not answer (`billing_error`); the
+         *     message says what did not happen. A change may have been made all the same, and asking
+         *     for it again is safe. Not a 502: Cloudflare, in front of the hosted build, probably
+         *     replaces the body of a 502 or 504 with a page of its own.
+         */
+        BillingFailed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorBody"];
+            };
+        };
         /** @description A mail server, model provider or sign-in service failed; `code` says which */
         Upstream: {
             headers: {
@@ -5405,7 +5424,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotAvailable"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["BillingFailed"];
         };
     };
     planChange: {
@@ -5435,7 +5454,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotAvailable"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["BillingFailed"];
         };
     };
     planPortal: {
@@ -5462,7 +5481,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotAvailable"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["BillingFailed"];
         };
     };
     planCompanySignIn: {
@@ -5495,7 +5514,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotAvailable"];
             409: components["responses"]["Conflict"];
-            502: components["responses"]["Upstream"];
+            503: components["responses"]["BillingFailed"];
         };
     };
     getSettings: {
