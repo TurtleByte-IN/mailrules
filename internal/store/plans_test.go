@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The company sign-in add-on is kept with the Team plan as the module reports it, refused
@@ -258,5 +259,123 @@ func TestSetPlanKeepsTheEndOfAPlan(t *testing.T) {
 	}
 	if _, _, err := s.SetPlan(ctx, id+100, Plan{Plan: PlanPro}, now); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetPlan of no tenant = %v", err)
+	}
+}
+
+// The seats the billing service agreed to stand until a report of a later moment. A report that
+// does not say its moment counts when it tells of other seats than the last one did.
+func TestSeatsAgreedAndReports(t *testing.T) {
+	agreedAt := time.UnixMilli(50_500)
+	for _, c := range []struct {
+		name  string
+		at    int64 // of the report, in milliseconds
+		seats int   // reported: 3 before, 8 agreed to since
+		want  int
+	}{
+		{"an earlier moment", 50_499, 3, 8},
+		{"an earlier moment, other seats", 50_499, 4, 8},
+		{"the same moment", 50_500, 4, 8},
+		{"a later moment", 50_501, 4, 4},
+		{"a later moment, the seats reported before", 50_501, 3, 3},
+		{"no moment, the seats reported before", 0, 3, 8},
+		{"no moment, other seats", 0, 4, 4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := open(t)
+			ctx := t.Context()
+			id, err := s.CreateTenant(ctx, "workos", "org", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			team := Plan{Plan: PlanTeam, Status: StatusActive, Record: "a", Seats: 3, AtMilli: 10_000}
+			if _, _, err := s.SetPlan(ctx, id, team, 10); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetSeatsAgreed(ctx, id, 8, agreedAt); err != nil {
+				t.Fatal(err)
+			}
+			team.Seats, team.AtMilli = c.seats, c.at
+			if _, _, err := s.SetPlan(ctx, id, team, 60); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := s.TenantPlan(ctx, id, 60); err != nil || p.Seats != c.seats || p.SeatsAgreed != c.want {
+				t.Errorf("%d seats reported and %d agreed to, %v; want %d and %d", p.Seats, p.SeatsAgreed, err, c.seats, c.want)
+			}
+		})
+	}
+}
+
+// What was agreed to about a subscription says nothing of the one that follows it by date, not even
+// when that has as many seats as were reported of the first.
+func TestSeatsAgreedAreTheSubscriptions(t *testing.T) {
+	for _, seats := range []int{2, 3} {
+		s, _ := open(t)
+		s = s.WithNextPlan(func(record string, _ int64) (Plan, bool) {
+			return Plan{Plan: PlanTeam, Status: StatusActive, Record: "b", Seats: seats}, record == "a"
+		})
+		ctx := t.Context()
+		id, err := s.CreateTenant(ctx, "workos", "org", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.SetPlan(ctx, id, Plan{Plan: PlanTeam, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 100, Record: "a", Seats: 3}, 10); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetSeatsAgreed(ctx, id, 5, time.Unix(99, 0)); err != nil {
+			t.Fatal(err)
+		}
+		agreed := func(when string) {
+			t.Helper()
+			if p, err := s.TenantPlan(ctx, id, 100); err != nil || p.Record != "b" || p.SeatsAgreed != seats {
+				t.Errorf("%s: %+v, %v; want the second subscription's %d seats", when, p, err, seats)
+			}
+		}
+		agreed("at the first one's end")
+		if ok, err := s.FollowPlan(ctx, id, 100); err != nil || !ok {
+			t.Fatalf("FollowPlan = %t, %v", ok, err)
+		}
+		agreed("once that is stored")
+	}
+}
+
+// A seat bought for an invitation settles only its own part of a seat check.
+func TestSeatBoughtLeavesTheRest(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		cover, freed  bool // waiting besides
+		waits         bool
+		freedInTheEnd int
+	}{
+		{"nothing else", false, false, false, 0},
+		{"a seat may be missing", true, false, true, 0},
+		{"a seat was freed", false, true, true, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := open(t)
+			ctx := t.Context()
+			id, err := s.CreateTenant(ctx, "workos", "org", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.SetPlan(ctx, id, Plan{Plan: PlanTeam, Status: StatusActive, Record: "a", Seats: 3}, 10); err != nil {
+				t.Fatal(err)
+			}
+			if c.cover {
+				err = s.CoverSeats(ctx, id, 20)
+			}
+			if c.freed {
+				err = s.QueueSeatCheck(ctx, id, 20)
+			}
+			if err = errors.Join(err, s.SeatBuying(ctx, id, 20, 620), s.SeatBought(ctx, id)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.SeatCheck(ctx, id)
+			if errors.Is(err, ErrNotFound) == c.waits || got.Cover != c.cover || got.Freed != c.freedInTheEnd {
+				t.Errorf("seat check %+v, %v; want one waiting %t, cover %t, freed %d", got, err, c.waits, c.cover, c.freedInTheEnd)
+			}
+			if due, err := s.WaitingSeatChecks(ctx, 20, 10); err != nil || (len(due) == 1) != c.waits {
+				t.Errorf("due at once: %+v, %v; want the one from before to keep its time", due, err)
+			}
+		})
 	}
 }

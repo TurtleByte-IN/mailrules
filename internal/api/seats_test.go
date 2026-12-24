@@ -111,14 +111,14 @@ func newSeatWorld(t *testing.T) seatWorld {
 // report tells the daemon where the subscription is.
 func (w seatWorld) report(t *testing.T) {
 	t.Helper()
-	w.reportAt(t, 0)
+	w.reportAt(t, time.Time{})
 }
 
-// reportAt is report, of the moment at (store.Plan.AtMilli).
-func (w seatWorld) reportAt(t *testing.T, at int64) {
+// reportAt is report, of the moment at (ext.Plan.At), zero when it is not known.
+func (w seatWorld) reportAt(t *testing.T, at time.Time) {
 	t.Helper()
 	w.svc.mu.Lock()
-	p := store.Plan{AtMilli: at, Plan: w.svc.plan, Interval: w.svc.interval, Status: store.StatusActive, Record: "sub_t", Seats: w.svc.seats}
+	p := storedPlan(ext.Plan{At: at, Plan: w.svc.plan, Interval: w.svc.interval, Status: store.StatusActive, Record: "sub_t", Seats: w.svc.seats})
 	w.svc.mu.Unlock()
 	if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, p, w.owner.ck.t.Unix()); err != nil {
 		t.Fatal(err)
@@ -134,19 +134,30 @@ func (w seatWorld) seatWorker(t *testing.T) {
 		t.Error(err)
 	}
 	for _, c := range checks {
-		if err := LowerSeats(st, w.modules, w.owner.turns)(t.Context(), c.TenantID, now); err != nil {
+		err := LowerSeats(st, w.modules, w.owner.turns)(t.Context(), c.TenantID, now, func(c store.SeatCheck, err error) error {
+			if err != nil {
+				return err
+			}
+			return st.SeatCheckDone(t.Context(), c)
+		})
+		if err != nil {
 			t.Error(err)
 		}
-		if err := st.SeatCheckDone(t.Context(), c); err != nil {
-			t.Error(err)
-		}
+	}
+}
+
+// lowerOnly is LowerSeats without settling the check.
+func lowerOnly(st *store.Store, modules []ext.Module, turns *SeatTurns) func(ctx context.Context, tenantID int64, now time.Time) error {
+	lower := LowerSeats(st, modules, turns)
+	return func(ctx context.Context, tenantID int64, now time.Time) error {
+		return lower(ctx, tenantID, now, func(_ store.SeatCheck, err error) error { return err })
 	}
 }
 
 // tryLower is the seat worker's try while the billing service is out of reach: the check stays.
 func (w seatWorld) tryLower(t *testing.T) {
 	t.Helper()
-	if err := LowerSeats(w.owner.st, w.modules, w.owner.turns)(t.Context(), w.tenant, w.owner.ck.t); err == nil {
+	if err := lowerOnly(w.owner.st, w.modules, w.owner.turns)(t.Context(), w.tenant, w.owner.ck.t); err == nil {
 		t.Fatal("the billing service is out of reach, and the check was handled")
 	}
 }
@@ -174,6 +185,22 @@ func (w seatWorld) remove(role string) {
 
 func (w seatWorld) invite(who string) reply {
 	return w.owner.do(http.MethodPost, "/api/invitations", `{"email":"`+who+`@team.test","role":"member"}`)
+}
+
+// invitation is the id of the invitation of who that waits.
+func (w seatWorld) invitation(t *testing.T, who string) int64 {
+	t.Helper()
+	list, err := w.owner.st.Invitations(t.Context(), w.tenant, w.owner.ck.t.Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range list {
+		if v.Email == who+"@team.test" {
+			return v.ID
+		}
+	}
+	t.Fatalf("no invitation of %s", who)
+	return 0
 }
 
 func (w seatWorld) switchTo(choice string) reply {
@@ -513,6 +540,17 @@ func TestFillingSeatsAboveTheMost(t *testing.T) {
 	if len(svc.asked) != 0 {
 		t.Errorf("asked for %+v, want nothing: 7 seats are not sold", svc.asked)
 	}
+	// Reported as 6 by an old report: the 8 the billing service last spoke of still count.
+	svc.set(func(s *seatService) { s.seats = 6 })
+	w.reportAt(t, w.owner.ck.t.Add(-time.Second))
+	svc.set(func(s *seatService) { s.seats = 8 })
+	if r := w.invite("i"); r.status != http.StatusCreated {
+		t.Errorf("eighth person, on 8 seats agreed to and 6 reported = %d %s", r.status, r.raw)
+	}
+	svc.set(func(s *seatService) { s.asked = nil })
+	if r := w.owner.do(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(w.invitation(t, "i"), 10), ""); r.status != http.StatusNoContent {
+		t.Fatalf("revoke = %d %s", r.status, r.raw)
+	}
 	w.remove("admin")
 	w.seatWorker(t)
 	if _, paid := svc.stands(); paid != 6 {
@@ -591,16 +629,23 @@ func TestInvitationWhileBillingIsOutOfReach(t *testing.T) {
 		}, http.StatusCreated, 8},
 		{"seats bought ahead, and a report from before them", func(t *testing.T, w seatWorld) {
 			w.switchTo(`{"plan":"team","interval":"month","seats":8}`)
-			w.svc.set(func(s *seatService) { s.seats = 3 })
-			w.reportAt(t, w.owner.ck.t.UnixMilli()-1)
+			// Neither 8 nor the 3 reported last: without its moment this report would count.
+			w.svc.set(func(s *seatService) { s.seats = 2 })
+			w.reportAt(t, w.owner.ck.t.Add(-time.Millisecond))
 			w.svc.set(func(s *seatService) { s.seats = 8 })
 		}, http.StatusCreated, 8},
+		{"a seat bought for an invitation, not reported, and freed", func(t *testing.T, w seatWorld) {
+			if r := w.invite("fourth"); r.status != http.StatusCreated {
+				t.Fatalf("invitation = %d %s", r.status, r.raw)
+			}
+			w.remove("member")
+		}, http.StatusCreated, 4},
 		{"every seat taken", func(*testing.T, seatWorld) {}, http.StatusBadGateway, 3},
 		{"a freed seat was given back, and not reported", func(t *testing.T, w seatWorld) { w.remove("member"); w.seatWorker(t) }, http.StatusBadGateway, 2},
 		{"fewer seats reported since", func(t *testing.T, w seatWorld) {
 			w.switchTo(`{"plan":"team","interval":"month","seats":8}`)
 			w.svc.set(func(s *seatService) { s.seats = 3 })
-			w.reportAt(t, w.owner.ck.t.UnixMilli()+1000)
+			w.reportAt(t, w.owner.ck.t.Add(time.Second))
 		}, http.StatusBadGateway, 3},
 		// The Owner's change to 2 seats was made and its answer lost: nobody could know that the
 		// invitation needs a seat. The worker adds it.
@@ -660,7 +705,7 @@ func TestStopWhileBuyingASeat(t *testing.T) {
 				return
 			}
 			// The next daemon has turns of its own.
-			if err := LowerSeats(st, w.modules, &SeatTurns{})(t.Context(), w.tenant, later); err != nil {
+			if err := lowerOnly(st, w.modules, &SeatTurns{})(t.Context(), w.tenant, later); err != nil {
 				t.Error(err)
 			}
 			_, paid = w.svc.stands()
@@ -689,5 +734,116 @@ func TestStopWhileBuyingASeat(t *testing.T) {
 	}
 	if c, err := w.owner.st.SeatCheck(t.Context(), w.tenant); err != nil || c.Freed != 2 {
 		t.Errorf("two seats freed beside an invitation kept: %+v, %v", c, err)
+	}
+}
+
+// The payment for a missing seat is refused: whoever invited is told what can be done about it, the
+// invitation is not kept though the seats last agreed to would be enough, and nobody else tries the
+// card for it. An Owner whose own change is declined reads the same as for a payment due.
+func TestPaymentForASeatDeclined(t *testing.T) {
+	const owner = "Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again."
+	const admin = "The last payment for your team's plan failed, so no seat could be added and nobody was invited. Ask an Owner to update the payment method in Manage billing, then try again."
+	w := newSeatWorld(t)
+	st, now := w.owner.st, w.owner.ck.t
+	invited := func(e *env, code int, name, message string) {
+		t.Helper()
+		before := w.people(t)
+		r := e.do(http.MethodPost, "/api/invitations", `{"email":"next@team.test","role":"member"}`)
+		if r.status != code || r.body.Error.Code != name || message != "" && r.body.Error.Message != message {
+			t.Errorf("invitation = %d %s, want %d %s %q", r.status, r.raw, code, name, message)
+		}
+		if n := w.people(t); n != before {
+			t.Errorf("%d people after the refusal, want %d", n, before)
+		}
+	}
+	waits := func(want bool, why string) {
+		t.Helper()
+		if _, err := st.SeatCheck(t.Context(), w.tenant); errors.Is(err, store.ErrNotFound) == want {
+			t.Errorf("%s: seat check %v, want one waiting %t", why, err, want)
+		}
+	}
+	w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDeclined })
+	invited(w.owner, http.StatusConflict, "payment_due", owner) // every seat is taken
+	invited(w.admin, http.StatusConflict, "payment_due", admin)
+	waits(false, "nothing was bought")
+	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusConflict || r.body.Error.Code != "payment_due" || r.body.Error.Message != owner {
+		t.Errorf("change = %d %s", r.status, r.raw)
+	}
+	w.svc.set(func(s *seatService) { s.err = ext.ErrChargeLimit })
+	invited(w.owner, http.StatusBadGateway, "billing_error", "")
+	waits(false, "nothing was bought")
+
+	// Five seats agreed to and three used, but the billing service has only three.
+	w.svc.set(func(s *seatService) { s.err = nil })
+	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusAccepted {
+		t.Fatalf("change = %d %s", r.status, r.raw)
+	}
+	for _, refusal := range []error{ext.ErrPaymentDeclined, ext.ErrChargeLimit} {
+		w.svc.set(func(s *seatService) { s.seats, s.err = 3, refusal })
+		if errors.Is(refusal, ext.ErrPaymentDeclined) {
+			invited(w.owner, http.StatusConflict, "payment_due", owner)
+		} else {
+			invited(w.owner, http.StatusBadGateway, "billing_error", "")
+		}
+		waits(false, "a clear refusal")
+	}
+
+	// A check that waits out a day for a declined card is not brought forward by an invitation
+	// refused for the same card.
+	if err := st.CoverSeats(t.Context(), w.tenant, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.SeatCheck(t.Context(), w.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SeatCheckRetry(t.Context(), c, now.Add(seatsHeldFor).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSeatsAgreed(t.Context(), w.tenant, 3, now); err != nil {
+		t.Fatal(err)
+	}
+	w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDeclined })
+	invited(w.owner, http.StatusConflict, "payment_due", owner)
+	waits(true, "the check from before")
+	if due, err := st.WaitingSeatChecks(t.Context(), now.Add(seatsHeldFor).Unix()-1, 10); err != nil || len(due) != 0 {
+		t.Errorf("due within the day: %+v, %v", due, err)
+	}
+}
+
+// The worker settles a check before its turn ends. An Owner's change that waits for that turn then
+// finds it gone, and does not take a seat freed meanwhile for the one it was about.
+func TestSeatFreedDuringAChangeAfterACheck(t *testing.T) {
+	w := newSeatWorld(t)
+	st := w.owner.st
+	w.remove("member")
+	changed, underWay, settled := make(chan reply, 1), make(chan struct{}), make(chan struct{})
+	err := LowerSeats(st, w.modules, w.owner.turns)(t.Context(), w.tenant, w.owner.ck.t, func(c store.SeatCheck, err error) error {
+		defer close(settled)
+		w.svc.set(func(s *seatService) {
+			s.during = func(ext.PlanChange) { close(underWay); <-settled; w.remove("admin") }
+		})
+		go func() { changed <- w.switchTo(`{"plan":"team","interval":"month","seats":6}`) }()
+		select {
+		case <-underWay:
+			t.Error("the change went ahead before the check was settled")
+		case <-time.After(300 * time.Millisecond): // it waits for its turn
+		}
+		return errors.Join(err, st.SeatCheckDone(t.Context(), c))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-changed:
+		if r.status != http.StatusAccepted {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the change is stuck")
+	}
+	w.seatWorker(t)
+	if _, paid := w.svc.stands(); paid != 2 {
+		t.Errorf("%d seats paid for, want 2: a seat was freed after the Owner chose 6", paid)
 	}
 }

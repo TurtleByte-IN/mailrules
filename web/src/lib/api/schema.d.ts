@@ -1340,7 +1340,8 @@ export interface paths {
          *     While the plan is cancelled and runs to the end of its paid period, a cheaper plan or
          *     fewer seats at the same interval is refused (409 `cancellation_scheduled`): there is no
          *     next bill to credit. A dearer plan, more seats or the other interval still goes
-         *     through. While a renewal is unpaid every change is refused (409 `payment_due`).
+         *     through. While a renewal is unpaid every change is refused (409 `payment_due`), and so is
+         *     a change whose own payment is declined.
          *
          *     The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
          *     move to any other plan. Fewer seats than company sign-in comes with
@@ -1734,7 +1735,7 @@ export interface paths {
          *     the daemon first has the billing service agree to the seats the team then needs, a
          *     missing one added at once and charged for the rest of the period, and keeps the
          *     invitation only once it agrees, or when it does not answer and the seats it last
-         *     agreed to are enough (502 `billing_error`, nobody invited, otherwise; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
+         *     agreed to are enough (502 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when the payment for the seat is declined; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
          *     the plan sells (`seats.max`), and on any other plan, it is refused (409 `seat_limit`,
          *     the message says what to do). Refused for a member (409 `already_member`), for an address with a MailRules account of its own in any team
          *     (409 `has_account`, at `email`: that person must delete their own account first) and

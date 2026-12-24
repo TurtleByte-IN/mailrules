@@ -497,17 +497,21 @@ const statusBillingFailed = http.StatusServiceUnavailable
 // the service can fail to answer after it made the change, and asking again is safe.
 const changeFailed = "The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing."
 
+// paymentFailed is what an Owner reads of a change refused because a payment is due, or because the
+// payment for that change was declined.
+const paymentFailed = "Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again."
+
 // billingFailed answers for an error of the billing module: 409 cancellation_scheduled or
 // payment_due, with the reason, for a change refused while the subscription is cancelled or a
-// payment is due, else 503 billing_error with message.
+// payment is due, or whose own payment was declined, else 503 billing_error with message.
 func billingFailed(w http.ResponseWriter, r *http.Request, what, message string, err error) {
 	switch {
 	case errors.Is(err, ext.ErrCancellationScheduled):
 		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
 		writeError(w, http.StatusConflict, "cancellation_scheduled", "You cancelled this plan, so it can't move to a cheaper plan or fewer seats before it ends. Choose the smaller plan once it has ended, or write to support@mailrules.app to undo the cancellation first.", "")
-	case errors.Is(err, ext.ErrPaymentDue):
+	case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined):
 		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
-		writeError(w, http.StatusConflict, "payment_due", "Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again.", "")
+		writeError(w, http.StatusConflict, "payment_due", paymentFailed, "")
 	default:
 		slog.ErrorContext(r.Context(), "billing failed", "what", what, "error", err.Error())
 		writeError(w, statusBillingFailed, "billing_error", message, "")
