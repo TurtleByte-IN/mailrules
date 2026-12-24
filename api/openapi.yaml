@@ -205,8 +205,10 @@ paths:
         The person confirms by sending the email address they sign in with (compared without
         case and surrounding spaces); another one is 400 `invalid_input` at `email` and changes
         nothing. When the sign-in module can delete people at its sign-in service
-        (`ext.Module.DeleteIdentity`), the service deletes them first: when it fails, the answer
-        is 502 `sign_in_error` and nothing is deleted. That a team keeps an owner (409
+        (`ext.Module.DeleteIdentity`), the service deletes them first: when it fails and
+        still has them, the answer is 502 `sign_in_error` and nothing is deleted. When it fails
+        without saying whether it has, the answer is the same with a message that says so, and
+        the daemon finishes the deletion by itself should the service later say that they are gone. That a team keeps an owner (409
         `last_owner`) is decided before the service is asked, not counting an owner who is
         being removed or deleting their own account at that moment. Without
         `DeleteIdentity`, their login at the service stays and only their MailRules account is
@@ -234,7 +236,7 @@ paths:
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '404': { $ref: '#/components/responses/NotAvailable' } # not_available: this build cannot delete accounts, or the user was not made by the sign-in service
         '409': { $ref: '#/components/responses/Conflict' } # last_owner: the person is the only Owner of a team with other members; they make someone else an Owner first
-        '502': { $ref: '#/components/responses/Upstream' } # sign_in_error: the sign-in service could not delete the person; nothing was deleted
+        '502': { $ref: '#/components/responses/Upstream' } # sign_in_error: the sign-in service did not delete the person, or did not say; nothing was deleted
   /api/auth/me:
     get:
       tags: [Auth]
@@ -2002,8 +2004,11 @@ paths:
       x-module: team
       summary: Remove a member from the team
       description: |
-        The sign-in service takes them out of the team's organisation first; when it cannot,
-        nothing is removed (502 `sign_in_error`). Before it is asked the daemon decides whether
+        The sign-in service takes them out of the team's organisation first; when it does not,
+        nothing is removed (502 `sign_in_error`). When it fails without saying whether it has,
+        the answer is the same with a message that says so, and the daemon finishes the removal by itself should the service
+        later say that they are gone; until it has said, they count as gone in what is decided
+        about the team. Before it is asked the daemon decides whether
         the removal may happen, by the role the caller has at that moment, and that holds until
         the member is gone: from then on the member counts as gone from the team, so of two
         owners who remove each other at once one is refused (403 `role_required`) and stays at
@@ -2057,6 +2062,8 @@ paths:
       description: |
         The daemon keeps the invitation, which takes a seat, then the module has the sign-in
         service send it; when that fails the invitation is withdrawn (502 `invite_failed`).
+        The caller's role is read again as it is kept: someone who has lost it, or whose own
+        removal is under way, invites nobody (403 `role_required`).
         Once the person accepts and signs in under the team's organisation, they join with
         `role`. It expires after 7 days. Only an owner invites an owner (403
         `role_required`). On a plan sold by the seat (`seats.price` is set on GET /api/members)
@@ -2105,7 +2112,7 @@ paths:
       x-role: admin
       x-module: team
       summary: Revoke an invitation
-      description: It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. An Owner may do this on any plan, and once it has ended. Recorded in the audit log.
+      description: It is deleted, freeing its seat, and taken back at the sign-in service. On a plan sold by the seat the daemon then has the billing service lower the paid seats to those used (never below `min_seats`), credited on the next bill; so does an invitation that expires. An Owner may do this on any plan, and once it has ended. The caller's role is read again as it is deleted, and someone who has lost it, or whose own removal is under way, revokes nothing (403 `role_required`). Recorded in the audit log.
       responses:
         '204': { description: Revoked }
         '401': { $ref: '#/components/responses/Unauthenticated' }

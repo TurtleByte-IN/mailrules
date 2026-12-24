@@ -70,16 +70,29 @@ type Module struct {
 	// DeleteIdentity, when set, deletes a person at the sign-in service when they delete
 	// their own account in Settings (Delete my account, POST /api/auth/delete-account),
 	// which every build with SignIn offers (GET /api/settings reports
-	// features.delete_account). provider and subject are the Identity the person signed in
-	// as. The daemon calls it first and deletes nothing when it returns an error, which it
-	// logs and does not show; when it returns nil the daemon deletes the person's MailRules
+	// features.delete_account). id is the Identity the person signed in as, with their
+	// tenant's organisation. Someone the service has deleted already is not an error, once it
+	// is sure that it asked the environment they were in (IdentityDeleted). The daemon calls it first; when it returns an error, which is logged and not
+	// shown, nothing is deleted unless IdentityDeleted says that the person is gone; when it returns nil the daemon deletes the person's MailRules
 	// account at once (Host.ForgetIdentity, except that the same identity signing in again
 	// gets a new, empty user, never their data) and ends the request's session, so the
 	// service's own deletion notice calling ForgetIdentity afterwards changes nothing.
 	// Without it, Delete my account deletes only the MailRules account and the person's
 	// login at the sign-in service stays. It needs SignIn. ctx ends after 2 minutes, not when
 	// the browser goes away.
-	DeleteIdentity func(ctx context.Context, provider, subject string) error
+	DeleteIdentity func(ctx context.Context, id Identity) error
+	// IdentityDeleted reports whether the sign-in service no longer has the person. The
+	// daemon asks it when DeleteIdentity failed or was interrupted, for the service may have
+	// deleted them all the same, and deletes their MailRules account when it answers true.
+	// So true needs the service's own word that it has no such person, and proof in the same
+	// call that the environment asked is the one that has id.Tenant (id.Email is empty): a key
+	// of another environment knows nobody. When it cannot be asked, or its answer is not
+	// clear, return an error: nothing is deleted then, and the daemon asks again later. The
+	// organisation of someone alone in it may have gone with them, and the proof with it; the
+	// service's deletion notice (Host.ForgetIdentity) then finishes the deletion. It changes nothing at the service. After true the daemon calls
+	// DeleteIdentity once more, for what else that deletes (an organisation), and goes on
+	// whatever it returns. It is needed with DeleteIdentity, and only then. ctx ends after 30 seconds.
+	IdentityDeleted func(ctx context.Context, id Identity) (bool, error)
 	// Mailboxes, when set, connects mailboxes of some providers with one-click sign-in: the
 	// person signs in to the provider (OAuth) instead of pasting an app password, and the
 	// daemon logs in to IMAP with an access token the module gives it (SASL XOAUTH2).
@@ -891,9 +904,9 @@ type Team struct {
 	// RemoveMember removes the person from the tenant's organisation at the service (id.Tenant
 	// is the organisation's id there), so they cannot sign in to the team again. The daemon
 	// calls it before it removes them, and only once it has decided that the removal may
-	// happen; when it fails, nothing is removed (502 sign_in_error). It may be called again
-	// for someone the service let go of already, which is not an error: the daemon stopped
-	// before it removed them, or the answer was lost. ctx ends after 2 minutes, not when the
+	// happen; when it fails the daemon asks MemberRemoved, and unless that is true nothing is
+	// removed (502 sign_in_error). It may be called again for someone the service let go of
+	// already, which is not an error. ctx ends after 2 minutes, not when the
 	// browser goes away. On success the daemon removes them as Host.ForgetIdentity does: their
 	// sessions end, their mailboxes go with them, the team keeps the rest. Unlike a person
 	// the service deleted, they never get their data back: the same identity signing in
@@ -901,6 +914,12 @@ type Team struct {
 	// joins it as a new user only with a new invitation (else Host.SignIn fails with
 	// ErrRemovedMember).
 	RemoveMember func(ctx context.Context, tenantID int64, id Identity) error
+	// MemberRemoved reports whether the person is no longer in the tenant's organisation at
+	// the service (id.Tenant; id.Email is empty), as Module.IdentityDeleted does for a deleted
+	// person: the daemon asks it when RemoveMember failed or was interrupted, and removes the
+	// person when it answers true. One the service still lists in the organisation, active or
+	// not, is still in it; an empty list needs the same proof. ctx ends after 30 seconds.
+	MemberRemoved func(ctx context.Context, tenantID int64, id Identity) (bool, error)
 	// AdminPortal, when set, offers company sign-in (SAML or OIDC) to the tenants that may
 	// use it (PlanState.CompanySignIn; GET /api/settings reports features.company_sign_in to
 	// them): Settings shows its Owners and Admins a Company sign-in section, whose buttons

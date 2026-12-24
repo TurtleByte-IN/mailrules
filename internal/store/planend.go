@@ -269,15 +269,15 @@ type PlanReader struct {
 // PlanReaders lists who an email about the tenant's plan goes to, oldest first: its members, but
 // those forgotten (ForgetIdentity) whose removal waits. owners are the addresses such an email
 // may name as the people who can buy a plan, oldest first: the owners among them, but none who
-// is leaving at now (StartRemoval, StartLeaving).
-func (s *Store) PlanReaders(ctx context.Context, tenantID, now int64) (to []PlanReader, owners []string, err error) {
+// is leaving (StartRemoval, StartLeaving), and nobody while it cannot be read who is.
+func (s *Store) PlanReaders(ctx context.Context, tenantID int64) (to []PlanReader, owners []string, err error) {
 	ctx = WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, fmt.Errorf("list plan readers: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	team, err := readTeam(ctx, tx, tenantID, now)
+	team, unreadable, err := members(ctx, tx, tenantID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list plan readers: %w", err)
 	}
@@ -297,7 +297,7 @@ func (s *Store) PlanReaders(ctx context.Context, tenantID, now int64) (to []Plan
 			continue // forgotten
 		}
 		to = append(to, PlanReader{Email: email, Owner: m.role == RoleOwner})
-		if m.role == RoleOwner && !m.leaving {
+		if m.role == RoleOwner && !m.leaving && len(unreadable) == 0 {
 			owners = append(owners, email)
 		}
 	}

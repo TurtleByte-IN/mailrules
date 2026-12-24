@@ -245,6 +245,7 @@ func TestInvitations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			tt.inv.InvitedBy = tm.owner.ID
 			if _, err := s.CreateInvitation(ctx, tm.tenant, tt.inv, tt.seats, tt.at); !errors.Is(err, tt.want) {
 				t.Errorf("CreateInvitation = %v, want %v", err, tt.want)
 			}
@@ -255,12 +256,12 @@ func TestInvitations(t *testing.T) {
 	if len(list) != 1 || list[0].Email != "new@team.test" || list[0].Role != RoleAdmin {
 		t.Fatalf("invitations after the first expired = %+v; want the new one alone", list)
 	}
-	if _, err := s.RevokeInvitation(ctx, tm.tenant, 999, "", later); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RevokeInvitation(ctx, tm.tenant, tm.owner.ID, 999, later); !errors.Is(err, ErrNotFound) {
 		t.Errorf("RevokeInvitation of none = %v, want ErrNotFound", err)
 	}
-	got, err := s.RevokeInvitation(ctx, tm.tenant, list[0].ID, "it could not be sent", later)
+	got, err := s.WithdrawInvitation(ctx, tm.tenant, list[0].ID, "it could not be sent", later)
 	if err != nil || got.Email != "new@team.test" {
-		t.Errorf("RevokeInvitation = %+v, %v", got, err)
+		t.Errorf("WithdrawInvitation = %+v, %v", got, err)
 	}
 	// What retention keeps: nothing expired.
 	if _, _, err := s.Retain(ctx, tm.tenant, later+1, 30); err != nil {
@@ -305,7 +306,7 @@ func TestSeatsUsedAndChecks(t *testing.T) {
 		}
 		return cs
 	}
-	inv, err := s.CreateInvitation(ctx, tm.tenant, Invitation{Email: "new@team.test", Role: RoleMember}, nil, 120)
+	inv, err := s.CreateInvitation(ctx, tm.tenant, Invitation{Email: "new@team.test", Role: RoleMember, InvitedBy: tm.owner.ID}, nil, 120)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +317,7 @@ func TestSeatsUsedAndChecks(t *testing.T) {
 		t.Errorf("seats used once the invitation expired = %d, want 2", n)
 	}
 	// A plan without seats queues no check.
-	if _, err := s.RevokeInvitation(ctx, tm.tenant, inv.ID, "", 130); err != nil {
+	if _, err := s.RevokeInvitation(ctx, tm.tenant, tm.owner.ID, inv.ID, 130); err != nil {
 		t.Fatal(err)
 	}
 	if cs := waiting(1 << 40); len(cs) != 0 {
@@ -326,11 +327,11 @@ func TestSeatsUsedAndChecks(t *testing.T) {
 	if _, _, err := s.SetPlan(bare, tm.tenant, Plan{Plan: PlanTeam, Interval: IntervalMonth, Status: StatusActive, Record: "sub", Seats: 3}, 140); err != nil {
 		t.Fatal(err)
 	}
-	inv, err = s.CreateInvitation(ctx, tm.tenant, Invitation{Email: "new@team.test", Role: RoleMember}, nil, 150)
+	inv, err = s.CreateInvitation(ctx, tm.tenant, Invitation{Email: "new@team.test", Role: RoleMember, InvitedBy: tm.owner.ID}, nil, 150)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RevokeInvitation(ctx, tm.tenant, inv.ID, "", 160); err != nil {
+	if _, err := s.RevokeInvitation(ctx, tm.tenant, tm.owner.ID, inv.ID, 160); err != nil {
 		t.Fatal(err)
 	}
 	if cs := waiting(159); len(cs) != 0 {
@@ -376,10 +377,21 @@ func TestSeatsUsedAndChecks(t *testing.T) {
 	}
 
 	// An invitation expiring at retention frees its seat too.
-	if _, err := s.CreateInvitation(ctx, tm.tenant, Invitation{Email: "late@team.test", Role: RoleMember}, nil, 600); err != nil {
+	if _, err := s.CreateInvitation(ctx, tm.tenant, Invitation{Email: "late@team.test", Role: RoleMember, InvitedBy: tm.owner.ID}, nil, 600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Retain(bare, tm.tenant, 600+InvitationDays*day, 30); err != nil {
+	// Not one with a second left: it stays, with its seat.
+	const expires = 600 + InvitationDays*day
+	if _, _, err := s.Retain(bare, tm.tenant, expires-1, 30); err != nil {
+		t.Fatal(err)
+	}
+	if cs := waiting(1 << 40); len(cs) != 0 {
+		t.Errorf("checks a second before an invitation expires = %+v", cs)
+	}
+	if list, err := s.Invitations(ctx, tm.tenant, expires-1); err != nil || !slices.ContainsFunc(list, func(v Invitation) bool { return v.Email == "late@team.test" }) {
+		t.Errorf("invitations a second before one expires = %+v, %v; want it kept", list, err)
+	}
+	if _, _, err := s.Retain(bare, tm.tenant, expires, 30); err != nil {
 		t.Fatal(err)
 	}
 	if cs := waiting(1 << 40); len(cs) != 1 {
