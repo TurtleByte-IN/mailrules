@@ -470,8 +470,11 @@ type Billing struct {
 	// let the signed-in person buy plan, billed every interval, for their tenant: opaque to
 	// the daemon, such as the billing service's public client token, the price and the
 	// tenant reference the service passes back to the webhook. It must not hold a secret.
-	// The daemon calls it only for a tenant that has not subscribed (its plan has no Record)
-	// and that has no more mailboxes than plan allows.
+	// The daemon calls it only for a tenant it has no running subscription of (its plan has no
+	// Record, or has ended) and that has no more mailboxes than plan allows. The daemon learns
+	// of a payment only from Host.SetPlan, and several checkouts can be asked for before that
+	// (a second tab, a reload, another owner): the module makes sure that only one of them can
+	// be paid, and returns ErrPaymentPending when the tenant has paid, or is paying, already.
 	Checkout func(ctx context.Context, c CheckoutRequest) (json.RawMessage, error)
 	// ChangePlan moves a tenant that subscribed (its plan has a Record) to c.Plan and
 	// c.Interval, with c.Seats seats of a plan sold by the seat, at once, at the billing
@@ -506,6 +509,12 @@ type Billing struct {
 	// subscribed, where its people cancel, change the payment method and get invoices
 	// (Manage billing).
 	Portal func(ctx context.Context, tenantID int64, record string) (url string, err error)
+	// Next is the plan a tenant is on once the one last reported, whose Record is record, was
+	// cancelled and its period ended, at at: another subscription that still runs then, with its
+	// own Record. False for none: the plan has ended. The daemon ends such a plan by the clock,
+	// with no report of the service's, so it asks at that moment, and often: Next reads the
+	// record and calls nobody. nil = never another.
+	Next func(record string, at time.Time) (Plan, bool)
 	// Script is the path of the module's Public GET route that serves the checkout script.
 	// Plan and billing loads it (same origin) and calls what it defines:
 	// window.mailrulesCheckout.open(checkout, done), where checkout is what Checkout
@@ -598,6 +607,10 @@ type CheckoutRequest struct {
 	Plan     string // PlanPersonal, PlanPro or PlanTeam
 	Interval string // IntervalMonth or IntervalYear
 	Seats    int    // for a plan sold by the seat, how many; 0 for any other
+	Record   string // the tenant's Plan.Record: empty until it first subscribed
+	// OwnerEmails are the addresses of all the tenant's owners, the signed-in person's among
+	// them: whoever else may have opened a checkout for this tenant.
+	OwnerEmails []string
 }
 
 // PlanChange is a subscribed tenant's move to another plan, interval or number of seats
@@ -1525,6 +1538,10 @@ var (
 	// signed-in user's tenant's plan has ended: nothing is connected until a plan is bought.
 	// Its text is the sentence to show. Nothing changed.
 	ErrPlanEnded error = planEnded{}
+	// ErrPaymentPending is what Billing.Checkout returns (or wraps) for a tenant that has
+	// paid for a subscription the daemon has not been told of yet, or whose payment is being
+	// processed: a second checkout would be a second subscription. The person is told to wait.
+	ErrPaymentPending = errors.New("a payment for this tenant is already made or being processed")
 	// ErrNoInvitation is what Host.AcceptInvitation returns for an address the tenant has
 	// no invitation for: revoked, expired, or never sent.
 	ErrNoInvitation = errors.New("no such invitation")
