@@ -1488,6 +1488,12 @@ type Host interface {
 	// EndSessions signs the identity out of every browser at once. An identity nobody has
 	// is not an error.
 	EndSessions(ctx context.Context, provider, subject string) error
+	// EndSessionsBefore is EndSessions for the sessions that started at before or earlier, in
+	// whole seconds of the daemon's clock, and leaves the later ones: for a service's notice
+	// that may come late or more than once, about someone who may have signed in anew since.
+	// before is when the service says it happened, plus what its clock may differ from the
+	// daemon's. The zero time is an error and ends nothing.
+	EndSessionsBefore(ctx context.Context, provider, subject string, before time.Time) error
 
 	// ForgetIdentity is for a person the sign-in service deleted; the daemon does the same
 	// for a person who deletes their own account, except that they never get their data
@@ -1575,6 +1581,11 @@ type Host interface {
 	// has no invitation for the address that has not expired (a tenant that does not exist
 	// has none), or an error of the database.
 	AcceptInvitation(ctx context.Context, tenantID int64, email string) error
+	// AcceptInvitationSent is AcceptInvitation for the one invitation Team.Invite returned
+	// record for: for a service's notice that may come late or more than once, when the
+	// address may have a newer invitation, which it leaves alone (ErrNoInvitation). Accepting
+	// the same invitation again changes nothing. An empty record is ErrNoInvitation.
+	AcceptInvitationSent(ctx context.Context, tenantID int64, email, record string) error
 }
 
 var (
@@ -1590,8 +1601,8 @@ var (
 	// paid for a subscription the daemon has not been told of yet, or whose payment is being
 	// processed: a second checkout would be a second subscription. The person is told to wait.
 	ErrPaymentPending = errors.New("a payment for this tenant is already made or being processed")
-	// ErrNoInvitation is what Host.AcceptInvitation returns for an address the tenant has
-	// no invitation for: revoked, expired, or never sent.
+	// ErrNoInvitation is what Host.AcceptInvitation and AcceptInvitationSent return for an
+	// address the tenant has no such invitation for: used, revoked, expired, or never sent.
 	ErrNoInvitation = errors.New("no such invitation")
 )
 
