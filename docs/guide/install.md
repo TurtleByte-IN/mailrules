@@ -211,7 +211,7 @@ Start `mailrules serve` with `MAILRULES_DATABASE_URL` and `MAILRULES_WORKER_DATA
 
 While `mailrules migrate` runs, copies of the previous version that are already running keep working: they compare the schema only when they start. Their queries on a table being changed wait until the migration is done. From then on a copy of the previous version that stops cannot start again, so replace all of them soon after migrating. An email the previous version gives up on after the migration to 37 has no **Sort again** and waits for an answer.
 
-Four database functions work across teams, such as the one that finds the team an email address belongs to at sign-in. Schema version 38 closes them to everyone but `mailrules_app` and `mailrules_worker`. Before that, every login that could connect to the database could call them, unless a superuser had run the migrations. It does not take back a right to call them that someone gave another login directly: `\df+ mailrules_*` in `psql` lists who has one.
+Four database functions work across teams, such as the one that finds the team an email address belongs to at sign-in. Schema version 38 closes them to everyone but `mailrules_app` and `mailrules_worker`. Before that, every login that could connect to the database could call them, unless a superuser had run the migrations. Version 38 does not take back a right to call them that someone gave another login directly: `\df+ mailrules_*` in `psql` lists who has one.
 
 ### Going back from schema version 38
 
@@ -236,7 +236,7 @@ The version before schema 38 does not start on a database at 38 ("it is at versi
 
 If `mailrules migrate` of the newer version runs in between, the database is at 38 again: run the SQL again. That also happens when the newer version restarts, where every start migrates first, as in the hosted service. To rule it out, stop every copy of the newer version before step 1; the app is then down until the previous version has started.
 
-Nothing is lost, and the functions stay closed to other logins. To upgrade again, run `mailrules migrate` with the newer version as before.
+Nothing is lost, and the functions stay as version 38 left them. To upgrade again, run `mailrules migrate` with the newer version as before.
 
 ### Going back from schema version 37
 
