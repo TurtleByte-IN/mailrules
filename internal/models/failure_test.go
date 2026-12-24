@@ -84,3 +84,38 @@ func TestRouteSaysWhoseKeyFailed(t *testing.T) {
 		}
 	}
 }
+
+// A fallback that cannot be asked is described like the primary, by its own key and its own
+// model name: a hosted tenant can hold the key of one and not of the other.
+func TestRouteSaysWhoseFallbackFailed(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		hosted  bool
+		metered string // the provider on the operator's key
+		own     bool
+	}{
+		{"self-hosted", false, "", false},
+		{"hosted, on the operator's key", true, "anthropic", false},
+		{"hosted, on the tenant's own key", true, "openrouter", true},
+	} {
+		var fail error
+		r := &Router{Hosted: tt.hosted, Metered: func(p string) bool { return p == tt.metered }, EscalateBelow: 0.75, OperatorFallback: true,
+			Primary: &Fake{NameValue: "jev", DecideFunc: func(DecideRequest) (Decision, Usage, error) {
+				return Decision{RuleID: 1, Confidence: 0.5}, Usage{Provider: "openrouter", Model: "p"}, nil
+			}},
+			Fallback: &Fake{NameValue: "anthropic", DecideFunc: func(DecideRequest) (Decision, Usage, error) {
+				return Decision{RuleID: 1, Confidence: 0.9}, Usage{Provider: "anthropic", Model: "f"}, fail
+			}}}
+		want := Asked{Fallback: true, Decider: "anthropic", Provider: "anthropic", Model: "f", OwnKey: tt.own, OperatorModel: true}
+		for _, fail = range []error{nil, &StatusError{Provider: "anthropic", Code: 401}} {
+			res, err := r.Route(t.Context(), DecideRequest{Candidates: []Candidate{{RuleID: 1}}})
+			if err != nil || res.AskedFallback == nil || *res.AskedFallback != want || res.Asked.Fallback || res.Asked.OperatorModel {
+				t.Fatalf("%s: %+v, %v", tt.name, res, err)
+			}
+			var ask *AskError
+			if errors.As(res.FallbackErr, &ask) != (fail != nil) || fail != nil && (ask.Asked != want || !errors.Is(res.FallbackErr, ErrAuth)) {
+				t.Errorf("%s: FallbackErr = %v", tt.name, res.FallbackErr)
+			}
+		}
+	}
+}
