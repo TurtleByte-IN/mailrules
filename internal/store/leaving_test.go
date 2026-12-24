@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 )
@@ -163,5 +164,73 @@ func TestStartLeavingKeepsAnOwner(t *testing.T) {
 	rows, err := s.Settings(ctx, tm.tenant)
 	if err != nil || len(rows) != 0 {
 		t.Errorf("settings left = %v, %v", rows, err)
+	}
+}
+
+// roles is the role of each of the team's members, by user id.
+func (tm team) roles(t *testing.T) map[int64]string {
+	t.Helper()
+	ms, err := tm.s.Members(t.Context(), tm.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[int64]string{}
+	for _, m := range ms {
+		out[m.UserID] = m.Role
+	}
+	return out
+}
+
+// An invitation accepted late gives its role to someone who joined already. It takes the
+// owner's role from nobody while the only other owner is leaving.
+func TestAcceptInvitationWhileAnOwnerLeaves(t *testing.T) {
+	tm, second, _, _ := leavingTeam(t)
+	s, ctx := tm.s, t.Context()
+	// Written by hand: CreateInvitation refuses an address that is a member already.
+	if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `INSERT INTO invitations (tenant_id, email, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		tm.tenant, tm.owner.Email, RoleMember, 100, 100+InvitationDays*day); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcceptInvitation(ctx, tm.tenant, tm.owner.Email, 200); !errors.Is(err, ErrLastOwner) {
+		t.Errorf("while the other owner is leaving: %v, want ErrLastOwner", err)
+	}
+	if got := tm.roles(t)[tm.owner.ID]; got != RoleOwner {
+		t.Errorf("the owner who stays is %q", got)
+	}
+	// The other owner stays after all.
+	if err := s.StopLeaving(ctx, l); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcceptInvitation(ctx, tm.tenant, tm.owner.Email, 201); err != nil {
+		t.Errorf("once the other owner stays: %v", err)
+	}
+	if got := tm.roles(t); got[tm.owner.ID] != RoleMember || got[second.ID] != RoleOwner {
+		t.Errorf("roles = %v", got)
+	}
+}
+
+// The sign-in service deletes an owner while the only other one is leaving: that one may yet
+// stay, so nobody else is made an owner until they have gone.
+func TestNextOwnerWaitsForTheOneLeaving(t *testing.T) {
+	tm, second, admin, member := leavingTeam(t)
+	s, ctx := tm.s, t.Context()
+	if _, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, 200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ForgetIdentity(ctx, "workos", "user_owner", 201); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tm.roles(t), (map[int64]string{second.ID: RoleOwner, admin.ID: RoleAdmin, member.ID: RoleMember}); !maps.Equal(got, want) {
+		t.Errorf("while the other owner is leaving: roles = %v, want %v", got, want)
+	}
+	if _, err := s.RemoveMember(ctx, "workos", "user_second", 202); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tm.roles(t), (map[int64]string{admin.ID: RoleOwner, member.ID: RoleMember}); !maps.Equal(got, want) {
+		t.Errorf("once they have gone: roles = %v, want %v", got, want)
 	}
 }

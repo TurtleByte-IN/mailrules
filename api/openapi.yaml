@@ -210,7 +210,8 @@ paths:
         `last_owner`) is decided before the service is asked, not counting an owner who is
         being removed or deleting their own account at that moment. Without
         `DeleteIdentity`, their login at the service stays and only their MailRules account is
-        deleted. Then, at once, every session of theirs ends, their email is free to sign up again as a new user, their mailboxes stop
+        deleted. Then, at once, every session of theirs ends, their email is free to sign up
+        again as a new user, their mailboxes stop
         and the mailboxes' passwords and sign-in tokens are deleted, and, when they are their
         team's only member, its stored model API keys and the addresses of its notification
         destinations. The rest (rules, activity, settings) is removed 30 days later; a member of
