@@ -538,7 +538,10 @@ const paymentFailed = "Your last payment failed, so your plan can't be changed y
 
 // billingFailed answers for an error of the billing module: 409 cancellation_scheduled or
 // payment_due, with the reason, for a change refused while the subscription is cancelled or a
-// payment is due, or whose own payment was declined, else 503 billing_error with message.
+// payment is due, or whose own payment was declined, else 503 billing_error with message. The last is
+// logged as an error with what in its text: GlitchTip emails once for each text until its issue is
+// resolved, so an open one of a plan change must not hide that nobody can buy (MAI-443). what is a
+// constant, never anything of the customer's.
 func billingFailed(w http.ResponseWriter, r *http.Request, what, message string, err error) {
 	switch {
 	case errors.Is(err, ext.ErrCancellationScheduled):
@@ -548,7 +551,7 @@ func billingFailed(w http.ResponseWriter, r *http.Request, what, message string,
 		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
 		writeError(w, http.StatusConflict, "payment_due", paymentFailed, "")
 	default:
-		slog.ErrorContext(r.Context(), "billing failed", "what", what, "error", err.Error())
+		slog.ErrorContext(r.Context(), "billing failed: "+what, "error", err.Error())
 		writeError(w, statusBillingFailed, "billing_error", message, "")
 	}
 }
@@ -665,7 +668,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "seats_not_sold", fmt.Sprintf("The billing service can't switch a plan with %d seats by itself, so nothing was changed. Write to support@mailrules.app to switch and keep your %d seats.", c.seats, c.seats), "")
 			return
 		}
-		billingFailed(w, r, "change plan", changeFailed, err)
+		billingFailed(w, r, "plan change", changeFailed, err)
 		return
 	}
 	s.seatsAgreed(ctx, tenantID, seats)
@@ -691,7 +694,7 @@ func (s *server) handlePlanPortal(w http.ResponseWriter, r *http.Request) {
 	}
 	url, err := s.billing().Portal(r.Context(), viewer(r).TenantID, p.Record)
 	if err != nil {
-		billingFailed(w, r, "portal", "Manage billing could not be opened. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.", err)
+		billingFailed(w, r, "Manage billing", "Manage billing could not be opened. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"url": url})
