@@ -81,8 +81,9 @@ func TestReconnectOneClickFindsNoPlace(t *testing.T) {
 	if r := e.do(http.MethodGet, "/api/oneclick/connect?provider=outlook&address=jo@outlook.test&secret=refresh-1", ""); r.status != http.StatusSeeOther {
 		t.Fatalf("add = %d %s", r.status, r.raw)
 	}
-	if _, err := e.st.ForgetIdentity(t.Context(), testProvider, "sub-jo", e.ck.t.Unix()); err != nil {
-		t.Fatal(err)
+	server := &client{t: t, h: e.h, cookies: map[string]string{}, noCSRF: true}
+	if r := server.do(http.MethodPost, forgetPath+"?sub=sub-jo", ""); r.status != http.StatusNoContent {
+		t.Fatalf("forget = %d %s", r.status, r.raw)
 	}
 	back := e.browser()
 	back.signInAs("sub-jo", "jo@example.test", "org-jo")

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ type fakeTeam struct {
 const (
 	teamStart  = "/api/testteam/start"  // signs in ?sub=&email=&org=
 	teamAccept = "/api/testteam/accept" // a webhook: ?tenant=&email= accepted
+	teamForget = "/api/testteam/forget" // a webhook: the service deleted ?sub=
 )
 
 // teamModules are a sign-in module that invites people (ft) and a billing module (fb) whose
@@ -58,6 +60,13 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 					default:
 						http.Redirect(w, r, "/", http.StatusSeeOther)
 					}
+				}},
+				{Method: http.MethodPost, Path: teamForget, Public: true, Webhook: true, Handler: func(w http.ResponseWriter, r *http.Request) {
+					if err := h.ForgetIdentity(r.Context(), testProvider, r.URL.Query().Get("sub")); err != nil {
+						h.WriteJSON(w, http.StatusOK, map[string]string{"failed": err.Error()})
+						return
+					}
+					w.WriteHeader(http.StatusNoContent)
 				}},
 				{Method: http.MethodPost, Path: teamAccept, Public: true, Webhook: true, Handler: func(w http.ResponseWriter, r *http.Request) {
 					tenant, _ := strconv.ParseInt(r.URL.Query().Get("tenant"), 10, 64)
@@ -387,10 +396,7 @@ func TestDowngradeNamesWhoCanRemove(t *testing.T) {
 		return "/api/accounts/" + strconv.FormatInt(id(a["id"]), 10)
 	}
 	o.call(http.MethodDelete, "/api/members/"+strconv.FormatInt(w.ids["admin"], 10), "", http.StatusNoContent)
-	mine := []string{add(o, "o1"), add(o, "o2"), add(o, "o3")}
-	add(w.member, "m1")
-	add(w.member, "m2")
-	add(w.member, "m3")
+	mine := []string{add(o, "o1"), add(o, "o2"), add(o, "o3"), add(o, "o4"), add(o, "o5")}
 	const two = `{"plan":"team","interval":"month","seats":2}`
 	refused := func(path, start, end string) {
 		t.Helper()
@@ -400,6 +406,12 @@ func TestDowngradeNamesWhoCanRemove(t *testing.T) {
 			t.Errorf("%s = %d %s\nwant %q ... %q", path, r.status, r.raw, start, end)
 		}
 	}
+	refused("/api/plan/change", "Team allows 4 mailboxes, and 5 are connected: ", ". Remove one of them on Mailboxes first.") // all their own
+	o.call(http.MethodDelete, mine[4], "", http.StatusNoContent)
+	o.call(http.MethodDelete, mine[3], "", http.StatusNoContent)
+	add(w.member, "m1")
+	add(w.member, "m2")
+	add(w.member, "m3")
 	refused("/api/plan/change", "Team with 2 seats allows 4 mailboxes, and 6 are connected: ",
 		". 2 of them must go first. Remove your own on Mailboxes. Only a teammate can remove theirs, or you can remove the teammate on Members.")
 	o.call(http.MethodDelete, mine[0], "", http.StatusNoContent)
@@ -408,7 +420,7 @@ func TestDowngradeNamesWhoCanRemove(t *testing.T) {
 	}
 	// Nobody but an Owner may remove anything now.
 	refused("/api/plan/checkout", "Team with 2 seats allows 4 mailboxes, and 5 are connected: ",
-		". One of them must go first. Remove your own on Mailboxes. A teammate's goes when you remove the teammate on Members.")
+		". One of them must go first. Remove your own on Mailboxes. To remove a teammate's, remove the teammate on Members.")
 }
 
 // A member whose sign-in was deleted frees their places. Back within the wait, they have their
@@ -421,8 +433,8 @@ func TestReturningMemberFindsNoPlace(t *testing.T) {
 		return "/api/accounts/" + strconv.FormatInt(id(a["id"]), 10)
 	}
 	theirs := add(w.member, "m1")
-	if _, err := o.st.ForgetIdentity(t.Context(), testProvider, "user_m", o.ck.t.Unix()); err != nil {
-		t.Fatal(err)
+	if r := o.browser().do(http.MethodPost, teamForget+"?sub=user_m", ""); r.status != http.StatusNoContent {
+		t.Fatalf("forget = %d %s", r.status, r.raw)
 	}
 	var mine []string
 	for i := range 6 {
@@ -449,6 +461,58 @@ func TestReturningMemberFindsNoPlace(t *testing.T) {
 	}
 	o.call(http.MethodDelete, mine[0], "", http.StatusNoContent)
 	back.call(http.MethodPatch, theirs, `{"password":"app-password-5678"}`, http.StatusOK)
+}
+
+// Two people whose sign-ins were deleted are back at once, each with a mailbox, and the team has
+// one place free: one of them gets it, the other is told there is none and loses nothing.
+func TestTwoReturnAtOnceToOnePlace(t *testing.T) {
+	w := newTeamWorld(t) // 3 seats, 2 mailboxes a seat
+	o := w.owner
+	add := func(b *env, name string) string {
+		a := b.call(http.MethodPost, "/api/accounts", strings.ReplaceAll(accountBody, "me@example.test", name+"@example.test"), http.StatusCreated)["account"].(map[string]any)
+		return "/api/accounts/" + strconv.FormatInt(id(a["id"]), 10)
+	}
+	paths := []string{add(w.admin, "a1"), add(w.member, "m1")}
+	for _, sub := range []string{"user_a", "user_m"} {
+		if r := o.browser().do(http.MethodPost, teamForget+"?sub="+sub, ""); r.status != http.StatusNoContent {
+			t.Fatalf("forget = %d %s", r.status, r.raw)
+		}
+	}
+	for i := range 5 {
+		add(o, fmt.Sprint("o", i))
+	}
+	back := []*env{o.browser(), o.browser()}
+	back[0].teamSignIn("user_a", "admin@team.test")
+	back[1].teamSignIn("user_m", "member@team.test")
+
+	replies := make([]reply, len(back))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, b := range back {
+		wg.Go(func() {
+			<-start
+			replies[i] = b.do(http.MethodPatch, paths[i], `{"password":"app-password-5678"}`)
+		})
+	}
+	close(start)
+	wg.Wait()
+	in := 0
+	for i, r := range replies {
+		a, err := o.st.Account(t.Context(), id(back[i].call(http.MethodGet, paths[i], "", http.StatusOK)["account"].(map[string]any)["id"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case r.status == http.StatusOK && !a.SecretGone:
+			in++
+		case r.status == http.StatusConflict && r.body.Error.Code == "mailbox_limit" && a.SecretGone:
+		default:
+			t.Errorf("%s = %d %s, secret gone %v", paths[i], r.status, r.raw, a.SecretGone)
+		}
+	}
+	if in != 1 {
+		t.Errorf("%d of the two mailboxes came back to one place, want 1", in)
+	}
 }
 
 // A team with the most seats its plan sells cannot grow: an invitation is refused with what

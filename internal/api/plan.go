@@ -505,13 +505,13 @@ func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choi
 			todo += "Remove your own on Mailboxes. "
 		}
 		if ended {
-			todo += "A teammate's goes when you remove the teammate on Members."
+			todo += "To remove a teammate's, remove the teammate on Members."
 		} else {
 			todo += "Only a teammate can remove theirs, or you can remove the teammate on Members."
 		}
 	}
 	team := ""
-	if t.PerSeat {
+	if t.PerSeat && mine < len(have) {
 		team = fmt.Sprintf(" with %d seats", c.seats)
 		if c.seats == 1 {
 			team = " with 1 seat"
