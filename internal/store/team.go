@@ -552,6 +552,31 @@ func (s *Store) joinRole(ctx context.Context, tx *txn, tenantID int64, id Identi
 	return role, how, nil
 }
 
+// RemovedMember reports whether SignIn would refuse id with ErrRemovedMember: the tenant of its
+// organisation removed that very identity, which has no user since, and no invitation waits for
+// id.Email. It changes nothing.
+func (s *Store) RemovedMember(ctx context.Context, id Identity, now int64) (bool, error) {
+	user, err := s.findTenant(ctx, s.db, ofIdentity, id.Provider, id.Subject)
+	if err != nil {
+		return false, fmt.Errorf("find a removal: find user: %w", err)
+	}
+	tenantID, err := s.findTenant(ctx, s.db, ofExternal, id.Provider, id.Tenant)
+	if err != nil {
+		return false, fmt.Errorf("find a removal: find tenant: %w", err)
+	}
+	if user != 0 || tenantID == 0 {
+		return false, nil
+	}
+	var removed bool
+	if err := s.db.QueryRowContext(WithTenant(ctx, tenantID), `SELECT
+		EXISTS (SELECT 1 FROM removed_identities WHERE tenant_id = ? AND provider = ? AND subject = ?)
+		AND NOT EXISTS (SELECT 1 FROM invitations WHERE tenant_id = ? AND lower(email) = lower(?) AND expires_at > ?)`,
+		tenantID, id.Provider, id.Subject, tenantID, id.Email, now).Scan(&removed); err != nil {
+		return false, fmt.Errorf("find a removal: %w", err)
+	}
+	return removed, nil
+}
+
 // ExpireInvitations deletes the tenant's invitations that expired; the seats they held are
 // checked for (queueSeatCheck). Retain does it every hour, and an Owner's change of plan first of
 // all, so that seats kept in it are not lowered for an invitation that expired before (MAI-420).

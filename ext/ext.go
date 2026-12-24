@@ -1559,6 +1559,12 @@ type Host interface {
 	// for an organisation no tenant has. On an error anyone may be leaving. ctx need not be a
 	// request's.
 	PeopleLeaving(ctx context.Context, provider, organisation string) (subjects []string, err error)
+	// RemovedMember reports whether SignIn would refuse id with ErrRemovedMember: the team of
+	// id.Tenant removed them, that is finished, and no invitation waits for id.Email. A module
+	// asks before it puts someone into an organisation the service has for them, which may be
+	// the team they made and were removed from: they get one of their own instead (MAI-436).
+	// It changes nothing.
+	RemovedMember(ctx context.Context, id Identity) (bool, error)
 
 	// SignInFailed sends the browser back to the sign-in screen with code, one of the
 	// SignIn* codes (303 to /?signin_error=<code>).

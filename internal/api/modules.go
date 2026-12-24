@@ -283,6 +283,11 @@ func (h host) PeopleLeaving(ctx context.Context, provider, organisation string) 
 	return h.s.store.PeopleLeaving(ctx, provider, organisation)
 }
 
+// RemovedMember reports whether SignIn would answer ErrRemovedMember for id (ext.Host).
+func (h host) RemovedMember(ctx context.Context, id ext.Identity) (bool, error) {
+	return h.s.store.RemovedMember(ctx, store.Identity{Provider: id.Provider, Subject: id.Subject, Email: id.Email, Tenant: id.Tenant}, h.s.now().Unix())
+}
+
 // forgetIdentity forgets a person with forget: store.ForgetIdentity for one the sign-in
 // service deleted, store.DeleteOwnAccount for one who deleted their own account. The
 // person's mailboxes are stopped first, so nothing is logged in to them when their secrets
