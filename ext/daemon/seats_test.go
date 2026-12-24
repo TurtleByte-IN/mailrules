@@ -208,7 +208,7 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 				t.Fatal(err)
 			}
 			var asked []ext.PlanChange
-			var answer error = ext.ErrCancellationScheduled
+			answer := ext.ErrCancellationScheduled
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
