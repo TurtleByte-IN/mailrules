@@ -376,7 +376,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	defer func() { stopAll(); <-seating }()
 	go func() {
 		defer close(seating)
-		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules, seatTurns)}).Run(ctx)
+		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules, seatTurns), hub: hub}).Run(ctx)
 	}()
 	// What a team that was deleted pays for is ended at the billing service (MAI-412): what is
 	// waiting now, then each within seconds. A build that sells no plans has nothing to end.

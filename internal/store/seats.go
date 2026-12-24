@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -27,15 +28,38 @@ type SeatCheck struct {
 	Attempts  int   // the billing module's refusals so far
 	Freed     int   // the seats freed, or perhaps bought for nobody, since it was first queued
 	Cover     bool  // an invitation was kept unconfirmed (CoverSeats): a seat may be missing
+	// Kept is what the Owner chose since a seat was last freed, and the billing service was asked
+	// for with no answer that settled it (KeepSeats).
+	Kept []SeatsChosen
+}
+
+// SeatsChosen is a number of seats an Owner chose, the interval they are billed at, and the record
+// (Plan.Record) of the plan they were chosen for: another subscription's seats are not kept by it.
+type SeatsChosen struct {
+	Record   string `json:"record"`
+	Interval string `json:"interval"`
+	Seats    int    `json:"seats"`
+}
+
+// readKept sets c.Kept from the column.
+func (c *SeatCheck) readKept(column string) error {
+	if column == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(column), &c.Kept); err != nil {
+		return fmt.Errorf("the seats kept: %w", err)
+	}
+	return nil
 }
 
 // queueSeatCheck queues, with q, a check of the tenant's seats, due at now, when its plan is
 // sold by the seat (it has seats) or is paused, and may have been. One queued already is due at now
-// again, and counts as new.
+// again, and counts as new. It is of a seat somebody left, later than what the Owner chose before
+// (SeatCheck.Kept), which no longer keeps the seats then.
 func queueSeatCheck(ctx context.Context, q querier, tenantID, now int64) error {
 	if _, err := q.ExecContext(ctx, `INSERT INTO seat_checks (tenant_id, created_at, next_at)
 		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT) FROM plans WHERE tenant_id = ? AND (seats > 0 OR status = ?)
-		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, freed = seat_checks.freed + 1, attempts = 0, next_at = excluded.next_at`,
+		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, freed = seat_checks.freed + 1, attempts = 0, next_at = excluded.next_at, kept = ''`,
 		now, now, tenantID, StatusPaused); err != nil {
 		return fmt.Errorf("queue a seat check: %w", err)
 	}
@@ -65,18 +89,29 @@ func reportedSeats(ctx context.Context, q querier, tenantID, now int64, p Plan) 
 }
 
 // QueueSeatCheck queues a check of the tenant's seats, due at now: for a seat bought for an
-// invitation that was then not kept.
+// invitation that was then not kept. Nobody left a seat, so what the Owner chose stands
+// (SeatCheck.Kept).
 func (s *Store) QueueSeatCheck(ctx context.Context, tenantID, now int64) error {
-	return queueSeatCheck(WithTenant(ctx, tenantID), s.db, tenantID, now)
+	if _, err := s.db.ExecContext(WithTenant(ctx, tenantID), `INSERT INTO seat_checks (tenant_id, created_at, next_at)
+		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT) FROM plans WHERE tenant_id = ? AND (seats > 0 OR status = ?)
+		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, freed = seat_checks.freed + 1, attempts = 0, next_at = excluded.next_at`,
+		now, now, tenantID, StatusPaused); err != nil {
+		return fmt.Errorf("queue a seat check: %w", err)
+	}
+	return nil
 }
 
 // SeatCheck returns the tenant's seat check, due or not; ErrNotFound when none is queued.
 func (s *Store) SeatCheck(ctx context.Context, tenantID int64) (SeatCheck, error) {
 	c := SeatCheck{TenantID: tenantID}
-	err := s.db.QueryRowContext(WithTenant(ctx, tenantID), `SELECT version, created_at, attempts, freed, cover FROM seat_checks WHERE tenant_id = ?`, tenantID).
-		Scan(&c.Version, &c.CreatedAt, &c.Attempts, &c.Freed, &c.Cover)
+	var kept string
+	err := s.db.QueryRowContext(WithTenant(ctx, tenantID), `SELECT version, created_at, attempts, freed, cover, kept FROM seat_checks WHERE tenant_id = ?`, tenantID).
+		Scan(&c.Version, &c.CreatedAt, &c.Attempts, &c.Freed, &c.Cover, &kept)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SeatCheck{}, ErrNotFound
+	}
+	if err == nil {
+		err = c.readKept(kept)
 	}
 	if err != nil {
 		return SeatCheck{}, fmt.Errorf("read the seat check: %w", err)
@@ -88,7 +123,7 @@ func (s *Store) SeatCheck(ctx context.Context, tenantID int64) (SeatCheck, error
 func (s *Store) WaitingSeatChecks(ctx context.Context, now int64, limit int) ([]SeatCheck, error) {
 	var waiting []outboxRow[SeatCheck]
 	err := s.eachTenant(ctx, tenantsSeats, func(ctx context.Context, _ int64) error {
-		rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, version, created_at, attempts, freed, cover, next_at FROM seat_checks
+		rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, version, created_at, attempts, freed, cover, kept, next_at FROM seat_checks
 			WHERE next_at <= ? ORDER BY next_at, tenant_id LIMIT ?`, now, limit)
 		if err != nil {
 			return err
@@ -96,8 +131,12 @@ func (s *Store) WaitingSeatChecks(ctx context.Context, now int64, limit int) ([]
 		defer rows.Close()
 		for rows.Next() {
 			var c SeatCheck
+			var kept string
 			var next int64
-			if err := rows.Scan(&c.TenantID, &c.Version, &c.CreatedAt, &c.Attempts, &c.Freed, &c.Cover, &next); err != nil {
+			if err := rows.Scan(&c.TenantID, &c.Version, &c.CreatedAt, &c.Attempts, &c.Freed, &c.Cover, &kept, &next); err != nil {
+				return err
+			}
+			if err := c.readKept(kept); err != nil {
 				return err
 			}
 			waiting = append(waiting, outboxRow[SeatCheck]{row: c, next: next, id: c.TenantID})
@@ -138,6 +177,26 @@ func (s *Store) SettleSeatCheck(ctx context.Context, c SeatCheck) error {
 	ctx = WithTenant(ctx, c.TenantID)
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM seat_checks WHERE tenant_id = ? AND freed = ?`, c.TenantID, c.Freed); err != nil {
 		return fmt.Errorf("settle a seat check: %w", err)
+	}
+	return nil
+}
+
+// KeepSeats stores what the Owner chose while the tenant's seat check waits, in place of what it
+// kept: before the billing service is asked for it, since its answer may be lost, and as it was once
+// the service clearly refused. The caller has the tenant's turn, in which alone it is read and
+// written. A check that is gone, or that a seat freed since it was read (c.Freed) made another,
+// keeps nothing.
+func (s *Store) KeepSeats(ctx context.Context, c SeatCheck, kept []SeatsChosen) error {
+	column := ""
+	if len(kept) > 0 {
+		b, err := json.Marshal(kept)
+		if err != nil {
+			return fmt.Errorf("keep the seats chosen: %w", err)
+		}
+		column = string(b)
+	}
+	if _, err := s.db.ExecContext(WithTenant(ctx, c.TenantID), `UPDATE seat_checks SET kept = ? WHERE tenant_id = ? AND freed = ?`, column, c.TenantID, c.Freed); err != nil {
+		return fmt.Errorf("keep the seats chosen: %w", err)
 	}
 	return nil
 }

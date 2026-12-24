@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pressly/goose/v3"
@@ -30,19 +31,41 @@ func open(t *testing.T) (*Store, *sql.DB) {
 		db := pgtest.Open(t)
 		return keyed(db.App), db.Admin
 	}
-	db, err := Open(t.Context(), t.TempDir())
+	file, err := migrated()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "mailrules.db"), file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	// Running twice must be harmless.
-	for range 2 {
-		if err := Migrate(t.Context(), db); err != nil {
-			t.Fatal(err)
-		}
-	}
 	return keyed(db), db
 }
+
+// migrated is the file of an empty, migrated database, made once: running every migration for each
+// test took half the time of this package's tests (MAI-435). A test about migrating runs Migrate
+// itself.
+var migrated = sync.OnceValues(func() (file []byte, err error) {
+	dir, err := os.MkdirTemp("", "store")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	ctx := context.Background()
+	db, err := Open(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(Migrate(ctx, db), db.Close()); err != nil { // closing puts the WAL into the file
+		return nil, err
+	}
+	return fs.ReadFile(os.DirFS(dir), "mailrules.db")
+})
 
 // keyed is the store over db with testMaster as its key-encryption key.
 func keyed(db *sql.DB) *Store { return New(db).WithKeys(crypto.MasterKey(testMaster)) }
@@ -58,8 +81,17 @@ func sqliteOnly(t *testing.T, why string) {
 
 func TestOpenAndMigrate(t *testing.T) {
 	sqliteOnly(t, "checks SQLite pragmas and sqlite_master")
-	_, db := open(t)
 	ctx := context.Background()
+	db, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for range 2 { // running twice must be harmless
+		if err := Migrate(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, q := range []struct{ pragma, want string }{{"journal_mode", "wal"}, {"foreign_keys", "1"}} {
 		var got string
 		if err := db.QueryRowContext(ctx, "PRAGMA "+q.pragma).Scan(&got); err != nil {

@@ -18,6 +18,7 @@ const info = (over: Partial<PlanInfo> = {}): PlanInfo => ({
   status: null,
   period_end: null,
   seats: null,
+  seats_agreed: null,
   seats_used: null,
   company_sign_in: null,
   trial_ends_at: trialEnd,

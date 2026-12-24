@@ -368,7 +368,7 @@ func TestPlanEndMoment(t *testing.T) {
 	}
 }
 
-// Migration 0040: teams left before it get their row from the day they were left, one with its
+// Migration 0041: teams left before it get their row from the day they were left, one with its
 // period while somebody may come back; others and the self-host tenant get none. On Postgres it runs
 // as the owner, whom row-level security applies to.
 func TestMigrationPlanEnds(t *testing.T) {
@@ -410,7 +410,7 @@ func TestMigrationPlanEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.DownTo(ctx, 39); err != nil {
+	if _, err := p.DownTo(ctx, 40); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, owner); err != nil {

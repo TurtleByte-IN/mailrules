@@ -1,5 +1,5 @@
 -- +goose Up
--- Plans to end (MAI-412), as sqlite/0040_plan_ends.sql describes them, kept to their tenant like
+-- Plans to end (MAI-412), as sqlite/0041_plan_ends.sql describes them, kept to their tenant like
 -- every table (0023). No foreign key: the row outlives the tenant.
 CREATE TABLE plan_ends (
   tenant_id BIGINT PRIMARY KEY DEFAULT mailrules_tenant(),
