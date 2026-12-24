@@ -18,13 +18,14 @@ const deletePath = "/api/auth/delete-account"
 // with *fail.
 func deletingModule(calls *[][2]string, fail *error, during func()) ext.Module {
 	m := signInModule()
-	m.DeleteIdentity = func(_ context.Context, provider, subject string) error {
-		*calls = append(*calls, [2]string{provider, subject})
+	m.DeleteIdentity = func(_ context.Context, id ext.Identity) error {
+		*calls = append(*calls, [2]string{id.Provider, id.Subject})
 		if during != nil {
 			during()
 		}
 		return *fail
 	}
+	m.IdentityDeleted = func(context.Context, ext.Identity) (bool, error) { return false, nil }
 	return m
 }
 

@@ -25,6 +25,10 @@ import (
 // tenant's turn (SeatTurns): an invitation until it is kept, an Owner's change of plan and the seat
 // worker. So each counts what the one before it did, and none leaves more people than seats
 // (MAI-396).
+//
+// What only frees a seat takes no turn: a removal, by its request or finished later (LeavingJob),
+// a revoked invitation. It queues a check in the transaction that frees the seat, and the seat
+// worker counts again in a turn. A count made just before is one too many, never one too few.
 
 // SeatTurns gives one caller at a time the turn to count a tenant's people and change its paid
 // seats. The API and the seat worker must share one. It is this process's alone, which is enough:

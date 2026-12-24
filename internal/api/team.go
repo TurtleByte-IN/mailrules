@@ -307,37 +307,20 @@ func (s *server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.letGo(r.Context(), leaving, func(ctx context.Context) error {
 		return s.team().RemoveMember(ctx, me.TenantID, ext.Identity{Provider: id.Provider, Subject: id.Subject, Email: m.Email, Tenant: org})
 	}); err != nil {
-		slog.ErrorContext(r.Context(), "the sign-in service did not remove a member; nothing was removed", "user_id", m.UserID, "error", err.Error())
-		writeError(w, http.StatusBadGateway, "sign_in_error", "The sign-in service could not remove this member, so nothing was removed. Try again in a few minutes.", "")
+		slog.ErrorContext(r.Context(), "the sign-in service did not remove a member; nothing was removed here", "user_id", m.UserID, "error", err.Error())
+		msg := "The sign-in service could not remove this member, so nothing was removed. Try again in a few minutes."
+		if errors.Is(err, errNotSaid) {
+			msg = "The sign-in service did not confirm the removal. MailRules keeps checking and finishes it if it went through. If this member is still listed later, remove them again."
+		}
+		writeError(w, http.StatusBadGateway, "sign_in_error", msg, "")
 		return
 	}
 	// Finish here even if the browser goes away: the service has removed them already.
-	if err := s.forgetIdentity(context.WithoutCancel(r.Context()), id.Provider, id.Subject, s.store.RemoveMember); err != nil {
+	if err := s.finishLeaving(context.WithoutCancel(r.Context()), leaving); err != nil {
 		internalError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// letGoTimeout is how long the sign-in service has to let go of a person: less than
-// store.LeavingFor, so that what was decided about the team still holds when it has.
-const letGoTimeout = 2 * time.Minute
-
-// letGo has the sign-in service let go of a person marked as leaving, with ask, and takes the
-// mark back when it does not. It goes on when the browser goes away: the service may have
-// done it by then, and the person must then be forgotten here too.
-func (s *server) letGo(ctx context.Context, l store.Leaving, ask func(ctx context.Context) error) error {
-	ctx = context.WithoutCancel(ctx)
-	asking, cancel := context.WithTimeout(ctx, letGoTimeout)
-	defer cancel()
-	err := ask(asking)
-	if err == nil {
-		return nil
-	}
-	if serr := s.store.StopLeaving(ctx, l); serr != nil { // it lapses by itself (store.LeavingFor)
-		slog.ErrorContext(ctx, "could not take back that a person is leaving", "error", serr.Error())
-	}
-	return err
 }
 
 // handleInvitations lists the invitations waiting.
@@ -389,7 +372,11 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 	inv, err := s.invite(ctx, me.TenantID, store.Invitation{Email: in.Email, Role: in.Role, InvitedBy: me.ID}, now)
 	var full *store.SeatLimitError
 	var refused seatRefused
+	var role *store.RoleError
 	switch {
+	case errors.As(err, &role): // they lost their role, or are being removed themselves
+		memberRole(w, role, "invite an Owner")
+		return
 	case errors.Is(err, ext.ErrNotSoldBySeat): // an Owner switched, and it is not reported yet
 		s.planRequired(w, "team")
 		return
@@ -427,7 +414,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 	rec, err := s.team().Invite(ctx, sent)
 	if err != nil {
 		slog.ErrorContext(ctx, "the sign-in service did not send an invitation; it was withdrawn", "invitation_id", inv.ID, "error", err.Error())
-		if _, werr := s.store.RevokeInvitation(context.WithoutCancel(ctx), me.TenantID, inv.ID, "it could not be sent", now); werr != nil {
+		if _, werr := s.store.WithdrawInvitation(context.WithoutCancel(ctx), me.TenantID, inv.ID, "it could not be sent", now); werr != nil {
 			internalError(w, r, werr)
 			return
 		}
@@ -538,7 +525,12 @@ func (s *server) handleInvitationDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, tenantID := r.Context(), viewer(r).TenantID
-	inv, err := s.store.RevokeInvitation(ctx, tenantID, id, "", s.now().Unix())
+	inv, err := s.store.RevokeInvitation(ctx, tenantID, user(r).ID, id, s.now().Unix())
+	var role *store.RoleError
+	if errors.As(err, &role) { // they lost their role, or are being removed themselves
+		memberRole(w, role, "")
+		return
+	}
 	if err != nil {
 		fail(w, r, err, "invitation")
 		return

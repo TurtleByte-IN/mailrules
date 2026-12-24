@@ -213,6 +213,37 @@ While `mailrules migrate` runs, copies of the previous version that are already 
 
 Four database functions work across teams, such as the one that finds the team an email address belongs to at sign-in. Schema version 38 closes them to everyone but `mailrules_app` and `mailrules_worker`. Before that, every login that could connect to the database could call them, unless a superuser had run the migrations. Version 38 does not take back a right to call them that someone gave another login directly: `\df+ mailrules_*` in `psql` lists who has one.
 
+### Going back while a member's removal is unsettled
+
+A newer version finishes a removal, or an account deletion, that the sign-in service did not confirm. Until it has, it keeps a mark in the `settings` table (a key that begins with `leaving.`) that versions before it cannot read. The schema version is the same, 39, so the previous version starts and says nothing. For a team with such a mark it then fails to remove a member, to change a role, to let a member delete their account, and to send the emails about the plan's end, whose later deletions wait too. Signing in, invitations and sorting go on, and so do other teams. It stays that way until the mark is cleared or the newer version is back. A self-hosted MailRules has no sign-in service and never has a mark.
+
+1. While the newer version serves, see whether there are marks. This changes nothing. Run it as a login that bypasses row security, such as the one for the backup [below](#going-back-from-schema-version-39); any other gets an error, not an empty list:
+
+   ```sql
+   BEGIN READ ONLY;
+   SET LOCAL row_security = off;
+   SELECT s.tenant_id, split_part(s.key, '.', 2) AS user_id, u.email, u.role,
+          split_part(s.value, ' ', 2) = split_part(s.key, '.', 2) AS own_account
+   FROM settings s LEFT JOIN users u ON u.id::text = split_part(s.key, '.', 2)
+   WHERE s.key LIKE 'leaving.%' ORDER BY 1, 2;
+   COMMIT;
+   ```
+
+2. If it lists someone, leave the newer version running and ask again after a few minutes. It settles a removal within about 6 minutes once the sign-in service answers, and one that is just under way ends by itself.
+3. Stop every copy of the newer version and ask once more, since a removal may have begun meanwhile. With no rows, start the previous version. You are done.
+4. If there are still rows and you cannot wait, keep the list and clear the marks as the owner of the tables, with every copy still stopped. Run `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f clear-leaving.sql`:
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '10s';
+   ALTER TABLE settings NO FORCE ROW LEVEL SECURITY;
+   DELETE FROM settings WHERE key LIKE 'leaving.%' RETURNING tenant_id, key;
+   ALTER TABLE settings FORCE ROW LEVEL SECURITY;
+   COMMIT;
+   ```
+
+5. Start the previous version, then look up each person on the list at the sign-in service. A cleared mark makes them a member in full again here, with their role, though the service may have let go of them. If it still has them in the team, nothing is left to do. If it has not, have an Owner of the team remove them on Members: that works though they are gone at the service. Someone who was alone in their team has nobody to do that; the sign-in service's own deletion notice finishes theirs, if it comes after the mark is cleared.
+
 ### Going back from schema version 39
 
 The version before schema 39 does not start on a database at 39 ("it is at version 39, from a newer build than this one (38)"), and no `mailrules` command undoes a migration. This takes the database back to 38, in one transaction, without a restore.
