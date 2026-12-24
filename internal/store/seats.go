@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -13,7 +15,8 @@ import (
 // frees the seat queues the check, so a restart loses none, and the worker keeps it until
 // the module agrees: at least once, and asking for a number of seats rather than one fewer,
 // so asking twice changes nothing. A check the module refuses for as long as the subscription
-// stands as it does waits until the module reports the plan active (reportedSeats).
+// stands as it does waits, at the latest until the module reports the plan active (reportedSeats).
+// So does one of a paused subscription, which has no seats for us but may resume with those it had.
 
 // SeatCheck is a tenant whose paid seats may be more than it uses (WaitingSeatChecks).
 type SeatCheck struct {
@@ -24,24 +27,27 @@ type SeatCheck struct {
 }
 
 // queueSeatCheck queues, with q, a check of the tenant's seats, due at now, when its plan is
-// sold by the seat (it has seats). One queued already is due at now again, and counts as new.
+// sold by the seat (it has seats) or is paused, and may have been. One queued already is due at now
+// again, and counts as new.
 func queueSeatCheck(ctx context.Context, q querier, tenantID, now int64) error {
 	if _, err := q.ExecContext(ctx, `INSERT INTO seat_checks (tenant_id, created_at, next_at)
-		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT) FROM plans WHERE tenant_id = ? AND seats > 0
+		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT) FROM plans WHERE tenant_id = ? AND (seats > 0 OR status = ?)
 		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, attempts = 0, next_at = excluded.next_at`,
-		now, now, tenantID); err != nil {
+		now, now, tenantID, StatusPaused); err != nil {
 		return fmt.Errorf("queue a seat check: %w", err)
 	}
 	return nil
 }
 
 // reportedSeats brings, with q, a waiting seat check of the tenant in line with its plan as
-// just reported: due at now once the plan is active, since what refused it may be over, and
-// gone with a plan that has no seats, so that it never lowers seats bought later. It queues
-// none: seats an Owner bought for people still to come are theirs to keep.
+// just reported: due at now once the plan is active, since what refused it may be over, kept
+// while the subscription is paused, and gone with any other plan that has no seats, so that it
+// never lowers seats bought later. It queues none: seats an Owner bought for people still to come
+// are theirs to keep.
 func reportedSeats(ctx context.Context, q querier, tenantID, now int64, p Plan) error {
 	var err error
 	switch {
+	case p.Status == StatusPaused:
 	case p.Seats == 0:
 		_, err = q.ExecContext(ctx, `DELETE FROM seat_checks WHERE tenant_id = ?`, tenantID)
 	case p.Status == StatusActive:
@@ -58,6 +64,20 @@ func reportedSeats(ctx context.Context, q querier, tenantID, now int64, p Plan) 
 // invitation that was then not kept.
 func (s *Store) QueueSeatCheck(ctx context.Context, tenantID, now int64) error {
 	return queueSeatCheck(WithTenant(ctx, tenantID), s.db, tenantID, now)
+}
+
+// SeatCheck returns the tenant's seat check, due or not; ErrNotFound when none is queued.
+func (s *Store) SeatCheck(ctx context.Context, tenantID int64) (SeatCheck, error) {
+	c := SeatCheck{TenantID: tenantID}
+	err := s.db.QueryRowContext(WithTenant(ctx, tenantID), `SELECT version, created_at, attempts FROM seat_checks WHERE tenant_id = ?`, tenantID).
+		Scan(&c.Version, &c.CreatedAt, &c.Attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SeatCheck{}, ErrNotFound
+	}
+	if err != nil {
+		return SeatCheck{}, fmt.Errorf("read the seat check: %w", err)
+	}
+	return c, nil
 }
 
 // WaitingSeatChecks lists at most limit seat checks due by now, the longest due first.
@@ -86,7 +106,8 @@ func (s *Store) WaitingSeatChecks(ctx context.Context, now int64, limit int) ([]
 	return firstDue(waiting, limit), nil
 }
 
-// SeatCheckDone deletes a seat check the worker handled, unless it was queued again since it
+// SeatCheckDone deletes a seat check the worker handled, or an Owner's choice of a number of
+// seats settled, unless it was queued again since it
 // was listed (c.Version): that one waits to be handled in turn.
 func (s *Store) SeatCheckDone(ctx context.Context, c SeatCheck) error {
 	ctx = WithTenant(ctx, c.TenantID)

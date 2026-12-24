@@ -164,6 +164,7 @@ func newTeamWorldOf(t *testing.T, build func(*fakeTeam, *fakeBilling) []ext.Modu
 			w.member = b
 		}
 	}
+	w.fb.changes, w.fb.seatsOnly = nil, nil // asked for the invitations above
 	return w
 }
 
@@ -500,7 +501,7 @@ func TestRemovedMemberSignsInAgain(t *testing.T) {
 func TestFreedSeatsGoBack(t *testing.T) {
 	w := newTeamWorld(t)
 	o, ctx := w.owner, t.Context()
-	lower := LowerSeats(o.st, w.modules)
+	lower := LowerSeats(o.st, w.modules, o.turns)
 	tenant := strconv.FormatInt(w.tenant, 10)
 	paid := func(n int) {
 		t.Helper()

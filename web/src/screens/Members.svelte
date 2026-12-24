@@ -5,20 +5,22 @@
   import Waiting from '../lib/components/Waiting.svelte';
   import { fullDay } from '../lib/format';
   import { auth, canManage, isOwner } from '../lib/state/auth.svelte';
-  import { readOnly } from '../lib/state/plan.svelte';
+  import { plan, readOnly } from '../lib/state/plan.svelte';
+  import { settings } from '../lib/state/settings.svelte';
   import { flash } from '../lib/state/toast.svelte';
 
   // Not in the prototype: drawn from the Settings and Mailboxes screens' cards, lists and forms.
-  // Shown while the plan includes the team (features.team), and to an Owner whose plan has ended, who
-  // can then only remove people and revoke invitations, to fit a smaller plan. Everyone sees who is in
-  // it; an Owner or Admin invites, changes roles and removes, and only an Owner touches an Owner.
+  // Shown while the plan includes the team (features.team), and to an Owner whose plan does not, or has
+  // ended (teamToShrink), who can then only remove people and revoke invitations, to fit it or a smaller
+  // one. Everyone sees who is in it; an Owner or Admin invites, changes roles and removes, and only an
+  // Owner touches an Owner.
 
   const roleNames: Record<Role, string> = { owner: 'Owner', admin: 'Admin', member: 'Member' };
   const asA: Record<Role, string> = { owner: 'an Owner', admin: 'an Admin', member: 'a Member' };
   // Derived: a person who changes their own role sees the screen as that role at once.
   const manage = $derived(canManage());
   const owner = $derived(isOwner());
-  const ended = $derived(readOnly());
+  const onlyRemoves = $derived(readOnly() || (plan.value?.seats === null && !settings.value.features.team));
   // The roles this person may hand out: Owner only by an Owner.
   const offered = $derived<Role[]>(owner ? ['owner', 'admin', 'member'] : ['admin', 'member']);
 
@@ -135,7 +137,7 @@
   {:else}
     {@const seats = team.seats}
     <!-- A seat an invitation just bought counts before the billing service reports it. -->
-    {@const limit = ended ? null : seats.limit !== null && seats.price !== null ? Math.max(seats.limit, seats.used) : seats.limit}
+    {@const limit = onlyRemoves ? null : seats.limit !== null && seats.price !== null ? Math.max(seats.limit, seats.used) : seats.limit}
     <p class="text-[13px] text-secondary">
       {limit === null ? `${seats.used} ${seats.used === 1 ? 'seat' : 'seats'} used` : `${seats.used} of ${limit} seats used`}{manage ? ', invitations waiting included.' : '.'}
       {#if owner && limit !== null}<a href="#/plan" class="underline">Change seats in Plan and billing</a>{/if}
@@ -153,7 +155,7 @@
               <div class="text-[12.5px] text-muted">Joined {fullDay(m.joined_at)}</div>
             </div>
             {#if manage && (m.role !== 'owner' || owner)}
-              {#if ended}
+              {#if onlyRemoves}
                 <span class="chip">{roleNames[m.role]}</span>
               {:else}
                 <label class="sr-only" for="role-{m.id}">Role of {m.email}</label>
@@ -204,7 +206,7 @@
           <p class="text-[13px] text-secondary">No invitations waiting.</p>
         {/each}
 
-        {#if !ended}
+        {#if !onlyRemoves}
           <form novalidate class="flex flex-col gap-3 border-t border-line-divider pt-3.5" onsubmit={invite}>
             <h3 class="font-semibold">Invite someone</h3>
             <div class="flex flex-wrap items-end gap-3">
@@ -229,7 +231,7 @@
         {/if}
       </section>
 
-      {#if !ended}
+      {#if !onlyRemoves}
         <section aria-label="Audit log" class="card flex flex-col gap-2.5 p-5">
           <h2 class="text-[15px]">Audit log</h2>
           <p class="text-[13px] text-secondary">Who changed the team's rules, sender rules, mailboxes, members, settings and plan, over the last 365 days. Names and addresses only, never email content.</p>

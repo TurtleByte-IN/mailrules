@@ -26,7 +26,8 @@ const (
 // has the billing module lower the tenant's paid seats to those it uses, never below the
 // plan's least (api.LowerSeats), at least once: a check stays queued, across restarts, until
 // the module agrees. One refused for as long as the subscription stands as it does
-// (api.SeatsHeld) waits for that to change instead of being asked over and over. In a build that sells no plans (lower is nil) a check is dropped.
+// (api.SeatsHeld) waits for that to change, asked about once a day at most, instead of being asked
+// over and over. In a build that sells no plans (lower is nil) a check is dropped.
 type seatWorker struct {
 	store *store.Store
 	lower func(ctx context.Context, tenantID int64, now time.Time) error
@@ -88,7 +89,7 @@ func (w *seatWorker) check(ctx context.Context, c store.SeatCheck) error {
 			}
 			var held api.SeatsHeld
 			if errors.As(err, &held) {
-				slog.InfoContext(ctx, "a freed seat is kept until the subscription is active again or its paid period ends",
+				slog.InfoContext(ctx, "a freed seat is kept until the subscription is active again; it is looked at again later",
 					"tenant_id", c.TenantID, "until", held.Until.UTC(), "reason", err.Error())
 				return w.store.SeatCheckRetry(ctx, c, held.Until.Unix())
 			}

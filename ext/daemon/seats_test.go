@@ -52,7 +52,7 @@ func TestSeatWorker(t *testing.T) {
 		},
 	}
 	now := time.Unix(1000, 0)
-	w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+	w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 	waiting := func(at time.Time) []store.SeatCheck {
 		t.Helper()
 		cs, err := st.WaitingSeatChecks(ctx, at.Unix(), 10)
@@ -109,7 +109,8 @@ func TestSeatWorker(t *testing.T) {
 
 // A freed seat the billing module refuses for as long as the subscription stands as it does,
 // cancelled or with a payment due (MAI-375), is asked about once, then not again until the
-// module reports the subscription active or the paid period is over.
+// module reports the subscription active or the paid period is over; about once a day while a
+// payment is due (MAI-395).
 func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 	const paidUntil = 5_000_000
 	for _, c := range []struct {
@@ -146,7 +147,7 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 				},
 			}
 			now := time.Unix(1000, 0)
-			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 			run := func(at int64, want int, why string) {
 				t.Helper()
 				now = time.Unix(at, 0)
@@ -161,23 +162,32 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			run(1000, 1, "a seat was freed")
-			run(paidUntil-1, 1, "nothing changed until the paid period's last second")
+			const day = 24 * 3600
+			before := 1
+			if errors.Is(c.refusal, ext.ErrPaymentDue) {
+				// Paid on any day, and the report may be lost: asked once a day.
+				run(1000+day-1, 1, "not a day later")
+				run(1000+day, 2, "a day later")
+				run(1000+day+60, 2, "a minute after that")
+				before = 3
+			}
+			run(paidUntil-1, before, "nothing changed until the paid period's last second")
 
 			// The cancellation is undone, or the payment made: the seat goes back at once.
 			refusal, plan.Status = nil, store.StatusActive
 			report(plan)
-			run(paidUntil-1, 2, "the subscription is active again")
-			run(paidUntil+1, 2, "the seat was given back")
+			run(paidUntil-1, before+1, "the subscription is active again")
+			run(paidUntil+1, before+1, "the seat was given back")
 
 			// The plan ends instead: the check goes with it, and never lowers seats bought later.
 			refusal = c.refusal
 			if err := st.QueueSeatCheck(ctx, u.TenantID, paidUntil-1); err != nil {
 				t.Fatal(err)
 			}
-			run(paidUntil-1, 3, "another seat was freed")
+			run(paidUntil-1, before+2, "another seat was freed")
 			report(store.Plan{Plan: store.PlanEnded, Record: "sub_t"})
 			report(plan)
-			run(paidUntil+1, 3, "Team was bought again")
+			run(paidUntil+1, before+2, "Team was bought again")
 		})
 	}
 }
@@ -217,7 +227,7 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 				},
 			}
 			now := time.Unix(1000, 0)
-			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 			run := func(at int64, want int) {
 				t.Helper()
 				now = time.Unix(at, 0)
@@ -294,7 +304,7 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 				},
 			}
 			now := time.Unix(1000, 0)
-			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
 			run := func() {
 				t.Helper()
 				if err := w.once(ctx); err != nil {
@@ -328,6 +338,113 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 				t.Errorf("after the takeover asked %+v, want %d of %+v", asked, c.asked, want)
 			}
 			if cs, err := st.WaitingSeatChecks(ctx, 2*paidUntil, 10); err != nil || len(cs) != 0 {
+				t.Errorf("still waiting: %+v, %v", cs, err)
+			}
+		})
+	}
+}
+
+// A seat freed before or during a pause is given back once the subscription runs again, and the
+// billing module is not asked while it is paused. Seats an Owner bought ahead stay when nothing was
+// freed, and so do those of a subscription bought instead of resuming (MAI-395).
+func TestSeatWorkerAcrossAPause(t *testing.T) {
+	const day = 24 * 3600
+	for _, c := range []struct {
+		name          string
+		before        bool // a seat is freed before the pause
+		during        bool // a seat is freed during the pause
+		pauseUnheard  bool // the report of the pause never arrives
+		boughtInstead bool
+		seats         int // paid for in the end, of 5
+	}{
+		{"freed before", true, false, false, false, 3},
+		{"freed during", false, true, false, false, 3},
+		{"freed before and during", true, true, false, false, 2},
+		{"nothing freed", false, false, false, false, 5},
+		{"freed before, the pause not reported", true, false, true, false, 3},
+		{"another subscription bought", true, true, false, true, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _ := storetest.New(t)
+			var tenant int64
+			for _, sub := range []string{"owner", "m1", "m2", "m3"} {
+				u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: sub, Email: sub + "@team.test", Tenant: "org_team"}, 1, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tenant = u.TenantID
+			}
+			now := time.Unix(1000, 0)
+			report := func(p store.Plan) {
+				t.Helper()
+				if _, _, err := st.SetPlan(ctx, tenant, p, now.Unix()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			free := func(sub string) {
+				t.Helper()
+				if _, err := st.RemoveMember(ctx, "workos", sub, now.Unix()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seats, asked := 5, 0
+			answer := ext.ErrPauseScheduled
+			billing := &ext.Billing{
+				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+					asked++
+					if answer == nil {
+						seats = min(seats, ch.Seats)
+					}
+					return answer
+				},
+			}
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
+			run := func() {
+				t.Helper()
+				if err := w.once(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			team := store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusActive, PeriodEnd: 10 * day, Record: "sub_t", Seats: 5}
+			report(team)
+			if c.before {
+				free("m1")
+				run()
+			}
+
+			now, answer = time.Unix(10*day, 0), ext.ErrPaused
+			if !c.pauseUnheard {
+				report(store.Plan{Plan: store.PlanEnded, Status: store.StatusPaused, Record: "sub_t"})
+			}
+			if p, err := st.TenantPlan(ctx, tenant, now.Unix()); err != nil || p.Ended() == c.pauseUnheard {
+				t.Fatalf("plan while paused = %+v, %v", p, err)
+			}
+			was := asked
+			if c.during {
+				free("m2")
+			}
+			for range 5 {
+				run()
+				now = now.Add(day * time.Second)
+			}
+			if want := map[bool]int{true: 5}[c.pauseUnheard]; asked-was != want {
+				t.Errorf("asked %d times in 5 days of the pause, want %d", asked-was, want)
+			}
+
+			answer = nil
+			if c.boughtInstead {
+				report(store.Plan{Plan: store.PlanEnded, Record: "sub_t"})
+				team.Record = "sub_new"
+			}
+			team.PeriodEnd = now.Unix() + 30*day
+			report(team)
+			run()
+			if seats != c.seats {
+				t.Errorf("%d seats paid for in the end, want %d", seats, c.seats)
+			}
+			if cs, err := st.WaitingSeatChecks(ctx, 1<<40, 10); err != nil || len(cs) != 0 {
 				t.Errorf("still waiting: %+v, %v", cs, err)
 			}
 		})

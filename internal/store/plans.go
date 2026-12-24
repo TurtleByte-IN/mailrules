@@ -31,6 +31,9 @@ const (
 	StatusPastDue = "past_due"
 	// StatusCancelsAtPeriodEnd: cancelled, running to PeriodEnd, when it ends.
 	StatusCancelsAtPeriodEnd = "cancels_at_period_end"
+	// StatusPaused, only with PlanEnded: the plan is over because the subscription is paused, and
+	// it may resume with the seats it had (MAI-395).
+	StatusPaused = "paused"
 )
 
 const (
@@ -52,7 +55,7 @@ var ErrBadPlan = errors.New("unknown plan, interval or status")
 type Plan struct {
 	Plan      string // PlanPersonal, PlanPro, PlanTeam or PlanEnded
 	Interval  string // IntervalMonth, IntervalYear or empty
-	Status    string // StatusActive, StatusPastDue, StatusCancelsAtPeriodEnd or empty
+	Status    string // StatusActive, StatusPastDue, StatusCancelsAtPeriodEnd, StatusPaused or empty
 	PeriodEnd int64  // the end of the paid period, unix seconds; 0 = not known
 	Record    string // the module's own record of the tenant (its billing ids); never shown
 	// Seats is how many seats the tenant bought of a plan sold by the seat (PlanTeam), at
@@ -156,7 +159,8 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 func (p Plan) Check() error {
 	if !slices.Contains([]string{PlanPersonal, PlanPro, PlanTeam, PlanEnded}, p.Plan) ||
 		!slices.Contains([]string{"", IntervalMonth, IntervalYear}, p.Interval) ||
-		!slices.Contains([]string{"", StatusActive, StatusPastDue, StatusCancelsAtPeriodEnd}, p.Status) ||
+		!slices.Contains([]string{"", StatusActive, StatusPastDue, StatusCancelsAtPeriodEnd, StatusPaused}, p.Status) ||
+		p.Status == StatusPaused && p.Plan != PlanEnded ||
 		(p.Plan == PlanTeam) != (p.Seats > 0) || p.Seats < 0 || p.CompanySignInAddOn && p.Plan != PlanTeam {
 		return fmt.Errorf("plan %q, interval %q, status %q, seats %d, company sign-in add-on %t: %w",
 			p.Plan, p.Interval, p.Status, p.Seats, p.CompanySignInAddOn, ErrBadPlan)
@@ -174,7 +178,8 @@ func (p Plan) over(now int64) bool {
 // earlier one left: when it ended, the warnings sent, the secrets deleted. One that ends, or
 // a report that leaves it ended (a cancelled plan whose period is over, reported again),
 // keeps the time it really ended (the trial's end, or the paid period's) when that is
-// earlier than now, and the end-of-plan job's progress. A change of plan, interval, status,
+// earlier than now, and the end-of-plan job's progress. What a report means for a freed seat
+// still to be given back is reportedSeats'. A change of plan, interval, status,
 // seats or the company sign-in add-on is recorded in the audit log. ErrBadPlan for a plan,
 // interval or status it does not know, a team plan with no seat or another plan with seats
 // or the add-on; ErrNotFound for a tenant that does not exist.

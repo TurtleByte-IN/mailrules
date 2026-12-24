@@ -257,7 +257,7 @@ type planJSON struct {
 	Status           *string            `json:"status"`
 	PeriodEnd        *int64             `json:"period_end"`
 	Seats            *int               `json:"seats"`
-	SeatsUsed        *int               `json:"seats_used"` // members and invitations waiting (store.SeatsUsed): with seats, and to an Owner once ended
+	SeatsUsed        *int               `json:"seats_used"` // members and invitations waiting (store.SeatsUsed): with seats, and always to an Owner
 	CompanySignIn    *companySignInJSON `json:"company_sign_in"`
 	TrialEndsAt      int64              `json:"trial_ends_at"`
 	TrialDaysLeft    *int               `json:"trial_days_left"`
@@ -362,11 +362,11 @@ func (s *server) handlePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // writePlan answers with the tenant's plan (planJSON) and how many seats the team uses,
-// counted as Members counts them: for a plan with seats, and, to an Owner (full), for one that
-// ended, whose team a smaller plan may not fit.
+// counted as Members counts them: for a plan with seats, and, to an Owner (full), for any other,
+// whose team may be too big for it or for the next one.
 func (s *server) writePlan(w http.ResponseWriter, r *http.Request, status int, p store.PlanState, full bool) {
 	out := s.planJSON(p, full)
-	if out.Seats != nil || full && p.Ended() {
+	if out.Seats != nil || full {
 		used, err := s.store.SeatsUsed(r.Context(), viewer(r).TenantID, s.now().Unix())
 		if err != nil {
 			internalError(w, r, err)
@@ -570,6 +570,14 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ctx, tenantID := r.Context(), viewer(r).TenantID
+	// The people counted here are those the subscription must pay for when it has changed.
+	end, err := s.SeatTurns.take(ctx, tenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	defer end()
 	p, ok := s.currentPlan(w, r)
 	if !ok {
 		return
@@ -582,14 +590,27 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
 		return
 	}
+	waiting, err := s.store.SeatCheck(ctx, tenantID) // before the count: a seat freed after it stays queued
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		internalError(w, r, err)
+		return
+	}
 	if s.downgradeRefused(w, r, c) {
 		return
 	}
 	// The add-on stays on a Team subscription that keeps the Team plan and goes with any other.
-	if err := s.billing().ChangePlan(r.Context(), ext.PlanChange{TenantID: viewer(r).TenantID, Record: p.Record, Plan: c.plan,
+	// Not cut short by the browser leaving: the turn must not end with a change still under way.
+	if err := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: c.plan,
 		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam}); err != nil {
 		billingFailed(w, r, "change plan", changeFailed, err)
 		return
+	}
+	if waiting.TenantID != 0 && c.seats > 0 && c.seats != p.Seats {
+		// The Owner just said how many seats the team is to have, some perhaps for people still
+		// to come: a seat freed before that is no longer to be given back.
+		if err := s.store.SeatCheckDone(context.WithoutCancel(ctx), waiting); err != nil {
+			slog.ErrorContext(ctx, "could not settle a freed seat after the owner chose the seats", "error", err.Error())
+		}
 	}
 	s.writePlan(w, r, http.StatusAccepted, p, true)
 }

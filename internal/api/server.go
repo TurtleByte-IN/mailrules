@@ -39,6 +39,10 @@ type Options struct {
 	TrustedProxies []netip.Prefix
 	Now            func() time.Time // nil means time.Now
 
+	// SeatTurns is shared with the seat worker's LowerSeats; nil = turns of the API's own, for a
+	// daemon with no seat worker.
+	SeatTurns *SeatTurns
+
 	Hub      *events.Hub        // the SSE stream's source; nil = a private hub nothing publishes to
 	Exec     *actions.Exec      // undo and corrections: the only way this package changes a mailbox
 	Settings *settings.Settings // the settings the user changes at runtime
@@ -226,12 +230,12 @@ func (s *server) routes() []route {
 
 		// The team: everyone sees who is in it; admins invite, change roles and remove (only
 		// an owner touches an owner: handlers), and download the audit log.
-		on(get, "/api/members", s.teamOrEnded(s.handleMembers)),
+		on(get, "/api/members", s.teamOrOwner(s.handleMembers)),
 		on(patch, "/api/members/{id}", s.teamOnly(s.handleMemberPatch)).need(admin, toManageMembers),
-		on(del, "/api/members/{id}", s.teamOrEnded(s.handleMemberDelete)).need(admin, toManageMembers).makesRoom(),
-		on(get, "/api/invitations", s.teamOrEnded(s.handleInvitations)).need(admin, toManageMembers),
+		on(del, "/api/members/{id}", s.teamOrOwner(s.handleMemberDelete)).need(admin, toManageMembers).makesRoom(),
+		on(get, "/api/invitations", s.teamOrOwner(s.handleInvitations)).need(admin, toManageMembers),
 		on(post, "/api/invitations", s.teamOnly(s.handleInvitationCreate)).need(admin, toManageMembers),
-		on(del, "/api/invitations/{id}", s.teamOrEnded(s.handleInvitationDelete)).need(admin, toManageMembers).makesRoom(),
+		on(del, "/api/invitations/{id}", s.teamOrOwner(s.handleInvitationDelete)).need(admin, toManageMembers).makesRoom(),
 		on(get, "/api/audit", s.teamOnly(s.handleAudit)).need(admin, toSeeAudit),
 
 		// Company sign-in: an owner or admin sees how it stands and opens the sign-in service's
@@ -251,6 +255,9 @@ func NewHandler(o Options) http.Handler {
 	}
 	if s.Hub == nil {
 		s.Hub = events.NewHub()
+	}
+	if s.SeatTurns == nil {
+		s.SeatTurns = &SeatTurns{}
 	}
 	if s.Metrics == nil {
 		s.Metrics = telemetry.NewMetrics(o.Version)

@@ -85,25 +85,17 @@ func (s *server) teamOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// teamOrEnded is teamOnly, but also serves h to an Owner whose plan has ended: they see who
-// is in the team and take people and invitations out of it, so that it fits a smaller plan.
-// Nothing else of the team is served to an ended plan.
-func (s *server) teamOrEnded(h http.HandlerFunc) http.HandlerFunc {
+// teamOrOwner is teamOnly, but also serves h to an Owner on any plan, or whose plan has ended:
+// they see who is in the team and take people and invitations out of it, so that it fits the plan
+// it has (MAI-396) or a smaller one. Nothing else of the team is served to a plan without it.
+func (s *server) teamOrOwner(h http.HandlerFunc) http.HandlerFunc {
 	gated := s.teamOnly(h)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.team() == nil || s.billing() == nil || !allowed(r, store.RoleOwner) {
+		if s.team() == nil || !allowed(r, store.RoleOwner) {
 			gated(w, r)
 			return
 		}
-		p, err := s.store.TenantPlan(r.Context(), viewer(r).TenantID, s.now().Unix())
-		switch {
-		case err != nil:
-			internalError(w, r, err)
-		case p.Ended():
-			h(w, r)
-		default:
-			gated(w, r)
-		}
+		h(w, r)
 	}
 }
 
@@ -361,9 +353,9 @@ func (s *server) handleInvitations(w http.ResponseWriter, r *http.Request) {
 
 // handleInvitationCreate invites a person by email: the daemon keeps the invitation, which
 // takes a seat, and the module has the sign-in service send it. Only an owner invites an
-// owner. Past the paid seats of a plan sold by the seat, the billing module is asked for the
-// seats the team then needs first, and the invitation is kept only once it agrees; a seat
-// bought for an invitation that is then not kept is given back (store.QueueSeatCheck).
+// owner. On a plan sold by the seat the billing module is asked for the seats the team then
+// needs first, and the invitation is kept only once it agrees; a seat bought, or perhaps bought,
+// for an invitation that is then not kept is given back (store.QueueSeatCheck).
 func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Email string `json:"email"`
@@ -390,8 +382,8 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		internalError(w, r, err)
 		return
 	}
-	inv, bought, err := s.invite(ctx, me.TenantID, store.Invitation{Email: in.Email, Role: in.Role, InvitedBy: me.ID}, now)
-	if bought > 0 && err != nil {
+	inv, buying, err := s.invite(ctx, me.TenantID, store.Invitation{Email: in.Email, Role: in.Role, InvitedBy: me.ID}, now)
+	if buying && err != nil {
 		if qerr := s.store.QueueSeatCheck(context.WithoutCancel(ctx), me.TenantID, now); qerr != nil {
 			slog.ErrorContext(ctx, "could not queue giving back a seat bought for an invitation not kept", "error", qerr.Error())
 		}
@@ -399,6 +391,9 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 	var full *store.SeatLimitError
 	var refused seatRefused
 	switch {
+	case errors.Is(err, ext.ErrNotSoldBySeat): // an Owner switched, and it is not reported yet
+		s.planRequired(w, "team")
+		return
 	case errors.As(err, &refused):
 		slog.ErrorContext(ctx, "the billing service did not add a seat for an invitation; nobody was invited", "seats", refused.seats, "error", refused.err.Error())
 		writeError(w, http.StatusBadGateway, "billing_error", "The billing service could not add a seat for this invitation, so nobody was invited. Try again in a few minutes.", "")
@@ -449,33 +444,46 @@ type seatRefused struct {
 }
 
 func (e seatRefused) Error() string { return "add seats: " + e.err.Error() }
+func (e seatRefused) Unwrap() error { return e.err }
 
-// invite stores the invitation (store.CreateInvitation). Past the paid seats of a plan sold
-// by the seat it asks the billing module for the seats the team then needs and stores it
-// once the module agrees, up to three times should others take those seats meanwhile;
-// bought is the seats last asked for, 0 for none. A refusal is a seatRefused, storing
-// nothing.
-func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitation, now int64) (stored store.Invitation, bought int, err error) {
+// invite stores the invitation (store.CreateInvitation), in the tenant's turn (SeatTurns). On a
+// plan sold by the seat it is first tried with no seat, which finds what else refuses it and
+// counts the team; the billing module is then asked for the seats the team needs with it, and it
+// is stored once the module agrees, up to three times should people join without an invitation
+// meanwhile. The module is asked also when the seats last reported are enough: the subscription
+// may have fewer by now, which it alone knows (MAI-396).
+//
+// buying is whether the module was asked for more seats than those reported, so that some may
+// have been bought, also when it answered with an error: it can fail after the change was made. A
+// refusal is a seatRefused, storing nothing.
+func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitation, now int64) (stored store.Invitation, buying bool, err error) {
+	end, err := s.SeatTurns.take(ctx, tenantID)
+	if err != nil {
+		return stored, false, err
+	}
+	defer end()
+	agreed := 0
 	for raised := 0; ; raised++ {
-		stored, err = s.store.CreateInvitation(ctx, tenantID, inv, s.seatsAtLeast(bought), now)
+		stored, err = s.store.CreateInvitation(ctx, tenantID, inv, s.seatsAgreed(agreed), now)
 		var full *store.SeatLimitError
 		if !errors.As(err, &full) || raised == 3 {
-			return stored, bought, err
+			return stored, buying, err
 		}
 		p, perr := s.store.TenantPlan(ctx, tenantID, now)
 		if perr != nil {
-			return stored, bought, perr
+			return stored, buying, perr
 		}
 		need := seatsNeeded(s.billing(), p, full)
 		if need == 0 {
-			return stored, bought, err
+			return stored, buying, err
 		}
+		buying = buying || need > p.Seats
 		// Not cut short by the browser leaving: a seat bought must be known to be bought.
 		if cerr := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan,
 			Interval: p.Interval, Seats: need, CompanySignIn: p.CompanySignInAddOn, SeatsOnly: ext.SeatsAdded}); cerr != nil {
-			return stored, bought, seatRefused{seats: need, err: cerr}
+			return stored, buying, seatRefused{seats: need, err: cerr}
 		}
-		bought = need
+		agreed = need
 	}
 }
 
