@@ -205,7 +205,8 @@
       {#each info.plans as p (p.id)}
         {@const samePlan = info.plan === p.id && info.interval === interval}
         {@const seats = p.per_seat ? seatsOf(info, p) : null}
-        {@const current = samePlan && (seats === null || seats === info.seats_agreed)}
+        <!-- Seats agreed to and not reported yet may come with another interval than the one reported: only the daemon can tell. -->
+        {@const current = samePlan && (seats === null || (seats === info.seats_agreed && seats === info.seats))}
         {@const ends = current ? '' : endsCompanySignIn(info, p, seats)}
         <article aria-label={p.name} class="flex flex-col gap-2.5 rounded-md bg-surface p-[18px] {samePlan ? 'border-2 border-ink' : 'border border-line-card'}">
           <h2 class="text-[15px]">{p.name}</h2>
