@@ -610,6 +610,41 @@ func TestKeptSeatsAreThoseOfTheTurn(t *testing.T) {
 	}
 }
 
+// A team on 8 seats where the plan sells 6 keeps them at the other interval while a freed seat
+// still waits to be given back: it could not choose 8 again, so they are not lowered for that seat,
+// but are for one freed later (MAI-420). Seats it could choose again go back as ever.
+func TestKeptSeatsOutliveASeatFreedBefore(t *testing.T) {
+	for _, c := range []struct{ seats, after int }{{8, 8}, {4, 2}} {
+		t.Run(strconv.Itoa(c.seats), func(t *testing.T) {
+			svc := &seatService{plan: store.PlanTeam, interval: store.IntervalMonth, seats: 3}
+			w := seatWorld{svc: svc, teamWorld: newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
+				ms := sixSeatModules(ft, fb)
+				ms[1].Billing.ChangePlan = svc.change
+				return ms
+			})}
+			svc.set(func(s *seatService) { s.seats = c.seats })
+			w.report(t)
+			svc.set(func(s *seatService) { s.err = errLost })
+			w.remove("member")
+			w.tryLower(t)
+			svc.set(func(s *seatService) { s.err = nil })
+			if r := w.switchTo(`{"plan":"team","interval":"year","seats":` + strconv.Itoa(c.seats) + `}`); r.status != http.StatusAccepted {
+				t.Fatalf("keeping %d seats = %d %s", c.seats, r.status, r.raw)
+			}
+			w.seatWorker(t)
+			if _, paid := svc.stands(); paid != c.after {
+				t.Errorf("%d seats paid for after the seat worker, want %d", paid, c.after)
+			}
+			w.report(t)
+			w.remove("admin")
+			w.seatWorker(t)
+			if _, paid := svc.stands(); paid != 2 {
+				t.Errorf("%d seats paid for once a seat was freed after the change, want 2", paid)
+			}
+		})
+	}
+}
+
 // A browser that is slow to send its change does not hold the team's turn: others may invite.
 func TestSlowChangeDoesNotHoldTheTurn(t *testing.T) {
 	w := newSeatWorld(t)

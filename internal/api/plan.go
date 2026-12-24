@@ -665,7 +665,8 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.seatsAgreed(ctx, tenantID, seats)
-	if waiting.TenantID != 0 && c.seats > 0 && c.seats != p.Seats {
+	kept := c.seats > maxSeats(s.billing().Plans[c.plan]) // its extra seats, which it could not choose again
+	if waiting.TenantID != 0 && c.seats > 0 && (c.seats != p.Seats || kept) {
 		// The Owner just said how many seats the team is to have, some perhaps for people still
 		// to come: a seat freed before that is no longer to be given back.
 		if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), waiting); err != nil {
