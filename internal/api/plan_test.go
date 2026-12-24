@@ -508,6 +508,34 @@ func TestBillingFailureSaysWhy(t *testing.T) {
 		"Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again.")
 }
 
+// Each kind of billing failure is an error with a text of its own, the same for every customer, and
+// the cause beside it: GlitchTip emails once for each text (MAI-443).
+func TestEachBillingFailureIsAnErrorOfItsOwn(t *testing.T) {
+	fb := &fakeBilling{}
+	e := newEnv(t, billingModule(fb, salePlans()))
+	e.signIn()
+	var log bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelError})))
+	defer slog.SetDefault(was)
+	fails := func(method, path, body, want string) {
+		t.Helper()
+		for _, cause := range []string{"paddle: not authorized for ctm_1", "paddle: no answer"} {
+			log.Reset()
+			fb.err = errors.New(cause)
+			e.do(method, path, body)
+			var got struct{ Msg, Error string }
+			if err := json.Unmarshal(log.Bytes(), &got); err != nil || got.Msg != want || got.Error != cause {
+				t.Errorf("%s %s logged %q, want one error %q with %q", method, path, log.String(), want, cause)
+			}
+		}
+	}
+	fails(http.MethodPost, "/api/plan/checkout", `{"plan":"pro","interval":"month"}`, "billing failed: checkout")
+	e.onPlan(store.PlanPro)
+	fails(http.MethodPost, "/api/plan/change", `{"plan":"personal","interval":"month"}`, "billing failed: plan change")
+	fails(http.MethodGet, "/api/plan/portal", "", "billing failed: Manage billing")
+}
+
 // A plan that cannot be used, as what follows one that ended, is reported once, however often the
 // store asks; another tenant's is reported too.
 func TestNextPlanReportsABadOneOnce(t *testing.T) {
