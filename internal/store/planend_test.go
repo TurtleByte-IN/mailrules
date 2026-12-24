@@ -369,7 +369,7 @@ func TestPlanReadersOwnerLeaving(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("stayed", "ana@example.com", "bo@example.com")
-	if _, err := db.Exec(`INSERT INTO settings (tenant_id, key, value) VALUES (?, 'leaving.x', 'odd')`, tenant); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) VALUES (?, 'leaving.x', 'odd')`, tenant); err != nil {
 		t.Fatal(err)
 	}
 	check("a mark that cannot be read")
