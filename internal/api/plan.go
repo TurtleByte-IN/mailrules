@@ -526,12 +526,6 @@ func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choi
 	return true
 }
 
-// statusBillingFailed is the status of billingFailed's billing_error. It is not 502 or 504: Cloudflare,
-// in front of the hosted build, probably replaces the body of those with a page of its own, so
-// that the message never reaches the browser (MAI-299). Its docs disagree on that (their pages
-// "Error 502 or 504" and "Error responses"), and nobody has seen it happen here.
-const statusBillingFailed = http.StatusServiceUnavailable
-
 // changeFailed is what billingFailed says of a change that did not go through. It may have:
 // the service can fail to answer after it made the change, and asking again is safe.
 const changeFailed = "The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing."
@@ -542,7 +536,10 @@ const paymentFailed = "Your last payment failed, so your plan can't be changed y
 
 // billingFailed answers for an error of the billing module: 409 cancellation_scheduled or
 // payment_due, with the reason, for a change refused while the subscription is cancelled or a
-// payment is due, or whose own payment was declined, else 503 billing_error with message.
+// payment is due, or whose own payment was declined, else 503 billing_error with message. The last is
+// logged as an error with what in its text: GlitchTip emails once for each text until its issue is
+// resolved, so an open one of a plan change must not hide that nobody can buy (MAI-443). what is a
+// constant, never anything of the customer's.
 func billingFailed(w http.ResponseWriter, r *http.Request, what, message string, err error) {
 	switch {
 	case errors.Is(err, ext.ErrCancellationScheduled):
@@ -552,8 +549,8 @@ func billingFailed(w http.ResponseWriter, r *http.Request, what, message string,
 		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
 		writeError(w, http.StatusConflict, "payment_due", paymentFailed, "")
 	default:
-		slog.ErrorContext(r.Context(), "billing failed", "what", what, "error", err.Error())
-		writeError(w, statusBillingFailed, "billing_error", message, "")
+		slog.ErrorContext(r.Context(), "billing failed: "+what, "error", err.Error())
+		writeError(w, statusUpstream, "billing_error", message, "")
 	}
 }
 
@@ -699,7 +696,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "seats_not_sold", fmt.Sprintf("The billing service can't switch a plan with %d seats by itself, so nothing was changed. Write to support@mailrules.app to switch and keep your %d seats.", c.seats, c.seats), "")
 			return
 		}
-		billingFailed(w, r, "change plan", changeFailed, err)
+		billingFailed(w, r, "plan change", changeFailed, err)
 		return
 	}
 	s.seatsAgreed(ctx, tenantID, seats)
@@ -722,7 +719,7 @@ func (s *server) handlePlanPortal(w http.ResponseWriter, r *http.Request) {
 	}
 	url, err := s.billing().Portal(r.Context(), viewer(r).TenantID, p.Record)
 	if err != nil {
-		billingFailed(w, r, "portal", "Manage billing could not be opened. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.", err)
+		billingFailed(w, r, "Manage billing", "Manage billing could not be opened. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"url": url})

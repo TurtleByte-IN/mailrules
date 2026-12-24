@@ -448,7 +448,7 @@ describe('Summary email', () => {
     expect((await card().findByRole('status')).textContent).toBe('Sent to me@example.test.');
     expect(fetchMock.mock.calls.some((c) => c[0] === '/api/summary/test' && c[1].method === 'POST')).toBe(true);
 
-    routes['POST /api/summary/test'] = [502, { error: { code: 'send_failed', message: 'The mail server refused the login.' } }];
+    routes['POST /api/summary/test'] = [503, { error: { code: 'send_failed', message: 'The mail server refused the login.' } }];
     await fireEvent.click(card().getByRole('button', { name: 'Send a test email' }));
     expect((await card().findByRole('alert')).textContent).toBe('The mail server refused the login.');
   });
@@ -628,7 +628,7 @@ describe('Delete my account', () => {
 
   it('shows why nothing was deleted and keeps the person signed in', async () => {
     const message = 'The sign-in service could not delete your account, so nothing was deleted. Try again in a few minutes.';
-    routes['POST /api/auth/delete-account'] = [502, { error: { code: 'sign_in_error', message } }];
+    routes['POST /api/auth/delete-account'] = [503, { error: { code: 'sign_in_error', message } }];
     await show(on());
     await fireEvent.click(card().getByRole('button', { name: 'Delete my account' }));
     await type('dee@example.com');
@@ -739,7 +739,7 @@ describe('Company sign-in', () => {
 
   it('says why the link could not be had', async () => {
     routes['GET /api/company-sign-in'] = [200, { status: 'not_set_up' }];
-    routes['POST /api/company-sign-in/portal'] = [502, { error: { code: 'sign_in_error', message: 'The sign-in service could not be reached. Try again in a minute.' } }];
+    routes['POST /api/company-sign-in/portal'] = [503, { error: { code: 'sign_in_error', message: 'The sign-in service could not be reached. Try again in a minute.' } }];
     await show(on());
     await fireEvent.click(await card().findByRole('button', { name: 'Set up company sign-in' }));
     expect((await card().findByRole('alert')).textContent).toBe('The sign-in service could not be reached. Try again in a minute.');

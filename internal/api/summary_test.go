@@ -129,7 +129,7 @@ func TestSummarySendFailureWordingByMode(t *testing.T) {
 			e.signIn()
 			e.mail.SetErr(errors.Join(mailer.ErrRefused, errors.New(said)))
 			r := e.do(http.MethodPost, "/api/summary/test", "")
-			if r.status != http.StatusBadGateway || r.body.Error.Code != "send_failed" || !strings.HasPrefix(r.body.Error.Message, tc.want) {
+			if r.status != statusUpstream || r.body.Error.Code != "send_failed" || !strings.HasPrefix(r.body.Error.Message, tc.want) {
 				t.Fatalf("refused test = %d %s, want a message starting %q", r.status, r.raw, tc.want)
 			}
 			if got := strings.Contains(string(r.raw), said); got != tc.shows {
@@ -178,7 +178,7 @@ func TestSummaryTestAndPreview(t *testing.T) {
 
 	e.mail.SetErr(errors.Join(mailer.ErrRefused, errors.New("550 5.1.1 no such user")))
 	r := e.do(http.MethodPost, "/api/summary/test", "")
-	if r.status != http.StatusBadGateway || r.body.Error.Code != "send_failed" || !strings.Contains(r.body.Error.Message, "550 5.1.1 no such user") {
+	if r.status != statusUpstream || r.body.Error.Code != "send_failed" || !strings.Contains(r.body.Error.Message, "550 5.1.1 no such user") {
 		t.Fatalf("a refused test = %d %s", r.status, r.raw)
 	}
 }

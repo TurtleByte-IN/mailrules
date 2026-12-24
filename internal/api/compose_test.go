@@ -293,9 +293,9 @@ func TestComposeAndReoptimize(t *testing.T) {
 		}
 	}
 
-	// A model that fails, or answers with something that is not a list of rules, is a 502.
+	// A model that fails, or answers with something that is not a list of rules, is a 503.
 	answer = `"I would rather not"`
-	e.refuse(http.MethodPost, "/api/rules/compose", `{"text":"Put Swiggy in Food"}`, http.StatusBadGateway, "model_error", "")
+	e.refuse(http.MethodPost, "/api/rules/compose", `{"text":"Put Swiggy in Food"}`, statusUpstream, "model_error", "")
 	e.gen = nil
 	e.refuse(http.MethodPost, "/api/rules/1/compose", `{"text":"x"}`, http.StatusConflict, "no_composer_model", "")
 }
@@ -465,11 +465,11 @@ func TestRuleTester(t *testing.T) {
 	} {
 		e.refuse(http.MethodPost, "/api/rules/test", body, http.StatusBadRequest, want[1], want[2])
 	}
-	// A model that fails ends the test with a 502, not a half result.
+	// A model that fails ends the test with a 503, not a half result.
 	e.decider.DecideFunc = func(models.DecideRequest) (models.Decision, models.Usage, error) {
 		return models.Decision{}, models.Usage{}, &models.StatusError{Provider: "fake", Code: 503}
 	}
-	e.refuse(http.MethodPost, "/api/rules/test", `{"account_id":1,"limit":5}`, http.StatusBadGateway, "model_error", "")
+	e.refuse(http.MethodPost, "/api/rules/test", `{"account_id":1,"limit":5}`, statusUpstream, "model_error", "")
 	// Midway through a stream there is no status left to send: the stream ends with an error event.
 	var asked atomic.Int32
 	e.decider.DecideFunc = func(req models.DecideRequest) (models.Decision, models.Usage, error) {
@@ -758,7 +758,7 @@ func TestRuleTestLogs(t *testing.T) {
 			return models.Decision{}, models.Usage{}, &models.StatusError{Provider: "fake", Code: 503}
 		}
 		defer func() { e.decider.DecideFunc = bySubject("The subject says ") }()
-		e.refuse(http.MethodPost, "/api/rules/test", `{"account_id":1,"limit":5}`, http.StatusBadGateway, "model_error", "")
+		e.refuse(http.MethodPost, "/api/rules/test", `{"account_id":1,"limit":5}`, statusUpstream, "model_error", "")
 		if f := l.find(t, "rule test failed"); f == nil || f["level"] != "WARN" || l.find(t, "rule test cancelled") != nil {
 			t.Errorf("lines = %v", l.lines(t))
 		}

@@ -321,7 +321,7 @@ func TestFailedRemovalChangesNothing(t *testing.T) {
 	w := newTwoOwners(t, false)
 	w.svc.set(errors.New("503"), nil, nil)
 	for way, out := range leavingWays {
-		if r := out(w).do(); r.status != http.StatusBadGateway || r.body.Error.Code != "sign_in_error" || r.body.Error.Message != stayed[way] {
+		if r := out(w).do(); r.status != statusUpstream || r.body.Error.Code != "sign_in_error" || r.body.Error.Message != stayed[way] {
 			t.Errorf("%s = %d %s, want %q", way, r.status, r.raw, stayed[way])
 		}
 	}
@@ -391,7 +391,7 @@ func TestUnknownOutcomeIsSettledLater(t *testing.T) {
 					if !done {
 						w.svc.fail = errors.New("503")
 					}
-					if r := out(w).do(); r.status != http.StatusBadGateway || r.body.Error.Code != "sign_in_error" || r.body.Error.Message != notSaid[way] {
+					if r := out(w).do(); r.status != statusUpstream || r.body.Error.Code != "sign_in_error" || r.body.Error.Message != notSaid[way] {
 						t.Errorf("= %d %s, want %q", r.status, r.raw, notSaid[way])
 					}
 					stuck := func() {
@@ -437,7 +437,7 @@ func TestAskingAgainFinishes(t *testing.T) {
 					if !w.svc.lost {
 						w.svc.fail = errors.New("503")
 					}
-					if r := out(w).do(); r.status != http.StatusBadGateway {
+					if r := out(w).do(); r.status != statusUpstream {
 						t.Fatalf("the first = %d %s", r.status, r.raw)
 					}
 					w.svc.fail, w.svc.lost = nil, false
@@ -537,7 +537,7 @@ func TestLongUnknownOutcomeIsReportedOnce(t *testing.T) {
 	w := newTwoOwners(t, false)
 	w.svc.fail, w.svc.mute = errors.New("503 for admin@team.test"), true
 	for _, who := range []string{"admin", "member"} {
-		w.owner.refuse(http.MethodDelete, w.path(who), "", http.StatusBadGateway, "sign_in_error", "")
+		w.owner.refuse(http.MethodDelete, w.path(who), "", statusUpstream, "sign_in_error", "")
 	}
 	log := errorsLogged(t)
 	w.job(t, store.LeavingAlertAfter-time.Second)

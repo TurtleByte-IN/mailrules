@@ -25,5 +25,5 @@ export type SummaryTestResult = components['schemas']['SummaryTestResult'];
 
 /** The summary email as the next one would be, without sending it; works without SMTP. */
 export const previewSummary = () => api<SummaryPreview>('GET', '/summary/preview');
-/** Sends a summary of the last day now; 409 without SMTP, 502 when the mail server refused it. */
+/** Sends a summary of the last day now; 409 without SMTP, 503 when the mail server refused it. */
 export const sendTestSummary = () => api<SummaryTestResult>('POST', '/summary/test');

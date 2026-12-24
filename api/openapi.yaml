@@ -206,7 +206,7 @@ paths:
         case and surrounding spaces); another one is 400 `invalid_input` at `email` and changes
         nothing. When the sign-in module can delete people at its sign-in service
         (`ext.Module.DeleteIdentity`), the service deletes them first: when it fails and
-        still has them, the answer is 502 `sign_in_error` and nothing is deleted. When it fails
+        still has them, the answer is 503 `sign_in_error` and nothing is deleted. When it fails
         without saying whether it has, the answer is the same with a message that says so, and
         the daemon finishes the deletion by itself should the service later say that they are gone. That a team keeps an owner (409
         `last_owner`) is decided before the service is asked, not counting an owner who is
@@ -236,7 +236,7 @@ paths:
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '404': { $ref: '#/components/responses/NotAvailable' } # not_available: this build cannot delete accounts, or the user was not made by the sign-in service
         '409': { $ref: '#/components/responses/Conflict' } # last_owner: the person is the only Owner of a team with other members; they make someone else an Owner first
-        '502': { $ref: '#/components/responses/Upstream' } # sign_in_error: the sign-in service did not delete the person, or did not say; nothing was deleted
+        '503': { $ref: '#/components/responses/Upstream' } # sign_in_error: the sign-in service did not delete the person, or did not say; nothing was deleted
   /api/auth/me:
     get:
       tags: [Auth]
@@ -490,7 +490,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' } # no_composer_model, anthropic_workspace_needed
-        '502': { $ref: '#/components/responses/Upstream' } # model_error
+        '503': { $ref: '#/components/responses/Upstream' } # model_error
   /api/rules/batch:
     post:
       tags: [Rules]
@@ -525,7 +525,7 @@ paths:
         '400': { $ref: '#/components/responses/Invalid' } # rule_invalid (path: rules[0].conditions.all[0].op | rules[0].model | rules[0].new_folders[0] | rules[1].name for a name used twice or already saved), invalid_input (path: rules | rules[0] for a field of the wrong type or an unknown one | rules[0].account_id), invalid_json
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '502': { $ref: '#/components/responses/Upstream' } # mailbox_error: a folder could not be created; nothing was saved
+        '503': { $ref: '#/components/responses/Upstream' } # mailbox_error: a folder could not be created; nothing was saved
   /api/rules/reorder:
     post:
       tags: [Rules]
@@ -599,7 +599,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' } # account_offline, no_composer_model, anthropic_workspace_needed
-        '502': { $ref: '#/components/responses/Upstream' } # model_error, mailbox_error
+        '503': { $ref: '#/components/responses/Upstream' } # model_error, mailbox_error
   /api/rules/suggest:
     post:
       tags: [Rules]
@@ -665,7 +665,7 @@ paths:
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '404': { $ref: '#/components/responses/NotAvailable' } # not_available: this build has no suggest module
         '409': { $ref: '#/components/responses/Conflict' } # account_offline, no_composer_model, anthropic_workspace_needed
-        '502': { $ref: '#/components/responses/Upstream' } # model_error, mailbox_error
+        '503': { $ref: '#/components/responses/Upstream' } # model_error, mailbox_error
   /api/rules/export:
     get:
       tags: [Rules]
@@ -816,7 +816,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' } # no_composer_model, anthropic_workspace_needed
-        '502': { $ref: '#/components/responses/Upstream' } # model_error
+        '503': { $ref: '#/components/responses/Upstream' } # model_error
   /api/rules/{id}/undo:
     parameters:
       - { $ref: '#/components/parameters/Id' }
@@ -947,7 +947,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '409': { $ref: '#/components/responses/Conflict' } # no_unsubscribe_link: the address's mail offers no one-click link
-        '502': { $ref: '#/components/responses/Upstream' } # unsubscribe_failed: a site did not answer 2xx, did not answer, or its link leads to a private network; the message names its host. Mailboxes that were unsubscribed stay so; asking again tries the others
+        '503': { $ref: '#/components/responses/Upstream' } # unsubscribe_failed: a site did not answer 2xx, did not answer, or its link leads to a private network; the message names its host. Mailboxes that were unsubscribed stay so; asking again tries the others
   /api/activity:
     get:
       tags: [Activity]
@@ -1096,7 +1096,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' } # message_gone, account_offline
         '422': { $ref: '#/components/responses/Unprocessable' } # no_special_folder, domain_too_broad (path: always_for)
-        '502': { $ref: '#/components/responses/Upstream' } # mailbox_error
+        '503': { $ref: '#/components/responses/Upstream' } # mailbox_error
   /api/messages/{id}/undo:
     parameters:
       - { $ref: '#/components/parameters/Id' }
@@ -1125,7 +1125,7 @@ paths:
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' } # message_gone, account_offline, too_old: nothing could be undone
-        '502': { $ref: '#/components/responses/Upstream' } # mailbox_error: nothing could be undone
+        '503': { $ref: '#/components/responses/Upstream' } # mailbox_error: nothing could be undone
   /api/review:
     get:
       tags: [Review]
@@ -1187,7 +1187,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' } # not_in_review, message_gone, account_offline
         '422': { $ref: '#/components/responses/Unprocessable' } # no_special_folder, domain_too_broad (path: always_for)
-        '502': { $ref: '#/components/responses/Upstream' } # mailbox_error
+        '503': { $ref: '#/components/responses/Upstream' } # mailbox_error
   /api/actions/undo:
     parameters:
       - { $ref: '#/components/parameters/Since' }
@@ -1227,7 +1227,7 @@ paths:
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' } # message_gone (the action stays done), account_offline, too_old (done more than 30 days ago)
-        '502': { $ref: '#/components/responses/Upstream' } # mailbox_error
+        '503': { $ref: '#/components/responses/Upstream' } # mailbox_error
   /api/batches:
     get:
       tags: [Cleanup]
@@ -1340,7 +1340,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '409': { $ref: '#/components/responses/Conflict' } # account_offline
-        '502': { $ref: '#/components/responses/Upstream' } # mailbox_error
+        '503': { $ref: '#/components/responses/Upstream' } # mailbox_error
     get:
       tags: [Cleanup]
       operationId: getCleanupCheck
@@ -1462,7 +1462,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '409': { $ref: '#/components/responses/Conflict' } # preview_stale (the check is gone or the rules changed), check_not_ready (both with path runs[i].check_id for runs), account_offline, cleanup_running
-        '502': { $ref: '#/components/responses/Upstream' } # mailbox_error
+        '503': { $ref: '#/components/responses/Upstream' } # mailbox_error
   /api/templates:
     get:
       tags: [Templates]
@@ -1865,7 +1865,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/CsrfFailed' }
         '409': { $ref: '#/components/responses/Conflict' } # smtp_not_configured (path summary.enabled)
-        '502': { $ref: '#/components/responses/Upstream' } # send_failed: the mail server could not be reached or refused it; self-host's message quotes the server's reason, the hosted build's says only that it could not be sent (the reason goes to the operator's log)
+        '503': { $ref: '#/components/responses/Upstream' } # send_failed: the mail server could not be reached or refused it; self-host's message quotes the server's reason, the hosted build's says only that it could not be sent (the reason goes to the operator's log)
   /api/notifications:
     get:
       tags: [Settings]
@@ -2008,7 +2008,7 @@ paths:
       summary: Remove a member from the team
       description: |
         The sign-in service takes them out of the team's organisation first; when it does not,
-        nothing is removed (502 `sign_in_error`). When it fails without saying whether it has,
+        nothing is removed (503 `sign_in_error`). When it fails without saying whether it has,
         the answer is the same with a message that says so, and the daemon finishes the removal by itself should the service
         later say that they are gone; until it has said, they count as gone in what is decided
         about the team. Before it is asked the daemon decides whether
@@ -2034,7 +2034,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' } # remove_self, not_removable
-        '502': { $ref: '#/components/responses/Upstream' } # sign_in_error
+        '503': { $ref: '#/components/responses/Upstream' } # sign_in_error
   /api/invitations:
     get:
       tags: [Team]
@@ -2064,7 +2064,7 @@ paths:
       summary: Invite a person by email
       description: |
         The daemon keeps the invitation, which takes a seat, then the module has the sign-in
-        service send it; when that fails the invitation is withdrawn (502 `invite_failed`).
+        service send it; when that fails the invitation is withdrawn (503 `invite_failed`).
         The caller's role is read again as it is kept: someone who has lost it, or whose own
         removal is under way, invites nobody (403 `role_required`).
         Once the person accepts and signs in under the team's organisation, they join with
@@ -2073,7 +2073,7 @@ paths:
         the daemon first has the billing service agree to the seats the team then needs, a
         missing one added at once and charged for the rest of the period, and keeps the
         invitation only once it agrees, or when it does not answer and the seats it last
-        agreed to are enough (502 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when a renewal is unpaid or the payment for the seat is declined; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
+        agreed to are enough (503 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when a renewal is unpaid or the payment for the seat is declined; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
         the plan sells (`seats.max`), and on any other plan, it is refused (409 `seat_limit`,
         the message says what to do). Refused for a member (409 `already_member`), for an address with a MailRules account of its own in any team
         (409 `has_account`, at `email`: that person must delete their own account first) and
@@ -2105,7 +2105,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotAvailable' }
         '409': { $ref: '#/components/responses/Conflict' } # seat_limit, payment_due, already_member, has_account (path: email), already_invited
-        '502': { $ref: '#/components/responses/Upstream' } # billing_error: no seat was added; invite_failed
+        '503': { $ref: '#/components/responses/Upstream' } # billing_error: no seat was added; invite_failed
   /api/invitations/{id}:
     parameters:
       - { $ref: '#/components/parameters/Id' }
@@ -2184,7 +2184,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' } # role_required; plan_required
         '404': { $ref: '#/components/responses/NotAvailable' }
-        '502': { $ref: '#/components/responses/Upstream' } # sign_in_error
+        '503': { $ref: '#/components/responses/Upstream' } # sign_in_error
   /api/company-sign-in/portal:
     post:
       tags: [Team]
@@ -2223,7 +2223,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' } # role_required; plan_required
         '404': { $ref: '#/components/responses/NotAvailable' }
-        '502': { $ref: '#/components/responses/Upstream' } # sign_in_error
+        '503': { $ref: '#/components/responses/Upstream' } # sign_in_error
   /api/events:
     get:
       tags: [Live]
@@ -2415,7 +2415,11 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorBody' }
     Upstream:
-      description: A mail server, model provider or sign-in service failed; `code` says which
+      description: |
+        A service behind MailRules failed: a mail server, a model provider, the sign-in or the
+        billing service, a site; `code` says which and `message` is for the person. Never a 502 or
+        504: Cloudflare, in front of the hosted build, probably replaces the body of those with a
+        page of its own.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorBody' }

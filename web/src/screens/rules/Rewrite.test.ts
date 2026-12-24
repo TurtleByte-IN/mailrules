@@ -156,7 +156,7 @@ it('says the Claude workspace is needed and links to Settings', async () => {
 });
 
 it("shows the daemon's message when the model fails", async () => {
-  await open({ 'POST /api/rules/7/compose': [502, { error: { code: 'model_error', message: 'The model could not be reached. Try again.' } }] });
+  await open({ 'POST /api/rules/7/compose': [503, { error: { code: 'model_error', message: 'The model could not be reached. Try again.' } }] });
   await vi.waitFor(() => expect(toast.text).toBe('The model could not be reached. Try again.'));
   expect(screen.queryByRole('region', { name: 'New draft' })).toBeNull();
 });

@@ -86,7 +86,7 @@ export async function stream<T, P>(path: string, body: unknown, onProgress: ((p:
   let buffer = '';
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) throw new ApiError(502, 'stream_ended', ended);
+    if (done) throw new ApiError(503, 'stream_ended', ended);
     buffer += decoder.decode(value, { stream: true });
     for (let end; (end = buffer.indexOf('\n\n')) >= 0; buffer = buffer.slice(end + 2)) {
       const frame = buffer.slice(0, end);
@@ -96,7 +96,7 @@ export async function stream<T, P>(path: string, body: unknown, onProgress: ((p:
       if (event === 'progress') onProgress?.(JSON.parse(data!));
       if (event === 'error') {
         const { error }: { error: { code: string; message: string; path?: string } } = JSON.parse(data!);
-        throw new ApiError(502, error.code, error.message, error.path);
+        throw new ApiError(503, error.code, error.message, error.path);
       }
     }
   }
