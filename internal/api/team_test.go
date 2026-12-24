@@ -464,7 +464,7 @@ func TestReturningMemberFindsNoPlace(t *testing.T) {
 	if a := back.call(http.MethodGet, theirs, "", http.StatusOK)["account"].(map[string]any); a["status"] != worker.StatusAuthFailed {
 		t.Errorf("their mailbox once back = %v, want it there and stopped", a)
 	}
-	logins := o.logins.Load()
+	starts := o.starts.Load() // not logins: those of the Owner's mailboxes may still come (MAI-426)
 	r := back.do(http.MethodPatch, theirs, `{"password":"app-password-5678","label":"Renamed"}`)
 	if want := "This mailbox stays stopped: your plan allows 6 mailboxes, and 6 others are connected. Ask an Owner of your team for more room."; r.status != http.StatusConflict ||
 		r.body.Error.Code != "mailbox_limit" || r.body.Error.Path != "password" || r.body.Error.Message != want {
@@ -473,8 +473,8 @@ func TestReturningMemberFindsNoPlace(t *testing.T) {
 	if a := back.call(http.MethodGet, theirs, "", http.StatusOK)["account"].(map[string]any); a["status"] != worker.StatusAuthFailed || a["label"] == "Renamed" {
 		t.Errorf("after the refusal = %v, want nothing changed", a)
 	}
-	if n := o.logins.Load(); n != logins {
-		t.Errorf("%d logins for a refused password", n-logins)
+	if n := o.starts.Load(); n != starts {
+		t.Errorf("%d mailboxes started, which log in, for a refused password", n-starts)
 	}
 	o.call(http.MethodDelete, mine[0], "", http.StatusNoContent)
 	back.call(http.MethodPatch, theirs, `{"password":"app-password-5678"}`, http.StatusOK)

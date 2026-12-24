@@ -552,9 +552,10 @@ func (s *Store) joinRole(ctx context.Context, tx *txn, tenantID int64, id Identi
 	return role, how, nil
 }
 
-// retainInvitations deletes the tenant's invitations that expired; the seats they held are
-// checked for (queueSeatCheck).
-func (s *Store) retainInvitations(ctx context.Context, tenantID, now int64) error {
+// ExpireInvitations deletes the tenant's invitations that expired; the seats they held are
+// checked for (queueSeatCheck). Retain does it every hour, and an Owner's change of plan first of
+// all, so that seats kept in it are not lowered for an invitation that expired before (MAI-420).
+func (s *Store) ExpireInvitations(ctx context.Context, tenantID, now int64) error {
 	return s.change(ctx, tenantID, "delete expired invitations", func(ctx context.Context, tx *txn) error {
 		res, err := tx.ExecContext(ctx, `DELETE FROM invitations WHERE tenant_id = ? AND expires_at <= ?`, tenantID, now)
 		if err != nil {
