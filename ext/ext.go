@@ -77,7 +77,8 @@ type Module struct {
 	// gets a new, empty user, never their data) and ends the request's session, so the
 	// service's own deletion notice calling ForgetIdentity afterwards changes nothing.
 	// Without it, Delete my account deletes only the MailRules account and the person's
-	// login at the sign-in service stays. It needs SignIn.
+	// login at the sign-in service stays. It needs SignIn. ctx ends after 2 minutes, not when
+	// the browser goes away.
 	DeleteIdentity func(ctx context.Context, provider, subject string) error
 	// Mailboxes, when set, connects mailboxes of some providers with one-click sign-in: the
 	// person signs in to the provider (OAuth) instead of pasting an app password, and the
@@ -725,8 +726,11 @@ type Team struct {
 	Revoke func(ctx context.Context, inv Invitation) error
 	// RemoveMember removes the person from the tenant's organisation at the service (id.Tenant
 	// is the organisation's id there), so they cannot sign in to the team again. The daemon
-	// calls it before it removes them; when it fails, nothing is removed (502
-	// sign_in_error). On success the daemon removes them as Host.ForgetIdentity does: their
+	// calls it before it removes them, and only once it has decided that the removal may
+	// happen; when it fails, nothing is removed (502 sign_in_error). It may be called again
+	// for someone the service let go of already, which is not an error: the daemon stopped
+	// before it removed them, or the answer was lost. ctx ends after 2 minutes, not when the
+	// browser goes away. On success the daemon removes them as Host.ForgetIdentity does: their
 	// sessions end, their mailboxes go with them, the team keeps the rest. Unlike a person
 	// the service deleted, they never get their data back: the same identity signing in
 	// again under another organisation gets a new account of its own, and under the team's

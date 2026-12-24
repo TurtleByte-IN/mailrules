@@ -115,6 +115,8 @@ func (s *Store) ForgetIdentity(ctx context.Context, provider, subject string, no
 // ErrTenantMismatch. The tenant remembers the identity was removed (removed_identities), so
 // signing in under its organisation again joins it only with a new invitation
 // (SignInIdentity). Their old user's data goes on the team's schedule, ForgetDays later.
+// Whether the person asking may remove them was decided by StartRemoval, before the sign-in
+// service was asked; it is not asked again here, where the service has let go of them.
 func (s *Store) RemoveMember(ctx context.Context, provider, subject string, now int64) (Forget, error) {
 	return s.forget(ctx, provider, subject, now, forgetRemoved)
 }
@@ -125,7 +127,8 @@ func (s *Store) RemoveMember(ctx context.Context, provider, subject string, now 
 // user. When they are their tenant's only member, the tenant lets go of the sign-in
 // service's organisation too, so that user gets a new tenant instead of joining the old
 // data's. The old data is removed after ForgetDays all the same, and the service's own
-// deletion notice for the identity afterwards reaches nobody.
+// deletion notice for the identity afterwards reaches nobody. That a team keeps an owner was
+// decided by StartLeaving, before the sign-in service was asked.
 func (s *Store) DeleteOwnAccount(ctx context.Context, provider, subject string, now int64) (Forget, error) {
 	return s.forget(ctx, provider, subject, now, forgetOwn)
 }
@@ -217,6 +220,9 @@ func (s *Store) forget(ctx context.Context, provider, subject string, now int64,
 		`INSERT INTO forgotten (user_id, forgotten_at, remove_at) VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING`,
 		out.UserID, now, now+ForgetDays*day); err != nil {
 		return Forget{}, fmt.Errorf("forget identity: schedule removal: %w", err)
+	}
+	if err := left(ctx, tx, out.TenantID, out.UserID); err != nil {
+		return Forget{}, fmt.Errorf("forget identity: %w", err)
 	}
 	// A member who leaves a team that stays frees their seat.
 	if !again && !alone {
