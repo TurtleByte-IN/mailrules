@@ -312,8 +312,12 @@ func (s *server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.letGo(r.Context(), leaving, func(ctx context.Context) error {
 		return s.team().RemoveMember(ctx, me.TenantID, ext.Identity{Provider: id.Provider, Subject: id.Subject, Email: m.Email, Tenant: org})
 	}); err != nil {
-		slog.ErrorContext(r.Context(), "the sign-in service did not remove a member; nothing was removed", "user_id", m.UserID, "error", err.Error())
-		writeError(w, http.StatusBadGateway, "sign_in_error", "The sign-in service could not remove this member, so nothing was removed. Try again in a few minutes.", "")
+		slog.ErrorContext(r.Context(), "the sign-in service did not remove a member; nothing was removed here", "user_id", m.UserID, "error", err.Error())
+		msg := "The sign-in service could not remove this member, so nothing was removed. Try again in a few minutes."
+		if errors.Is(err, errNotSaid) {
+			msg = "The sign-in service did not confirm the removal. MailRules keeps checking and finishes it if it went through. If this member is still listed later, remove them again."
+		}
+		writeError(w, http.StatusBadGateway, "sign_in_error", msg, "")
 		return
 	}
 	// Finish here even if the browser goes away: the service has removed them already.

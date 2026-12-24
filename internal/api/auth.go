@@ -445,8 +445,12 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		if err := s.letGo(r.Context(), leaving, func(ctx context.Context) error {
 			return del(ctx, ext.Identity{Provider: id.Provider, Subject: id.Subject, Email: u.Email, Tenant: org})
 		}); err != nil {
-			slog.ErrorContext(r.Context(), "the sign-in service did not delete an account; nothing was deleted", "user_id", u.ID, "error", err.Error())
-			writeError(w, http.StatusBadGateway, "sign_in_error", "The sign-in service could not delete your account, so nothing was deleted. Try again in a few minutes.", "")
+			slog.ErrorContext(r.Context(), "the sign-in service did not delete an account; nothing was deleted here", "user_id", u.ID, "error", err.Error())
+			msg := "The sign-in service could not delete your account, so nothing was deleted. Try again in a few minutes."
+			if errors.Is(err, errNotSaid) {
+				msg = "The sign-in service did not confirm the deletion. MailRules keeps checking and finishes it if it went through. If your account still works later, delete it again."
+			}
+			writeError(w, http.StatusBadGateway, "sign_in_error", msg, "")
 			return
 		}
 	}

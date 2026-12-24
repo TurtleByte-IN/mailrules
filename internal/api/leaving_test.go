@@ -315,8 +315,11 @@ var both = map[string]string{"owner": store.RoleOwner, "admin": store.RoleOwner,
 func TestFailedRemovalChangesNothing(t *testing.T) {
 	w := newTwoOwners(t, false)
 	w.svc.set(errors.New("503"), nil, nil)
-	w.owner.refuse(http.MethodDelete, w.path("admin"), "", http.StatusBadGateway, "sign_in_error", "")
-	w.admin.refuse(http.MethodPost, deletePath, `{"email":"admin@team.test"}`, http.StatusBadGateway, "sign_in_error", "")
+	for way, out := range leavingWays {
+		if r := out(w).do(); r.status != http.StatusBadGateway || r.body.Error.Code != "sign_in_error" || r.body.Error.Message != stayed[way] {
+			t.Errorf("%s = %d %s, want %q", way, r.status, r.raw, stayed[way])
+		}
+	}
 	w.people(t, both)
 	w.svc.set(nil, nil, nil)
 	w.job(t, settleAfter-time.Second)
@@ -335,6 +338,19 @@ var leavingWays = map[string]func(w twoOwners) ask{
 		return ask{w.admin, http.MethodPost, deletePath, `{"email":"admin@team.test"}`}
 	},
 }
+
+// What the person asking reads: stayed when the service said that the person is still there,
+// notSaid when it could not say.
+var (
+	stayed = map[string]string{
+		"removed":               "The sign-in service could not remove this member, so nothing was removed. Try again in a few minutes.",
+		"deletes their account": "The sign-in service could not delete your account, so nothing was deleted. Try again in a few minutes.",
+	}
+	notSaid = map[string]string{
+		"removed":               "The sign-in service did not confirm the removal. MailRules keeps checking and finishes it if it went through. If this member is still listed later, remove them again.",
+		"deletes their account": "The sign-in service did not confirm the deletion. MailRules keeps checking and finishes it if it went through. If your account still works later, delete it again.",
+	}
+)
 
 // The sign-in service lets go of a person but its answer is lost: it is asked, and the
 // request goes on as if it had answered. A deletion is then asked for once more, for what it
@@ -370,8 +386,8 @@ func TestUnknownOutcomeIsSettledLater(t *testing.T) {
 					if !done {
 						w.svc.fail = errors.New("503")
 					}
-					if r := out(w).do(); r.status != http.StatusBadGateway || r.body.Error.Code != "sign_in_error" {
-						t.Errorf("= %d %s", r.status, r.raw)
+					if r := out(w).do(); r.status != http.StatusBadGateway || r.body.Error.Code != "sign_in_error" || r.body.Error.Message != notSaid[way] {
+						t.Errorf("= %d %s, want %q", r.status, r.raw, notSaid[way])
 					}
 					stuck := func() {
 						t.Helper()

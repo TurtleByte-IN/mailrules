@@ -95,8 +95,8 @@ export interface paths {
          *     nothing. When the sign-in module can delete people at its sign-in service
          *     (`ext.Module.DeleteIdentity`), the service deletes them first: when it fails and
          *     still has them, the answer is 502 `sign_in_error` and nothing is deleted. When it fails
-         *     without saying whether it has, the answer is the same, and the daemon finishes the
-         *     deletion by itself should the service later say that they are gone. That a team keeps an owner (409
+         *     without saying whether it has, the answer is the same with a message that says so, and
+         *     the daemon finishes the deletion by itself should the service later say that they are gone. That a team keeps an owner (409
          *     `last_owner`) is decided before the service is asked, not counting an owner who is
          *     being removed or deleting their own account at that moment. Without
          *     `DeleteIdentity`, their login at the service stays and only their MailRules account is
@@ -1677,7 +1677,7 @@ export interface paths {
          * Remove a member from the team
          * @description The sign-in service takes them out of the team's organisation first; when it does not,
          *     nothing is removed (502 `sign_in_error`). When it fails without saying whether it has,
-         *     the answer is the same, and the daemon finishes the removal by itself should the service
+         *     the answer is the same with a message that says so, and the daemon finishes the removal by itself should the service
          *     later say that they are gone; until it has said, they count as gone in what is decided
          *     about the team. Before it is asked the daemon decides whether
          *     the removal may happen, by the role the caller has at that moment, and that holds until

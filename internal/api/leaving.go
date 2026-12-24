@@ -27,11 +27,15 @@ const (
 	leavingEvery = time.Minute
 )
 
+// errNotSaid is a removal whose outcome the sign-in service could not say: it may have
+// happened, and LeavingJob goes on asking.
+var errNotSaid = errors.New("the sign-in service could not say what became of it")
+
 // letGo has the sign-in service let go of a person marked as leaving, with ask. A call that
 // fails may have done it all the same (its answer was lost), so the service is then asked: nil
 // means that the person is gone there and is to be forgotten here (finishLeaving). On an error
-// they stay, marked, until the service says what became of it (LeavingJob). It goes on when
-// the browser goes away.
+// they stay, marked, until the service says what became of it (LeavingJob); it is errNotSaid
+// when the service could not say so yet. It goes on when the browser goes away.
 func (s *server) letGo(ctx context.Context, l store.Leaving, ask func(ctx context.Context) error) error {
 	ctx = context.WithoutCancel(ctx)
 	asking, cancel := context.WithTimeout(ctx, letGoTimeout)
@@ -47,6 +51,7 @@ func (s *server) letGo(ctx context.Context, l store.Leaving, ask func(ctx contex
 	}
 	if gerr != nil {
 		slog.WarnContext(ctx, "the sign-in service could not say whether it let go of a person; it is asked again", "user_id", l.UserID, "error", gerr.Error())
+		err = fmt.Errorf("%w: %w", errNotSaid, err)
 	}
 	if serr := s.store.AskLeavingAt(ctx, l, s.now().Add(settleAfter).Unix()); serr != nil { // it is asked after store.LeavingFor
 		slog.ErrorContext(ctx, "could not note when to ask about a person who is leaving", "error", serr.Error())
