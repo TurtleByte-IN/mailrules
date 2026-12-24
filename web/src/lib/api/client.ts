@@ -45,16 +45,22 @@ function csrfToken(): string {
 
 /**
  * One request to the daemon with the CSRF header; resolves with the response when it is 2xx
- * and throws ApiError otherwise. For bodies that are not JSON (YAML, a stream); JSON calls use api().
+ * and throws ApiError otherwise (status 0, `no_answer`, when no response came). For bodies that are not JSON (YAML, a stream); JSON calls use api().
  */
 export async function request(method: string, path: string, headers: Record<string, string> = {}, body?: BodyInit): Promise<Response> {
   if (method !== 'GET') headers['X-CSRF-Token'] = csrfToken();
-  const res = await fetch('/api' + path, { method, headers, credentials: 'same-origin', body });
+  // fetch rejects only when no response came: the server is down, or the network is.
+  const res = await fetch('/api' + path, { method, headers, credentials: 'same-origin', body }).catch(() => {
+    throw new ApiError(0, 'no_answer', 'The daemon did not answer.');
+  });
   if (res.ok) return res;
 
   const err = (await res.json().catch(() => null))?.error;
   if (res.status === 401) onUnauthorized(err?.code ?? 'unauthenticated', err?.sign_in || undefined);
-  throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? res.statusText, err?.path, err?.cert);
+  // Without the daemon's own error body, a proxy in front of it answered: Cloudflare, before the
+  // hosted build, replaces the body of a 502 or 504 with its own page. HTTP/2 has no status text.
+  const message = err?.message ?? `Something went wrong on the way to MailRules (error ${res.status}). Try again in a few minutes.`;
+  throw new ApiError(res.status, err?.code ?? 'http_error', message, err?.path, err?.cert);
 }
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {

@@ -486,10 +486,30 @@ func (s *server) downgradeRefused(w http.ResponseWriter, r *http.Request, c choi
 	return true
 }
 
-// billingFailed answers 502 billing_error for a failure of the module or its service.
-func billingFailed(w http.ResponseWriter, r *http.Request, what string, err error) {
-	slog.ErrorContext(r.Context(), "billing failed", "what", what, "error", err.Error())
-	writeError(w, http.StatusBadGateway, "billing_error", "The billing service could not be reached. Try again in a minute.", "")
+// statusBillingFailed is the status of billingFailed's billing_error. It is not 502 or 504: Cloudflare,
+// in front of the hosted build, replaces the body of those with a page of its own, so the
+// message never reached the browser (MAI-299).
+const statusBillingFailed = http.StatusServiceUnavailable
+
+// changeFailed is what billingFailed says of a change that did not go through. It may have:
+// the service can fail to answer after it made the change, and asking again is safe.
+const changeFailed = "The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing."
+
+// billingFailed answers for an error of the billing module: 409 cancellation_scheduled or
+// payment_due, with the reason, for a change refused while the subscription stands as it does,
+// else 503 billing_error with message.
+func billingFailed(w http.ResponseWriter, r *http.Request, what, message string, err error) {
+	switch {
+	case errors.Is(err, ext.ErrCancellationScheduled):
+		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
+		writeError(w, http.StatusConflict, "cancellation_scheduled", "You cancelled this plan, so it can't move to a cheaper plan or fewer seats before it ends. Choose the smaller plan once it has ended, or write to support@mailrules.app to undo the cancellation first.", "")
+	case errors.Is(err, ext.ErrPaymentDue):
+		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
+		writeError(w, http.StatusConflict, "payment_due", "Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again.", "")
+	default:
+		slog.ErrorContext(r.Context(), "billing failed", "what", what, "error", err.Error())
+		writeError(w, statusBillingFailed, "billing_error", message, "")
+	}
 }
 
 func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
@@ -511,7 +531,7 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 	who := user(r)
 	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Email: who.Email, Plan: c.plan, Interval: c.interval, Seats: c.seats})
 	if err != nil {
-		billingFailed(w, r, "checkout", err)
+		billingFailed(w, r, "checkout", "Checkout could not start. Try again later, or write to support@mailrules.app if it keeps failing.", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"checkout": json.RawMessage(checkout), "script": s.billing().Script})
@@ -540,7 +560,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	// The add-on stays on a Team subscription that keeps the Team plan and goes with any other.
 	if err := s.billing().ChangePlan(r.Context(), ext.PlanChange{TenantID: viewer(r).TenantID, Record: p.Record, Plan: c.plan,
 		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam}); err != nil {
-		billingFailed(w, r, "change plan", err)
+		billingFailed(w, r, "change plan", changeFailed, err)
 		return
 	}
 	s.writePlan(w, r, http.StatusAccepted, p, true)
@@ -557,7 +577,7 @@ func (s *server) handlePlanPortal(w http.ResponseWriter, r *http.Request) {
 	}
 	url, err := s.billing().Portal(r.Context(), viewer(r).TenantID, p.Record)
 	if err != nil {
-		billingFailed(w, r, "portal", err)
+		billingFailed(w, r, "portal", "Manage billing could not be opened. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"url": url})

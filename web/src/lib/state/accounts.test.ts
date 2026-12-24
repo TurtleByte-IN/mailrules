@@ -65,7 +65,7 @@ describe('load', () => {
   it('reports a daemon that cannot be reached', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
     await load();
-    expect(accounts.error).toBe('Failed to fetch');
+    expect(accounts.error).toBe('The daemon did not answer.');
   });
 });
 
@@ -99,7 +99,7 @@ it.each<[string, () => Promise<void>, string, Reply, string]>([
   ['reconnect of a paused mailbox', () => reconnect(1), 'POST /api/accounts/1/reconnect', [409, { error: { code: 'account_paused', message: 'This account is paused. Resume it first.' } }], 'This account is paused. Resume it first.'],
   ['remove of a mailbox that is gone', () => remove(1), 'DELETE /api/accounts/1', [404, { error: { code: 'not_found', message: 'No such account.' } }], 'No such account.'],
   ['test of a mailbox that refuses the stored login', () => test(1), 'POST /api/accounts/1/test', [422, { error: { code: 'auth_failed', message: 'The mail server refused the sign-in.' } }], 'The mail server refused the sign-in.'],
-  ['pause with no answer', () => setPaused(1, true), 'PATCH /api/accounts/1', [502], 'The daemon did not answer.'],
+  ['pause answered by a proxy', () => setPaused(1, true), 'PATCH /api/accounts/1', [502], 'Something went wrong on the way to MailRules (error 502). Try again in a few minutes.'],
 ])('a failed %s shows the daemon message and changes nothing', async (_name, run, route, reply, said) => {
   serve({ [route]: reply });
   await run();

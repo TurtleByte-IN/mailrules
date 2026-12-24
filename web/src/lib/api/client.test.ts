@@ -37,12 +37,19 @@ describe('api', () => {
 
   it.each([
     ['API error body', 422, { error: { code: 'rule_invalid', message: 'bad op', path: 'conditions.all[0].op' } }, 'rule_invalid', 'bad op', 'conditions.all[0].op'],
-    ['non-JSON body', 502, undefined, 'http_error', '', undefined],
+    ['non-JSON body', 502, undefined, 'http_error', 'Something went wrong on the way to MailRules (error 502). Try again in a few minutes.', undefined],
   ])('maps %s to ApiError', async (_name, status, body, code, message, path) => {
     respond(status, body);
     const err = await api('GET', '/x').catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ status, code, message, path });
+  });
+
+  it('says so when no response came', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    const err = await api('GET', '/x').catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 0, code: 'no_answer', message: 'The daemon did not answer.' });
   });
 
   it('calls the unauthorized handler on 401', async () => {

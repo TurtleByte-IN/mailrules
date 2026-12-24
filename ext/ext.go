@@ -479,13 +479,18 @@ type Billing struct {
 	// fewer seats, than the tenant has before it calls this. The new plan is what the module
 	// then reports with Host.SetPlan; ChangePlan's success alone changes nothing.
 	//
-	// For a plan sold by the seat the daemon also calls it on its own, with the tenant's
-	// plan and interval and only c.Seats changed (MAI-247): before it keeps an invitation
-	// past the paid seats, for the seats the team then needs, never above MaxSeats (an error
-	// refuses the invitation), and after a seat is freed, for the seats the team uses, never
+	// For a plan sold by the seat the daemon also calls it on its own, for the seats alone
+	// (MAI-247), with c.SeatsOnly set: SeatsAdded before it keeps an invitation past the paid
+	// seats, for the seats the team then needs, never above MaxSeats (an error refuses the
+	// invitation), and SeatsFreed after a seat is freed, for the seats the team uses, never
 	// below MinSeats, again until it succeeds. It may ask for the number of seats the
 	// subscription has already, for one not yet reported with Host.SetPlan: that must
 	// succeed and change nothing.
+	//
+	// A change the billing service refuses for as long as the subscription stands as it does
+	// is ErrCancellationScheduled or ErrPaymentDue, wrapped or not: the Owner is told that
+	// reason, and a freed seat is not asked about again until the module reports the
+	// subscription active (Host.SetPlan). Any other error is a failure that may pass.
 	ChangePlan func(ctx context.Context, c PlanChange) error
 	// CompanySignIn adds the company sign-in add-on to a subscribed Team tenant's
 	// subscription, or removes it, at once, as a second item billed at c.Interval (the
@@ -606,7 +611,32 @@ type PlanChange struct {
 	// Interval: true only for the Team plan of a tenant that has it (Plan.CompanySignInAddOn).
 	// False on a move to another plan, which drops it.
 	CompanySignIn bool
+	// SeatsOnly, when set, changes the number of seats and nothing else. The subscription
+	// keeps the plan, interval and add-on it has at the billing service, which may be newer
+	// than Plan, Interval and CompanySignIn here: those are the ones last reported, and the
+	// Owner may have changed them since (MAI-386). Empty for a change an Owner asked for.
+	SeatsOnly SeatChange
 }
+
+// SeatChange is a change of seats the daemon asks for on its own (PlanChange.SeatsOnly).
+type SeatChange string
+
+const (
+	// SeatsAdded raises the seats to PlanChange.Seats, for an invitation. A subscription with
+	// that many or more is left as it is; one no longer on a plan sold by the seat is an error.
+	SeatsAdded SeatChange = "added"
+	// SeatsFreed lowers the seats to PlanChange.Seats. A subscription with that many or fewer,
+	// or no longer on a plan sold by the seat, is left as it is, with no error.
+	SeatsFreed SeatChange = "freed"
+)
+
+var (
+	// ErrCancellationScheduled is Billing.ChangePlan refusing a cheaper plan or fewer seats
+	// because the subscription is cancelled and runs to the end of its paid period.
+	ErrCancellationScheduled = errors.New("the subscription is cancelled: no cheaper plan or fewer seats before it ends")
+	// ErrPaymentDue is Billing.ChangePlan refusing a change because a renewal is unpaid.
+	ErrPaymentDue = errors.New("a payment is due: the subscription cannot be changed until it is paid")
+)
 
 // Plan is a tenant's plan as the module reports it (Host.SetPlan).
 type Plan struct {

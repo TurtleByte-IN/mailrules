@@ -106,3 +106,77 @@ func TestSeatWorker(t *testing.T) {
 		t.Errorf("waiting %+v, asked %v; want the check dropped unasked", cs, asked)
 	}
 }
+
+// A freed seat the billing module refuses for as long as the subscription stands as it does,
+// cancelled or with a payment due (MAI-375), is asked about once, then not again until the
+// module reports the subscription active or the paid period is over.
+func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
+	const paidUntil = 5_000_000
+	for _, c := range []struct {
+		name    string
+		refusal error
+		status  string // the plan's, as reported
+	}{
+		{"cancelled", ext.ErrCancellationScheduled, store.StatusCancelsAtPeriodEnd},
+		{"cancelled, not reported yet", ext.ErrCancellationScheduled, store.StatusActive},
+		{"payment due", ext.ErrPaymentDue, store.StatusPastDue},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _ := storetest.New(t)
+			u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: "owner", Email: "owner@team.test", Tenant: "org_team"}, 1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := func(p store.Plan) {
+				t.Helper()
+				if _, _, err := st.SetPlan(ctx, u.TenantID, p, 3); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan := store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: c.status, PeriodEnd: paidUntil, Record: "sub_t", Seats: 4}
+			report(plan)
+			asked, refusal := 0, c.refusal
+			billing := &ext.Billing{
+				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				ChangePlan: func(context.Context, ext.PlanChange) error {
+					asked++
+					return refusal
+				},
+			}
+			now := time.Unix(1000, 0)
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}), now: func() time.Time { return now }}
+			run := func(at int64, want int, why string) {
+				t.Helper()
+				now = time.Unix(at, 0)
+				if err := w.once(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if asked != want {
+					t.Fatalf("%s: asked %d times, want %d", why, asked, want)
+				}
+			}
+			if err := st.QueueSeatCheck(ctx, u.TenantID, 1000); err != nil {
+				t.Fatal(err)
+			}
+			run(1000, 1, "a seat was freed")
+			run(paidUntil-1, 1, "nothing changed until the paid period's last second")
+
+			// The cancellation is undone, or the payment made: the seat goes back at once.
+			refusal, plan.Status = nil, store.StatusActive
+			report(plan)
+			run(paidUntil-1, 2, "the subscription is active again")
+			run(paidUntil+1, 2, "the seat was given back")
+
+			// The plan ends instead: the check goes with it, and never lowers seats bought later.
+			refusal = c.refusal
+			if err := st.QueueSeatCheck(ctx, u.TenantID, paidUntil-1); err != nil {
+				t.Fatal(err)
+			}
+			run(paidUntil-1, 3, "another seat was freed")
+			report(store.Plan{Plan: store.PlanEnded, Record: "sub_t"})
+			report(plan)
+			run(paidUntil+1, 3, "Team was bought again")
+		})
+	}
+}

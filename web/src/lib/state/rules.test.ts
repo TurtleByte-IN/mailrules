@@ -100,7 +100,7 @@ describe('move', () => {
 
   it.each<[string, number, unknown, string]>([
     ['the daemon refuses the order', 400, refusal('invalid_input', "List every rule's id exactly once, in the new order.", 'ids'), "List every rule's id exactly once, in the new order."],
-    ['the daemon is down', 502, undefined, ''],
+    ['a proxy answers for the daemon', 502, undefined, 'Something went wrong on the way to MailRules (error 502). Try again in a few minutes.'],
   ])('puts the old order back when %s', async (_, status, body, flashed) => {
     serve({ 'POST /api/rules/reorder': [status, body] });
     const moving = move(3, 0);

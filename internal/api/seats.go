@@ -14,6 +14,8 @@ import (
 // team then needs at once, before it is kept (handleInvitationCreate), and is refused past the
 // most the plan sells; a seat freed, by a member who left or an invitation revoked, withdrawn
 // or expired, is given back by the seat worker (LowerSeats), never below the plan's least.
+// Both change the seats alone (ext.PlanChange.SeatsOnly): the plan and period are the ones the
+// subscription has at the billing service, which an Owner may have changed since the last report.
 // Joining without an invitation buys none: it is refused while every seat is taken.
 
 // perSeat returns the terms of the tenant's plan in p when the daemon may change its seats:
@@ -58,15 +60,29 @@ func seatsNeeded(b *ext.Billing, p store.PlanState, full *store.SeatLimitError) 
 	return need
 }
 
+// SeatsHeld is LowerSeats refused for as long as the subscription stands as it does: it is
+// cancelled, or a renewal is unpaid. Asking again before Until is no use, unless the module
+// reports the subscription active first (store.SetPlan makes the check due then).
+type SeatsHeld struct {
+	Until time.Time
+	Err   error
+}
+
+func (e SeatsHeld) Error() string { return e.Err.Error() }
+func (e SeatsHeld) Unwrap() error { return e.Err }
+
+// seatsHeldFor is how long a check is held when the end of the paid period is not known.
+const seatsHeldFor = 24 * time.Hour
+
 // LowerSeats is, for the seat worker, how a tenant's paid seats come down once a seat is
 // freed (store.SeatCheck): when its plan is sold by the seat, it asks the billing module for
-// the seats the tenant uses, never fewer than the plan's least, keeping the company sign-in
-// add-on as it is. It asks even when that is the number the daemon last heard of: seats
+// the seats the tenant uses, never fewer than the plan's least, and for nothing else to change
+// (ext.SeatsFreed). It asks even when that is the number the daemon last heard of: seats
 // bought for an invitation moments ago may not be reported yet (Host.SetPlan), and asking
 // for the number the subscription has already changes nothing (ext.Billing.ChangePlan), so
 // asking twice is safe. The seats are not kept up for company sign-in: fewer than it comes
-// with, and no add-on, end it once reported (companySignInAllowed). Nil in a build that
-// sells no plans.
+// with, and no add-on, end it once reported (companySignInAllowed). A refusal that stands
+// is a SeatsHeld. Nil in a build that sells no plans.
 func LowerSeats(st *store.Store, modules []ext.Module) func(ctx context.Context, tenantID int64, now time.Time) error {
 	b := billingOf(modules)
 	if b == nil {
@@ -89,7 +105,15 @@ func LowerSeats(st *store.Store, modules []ext.Module) func(ctx context.Context,
 			return err
 		}
 		target := max(minSeats(t), used)
-		return b.ChangePlan(ctx, ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan, Interval: p.Interval, Seats: target,
-			CompanySignIn: p.CompanySignInAddOn})
+		err = b.ChangePlan(ctx, ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan, Interval: p.Interval, Seats: target,
+			CompanySignIn: p.CompanySignInAddOn, SeatsOnly: ext.SeatsFreed})
+		if errors.Is(err, ext.ErrCancellationScheduled) || errors.Is(err, ext.ErrPaymentDue) {
+			until := time.Unix(p.PeriodEnd, 0)
+			if !until.After(now) {
+				until = now.Add(seatsHeldFor)
+			}
+			return SeatsHeld{Until: until, Err: err}
+		}
+		return err
 	}
 }
