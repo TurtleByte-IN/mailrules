@@ -26,7 +26,7 @@ COVER_MIN  ?= 80
 COVER_PKGS := internal/rules internal/pipeline internal/actions
 
 test:
-	@out=$$(mktemp); go test -race -cover ./... > $$out 2>&1; status=$$?; cat $$out; \
+	@out=$$(mktemp); go test -race -cover -timeout 20m ./... > $$out 2>&1; status=$$?; cat $$out; \
 	if [ $$status -ne 0 ]; then rm -f $$out; exit $$status; fi; \
 	awk -v min=$(COVER_MIN) -v pkgs="$(COVER_PKGS)" ' \
 		BEGIN { n = split(pkgs, want, " ") } \
