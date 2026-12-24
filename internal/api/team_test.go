@@ -878,3 +878,61 @@ func TestEndedTeamMovesToSmallerPlan(t *testing.T) {
 		t.Errorf("plan before the purchase is reported = %v", p)
 	}
 }
+
+// Who can still join a team whose plan ended, and so put its deletion off by having to be warned
+// first (MAI-453): nobody while somebody is in it, since an ended plan has one seat, no invitation
+// can be sent, and those sent before expired long before the second warning. A team everybody left
+// lets one in, and the next only once that one deleted their sign-in too.
+func TestEndedTeamLetsNobodyJoinTheOthers(t *testing.T) {
+	const day = 24 * 60 * 60
+	w := newTeamWorld(t)
+	e, st, ctx := w.owner.browser(), w.owner.st, t.Context()
+	w.owner.call(http.MethodPost, "/api/invitations", `{"email":"invited@team.test","role":"member"}`, http.StatusCreated)
+	end := e.ck.t.Unix()
+	if _, _, err := st.SetPlan(ctx, w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, end); err != nil {
+		t.Fatal(err)
+	}
+	warn := func(at int64) {
+		t.Helper()
+		e.ck.t = time.Unix(at, 0)
+		if err := st.PlanWarned(ctx, w.tenant, end, 3, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warned := func(want int, when string) {
+		t.Helper()
+		if p, err := st.EndedPlan(ctx, w.tenant, e.ck.t.Unix()); err != nil || p.Warned != want {
+			t.Errorf("%s: warned = %d, %v; want %d", when, p.Warned, err, want)
+		}
+	}
+	forget := func(sub string) {
+		t.Helper()
+		if r := e.do(http.MethodPost, teamForget+"?sub="+sub, ""); r.status != http.StatusNoContent {
+			t.Fatalf("forget %s = %d %s", sub, r.status, r.raw)
+		}
+	}
+	refused := func(sub string) {
+		t.Helper()
+		if loc := e.browser().teamSignIn(sub, sub+"@team.test"); loc != "/?signin_error=seats_full" {
+			t.Errorf("%s joining the others was sent to %q, want seats_full", sub, loc)
+		}
+		warned(3, sub+" refused")
+	}
+
+	warn(end + 83*day)
+	refused("invited") // the invitation is over
+	refused("new")
+	forget("user_a")
+	forget("user_m")
+	refused("new") // one member is enough
+	forget("user_o")
+	for i, sub := range []string{"next1", "next2", "next3"} {
+		if loc := e.browser().teamSignIn(sub, sub+"@team.test"); loc != "/" {
+			t.Fatalf("%s joining an empty team was sent to %q", sub, loc)
+		}
+		warned(1, sub+" joined")
+		warn(end + int64(84+i)*day)
+		refused("new")
+		forget(sub)
+	}
+}

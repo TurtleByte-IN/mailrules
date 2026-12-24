@@ -51,7 +51,9 @@ const (
 // Its passwords and keys went with the last sign-in, and the rest goes store.ForgetDays after
 // it (Removal), because until then whoever signs in again gets everything back. When one does,
 // the latest warning due goes to them, though it was sent before, and the deletions wait its
-// notice (store.Store.SignIn takes the earlier warnings back).
+// notice (store.Store.SignIn takes the earlier warnings back). The same goes for whoever comes to a
+// team that has members without having had its latest warning, away as it was sent or new: everyone
+// there is sent it again.
 //
 // A tenant with members none of whose addresses can take an email is different: they were
 // never warned, so nothing of theirs is deleted. That is reported once (unreachable), and the

@@ -29,7 +29,7 @@ var ErrNobodyLeft = errors.New("every member of the tenant deleted their sign-in
 
 // ErrNotWarned is what the end-of-plan deletions return, changing nothing, for a tenant whose
 // members do not have their notice in full: the warning announcing the deletion was not sent, or
-// less than EndedNoticeDays ago, or whoever had it left and one came back since (unwarn).
+// less than EndedNoticeDays ago, or somebody came since who did not have it (unwarn).
 var ErrNotWarned = errors.New("the tenant was not warned of the deletion in time")
 
 // EndedPlan is a tenant's plan as the end-of-plan job sees it: TenantPlan's state, and
@@ -377,12 +377,16 @@ func reachable(ctx context.Context, tx *txn, tenantID int64) error {
 	return err
 }
 
-// unwarn takes back, in tx, the warnings after the first of a tenant with no member left, as one
-// signs in: nobody who had them is there, so they are sent the latest one due and have its notice
-// in full, however soon after the last one left they come.
-func unwarn(ctx context.Context, tx *txn, tenantID int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE plans SET warned = 1 WHERE tenant_id = ? AND warned > 1
-		AND NOT EXISTS (SELECT 1 FROM users WHERE users.tenant_id = plans.tenant_id AND `+activeUsers+`)`, tenantID)
+// unwarn takes back, in tx, the warnings after the first as somebody signs in who did not have the
+// latest: userID, whom forget took out before it was sent (or at that moment), or 0 for a new
+// member. All of the team are then sent the latest one due, and have its notice in full. It does so
+// too for whoever comes to a team with no member left, whatever they had. Someone who had it and
+// leaves and comes back while others stay changes nothing, so that no one person can put the
+// deletions off for ever that way. Called while the user is still forgotten, or not made yet.
+func unwarn(ctx context.Context, tx *txn, tenantID, userID int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE plans SET warned = 1 WHERE tenant_id = ?1 AND warned > 1 AND (CAST(?2 AS BIGINT) = 0
+		OR EXISTS (SELECT 1 FROM forgotten WHERE forgotten.user_id = ?2 AND forgotten.forgotten_at <= plans.warned_at)
+		OR NOT EXISTS (SELECT 1 FROM users WHERE users.tenant_id = plans.tenant_id AND `+activeUsers+`))`, tenantID, userID)
 	if err != nil {
 		return fmt.Errorf("take back plan warnings: %w", err)
 	}

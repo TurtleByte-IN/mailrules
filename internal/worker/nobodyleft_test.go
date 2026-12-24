@@ -275,6 +275,44 @@ func TestPlanEndBackBeforeTheNextRun(t *testing.T) {
 	}
 }
 
+// Whoever was away as the last warning went out and comes back is warned, with everyone there, and
+// has the notice in full, though the teammate who had it before leaves. Leaving and coming back
+// again after that puts nothing off (MAI-453).
+func TestPlanEndBackAfterTheWarning(t *testing.T) {
+	w := newPlanWorld(t)
+	j := w.job(w.sender)
+	forget := func(sub string, d int64) {
+		t.Helper()
+		if _, err := w.st.ForgetIdentity(t.Context(), "workos", sub, w.end+d*day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []float64{0, 23, 30} {
+		w.at(t, j, d)
+	}
+	forget("user_owner", 80)
+	w.at(t, j, 83)
+	before := len(w.sender.Sent())
+	w.comeBack(t, 84)
+	w.at(t, j, 84)
+	want := " MailRules will delete your data on " + date(w.end+91*day)
+	if got := subjects(w.sender)[before:]; !slices.Equal(got, []string{"owner@example.com:" + want, "mate@example.com:" + want}) {
+		t.Fatalf("sent %q, want both told of day 91", got)
+	}
+	// The owner had it now: away and back while the teammate is there.
+	forget("user_owner", 85)
+	w.comeBack(t, 86)
+	forget("user_mate", 87)
+	w.at(t, j, 90.9)
+	if n := len(w.sender.Sent()) - before; n != 2 || !w.teamExists(t) {
+		t.Fatalf("%d emails, team there %v; want no more emails and the team kept until day 91", n, w.teamExists(t))
+	}
+	w.at(t, j, 91)
+	if w.teamExists(t) {
+		t.Error("the deletion was put off again")
+	}
+}
+
 // Passwords that went with the last sign-in are not announced again to whoever comes back, whether
 // they left in the trial or after it (MAI-389).
 func TestPlanEndPasswordsWentWithTheSignIn(t *testing.T) {
