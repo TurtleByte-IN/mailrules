@@ -448,7 +448,7 @@ describe('Summary email', () => {
     expect((await card().findByRole('status')).textContent).toBe('Sent to me@example.test.');
     expect(fetchMock.mock.calls.some((c) => c[0] === '/api/summary/test' && c[1].method === 'POST')).toBe(true);
 
-    routes['POST /api/summary/test'] = [502, { error: { code: 'send_failed', message: 'The mail server refused the login.' } }];
+    routes['POST /api/summary/test'] = [503, { error: { code: 'send_failed', message: 'The mail server refused the login.' } }];
     await fireEvent.click(card().getByRole('button', { name: 'Send a test email' }));
     expect((await card().findByRole('alert')).textContent).toBe('The mail server refused the login.');
   });
@@ -628,7 +628,7 @@ describe('Delete my account', () => {
 
   it('shows why nothing was deleted and keeps the person signed in', async () => {
     const message = 'The sign-in service could not delete your account, so nothing was deleted. Try again in a few minutes.';
-    routes['POST /api/auth/delete-account'] = [502, { error: { code: 'sign_in_error', message } }];
+    routes['POST /api/auth/delete-account'] = [503, { error: { code: 'sign_in_error', message } }];
     await show(on());
     await fireEvent.click(card().getByRole('button', { name: 'Delete my account' }));
     await type('dee@example.com');
@@ -689,7 +689,7 @@ describe('Company sign-in', () => {
   const card = () => within(screen.getByRole('region', { name: 'Company sign-in' }));
   const as = (role: 'owner' | 'admin' | 'member') => (auth.user = { id: 1, email: role + '@team.test', role });
   const teamPlan = (seats: number, allowed: boolean): PlanInfo => ({
-    plan: 'team', interval: 'month', status: 'active', period_end: null, seats, seats_used: 3, company_sign_in: { allowed, add_on: false, included_seats: 10, ends_at: null },
+    plan: 'team', interval: 'month', status: 'active', period_end: null, seats, seats_agreed: seats, seats_used: 3, company_sign_in: { allowed, add_on: false, included_seats: 10, ends_at: null },
     trial_ends_at: 0, trial_days_left: null, ended_at: null, secrets_deleted_at: null, removed_at: null, read_only: false, subscribed: true, note: null,
     plans: [{ id: 'team', name: 'Team', prices: { month: '$8 a seat a month' }, includes: [], mailboxes: 5, ai_emails: 5000, features: ['team'], per_seat: true, min_seats: 2, max_seats: 20,
       company_sign_in: { included_seats: 10, prices: { month: '$180 a month', year: '$1,800 a year' } } }],
@@ -716,7 +716,7 @@ describe('Company sign-in', () => {
 
   it('says why the link could not be had', async () => {
     routes['GET /api/company-sign-in'] = [200, { status: 'not_set_up' }];
-    routes['POST /api/company-sign-in/portal'] = [502, { error: { code: 'sign_in_error', message: 'The sign-in service could not be reached. Try again in a minute.' } }];
+    routes['POST /api/company-sign-in/portal'] = [503, { error: { code: 'sign_in_error', message: 'The sign-in service could not be reached. Try again in a minute.' } }];
     await show(on());
     await fireEvent.click(await card().findByRole('button', { name: 'Set up company sign-in' }));
     expect((await card().findByRole('alert')).textContent).toBe('The sign-in service could not be reached. Try again in a minute.');

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
+	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -168,6 +169,9 @@ func (s *server) handleMembers(w http.ResponseWriter, r *http.Request) {
 		if t, ok := perSeat(b, p); ok {
 			most := maxSeats(t)
 			seats.Max, seats.Price = &most, orNil(t.Prices[p.Interval])
+			if p.SeatsAgreed > 0 { // whether an invitation buys a seat goes by these (invite)
+				seats.Limit = &p.SeatsAgreed
+			}
 		}
 	}
 	out := struct {
@@ -309,7 +313,7 @@ func (s *server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errNotSaid) {
 			msg = "The sign-in service did not confirm the removal. MailRules keeps checking and finishes it if it went through. If this member is still listed later, remove them again."
 		}
-		writeError(w, http.StatusBadGateway, "sign_in_error", msg, "")
+		writeError(w, statusUpstream, "sign_in_error", msg, "")
 		return
 	}
 	// Finish here even if the browser goes away: the service has removed them already.
@@ -387,7 +391,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	case errors.As(err, &refused):
 		slog.ErrorContext(ctx, "the billing service did not add a seat for an invitation; nobody was invited", "seats", refused.seats, "error", refused.err.Error())
-		writeError(w, http.StatusBadGateway, "billing_error", "The billing service could not add a seat for this invitation, so nobody was invited. Try again in a few minutes.", "")
+		writeError(w, statusUpstream, "billing_error", "The billing service could not add a seat for this invitation, so nobody was invited. Try again in a few minutes.", "")
 		return
 	case errors.As(err, &full):
 		writeError(w, http.StatusConflict, "seat_limit", full.Error(), "")
@@ -415,7 +419,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 			internalError(w, r, werr)
 			return
 		}
-		writeError(w, http.StatusBadGateway, "invite_failed", "The invitation could not be sent, so nobody was invited. Try again in a few minutes.", "")
+		writeError(w, statusUpstream, "invite_failed", "The invitation could not be sent, so nobody was invited. Try again in a few minutes.", "")
 		return
 	}
 	if rec != "" {
@@ -425,6 +429,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		}
 		inv.Record = rec
 	}
+	s.Hub.Publish(me.TenantID, 0, events.PlanChanged, nil) // open Members screens count the seat it took (MAI-430)
 	writeJSON(w, http.StatusCreated, map[string]any{"invitation": toInvitationJSON(inv)})
 }
 

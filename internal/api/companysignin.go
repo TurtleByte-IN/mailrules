@@ -145,10 +145,10 @@ func (s *server) companySignInOffer() string {
 	}
 }
 
-// signInFailed answers 502 sign_in_error for a failure of the sign-in module or its service.
+// signInFailed answers 503 sign_in_error for a failure of the sign-in module or its service.
 func signInFailed(w http.ResponseWriter, r *http.Request, what string, err error) {
 	slog.ErrorContext(r.Context(), "the sign-in service failed", "what", what, "error", err.Error())
-	writeError(w, http.StatusBadGateway, "sign_in_error", "The sign-in service could not be reached. Try again in a minute.", "")
+	writeError(w, statusUpstream, "sign_in_error", "The sign-in service could not be reached. Try again in a minute.", "")
 }
 
 // connectionStates are the states of company sign-in a module may report (ext.Team.Connection).

@@ -161,7 +161,7 @@ it('loadFolders merges the mailboxes by name, offers trash, sent and drafts, lea
   const f = (...names: string[]): Reply => [200, { items: names.map((n) => ({ name: n.split(':')[0], delimiter: '/', special_use: n.split(':')[1] ?? '' })) }];
   routes['GET /api/accounts/1/folders'] = f('INBOX', 'Receipts', 'Archive:\\Archive', 'Junk:\\Junk', 'Deleted Messages:\\Trash', 'Sent Messages:\\Sent');
   routes['GET /api/accounts/2/folders'] = f('Inbox', 'Receipts', 'Clients', 'Drafts:\\Drafts', 'Sent Messages');
-  routes['GET /api/accounts/3/folders'] = failed(502, 'mail_error', 'The mail server did not answer.');
+  routes['GET /api/accounts/3/folders'] = failed(503, 'mail_error', 'The mail server did not answer.');
   await m.loadFolders([1, 2, 3]);
   expect(m.senders.folders).toEqual(['Archive', 'Clients', 'Deleted Messages', 'Drafts', 'Junk', 'Receipts', 'Sent Messages']);
 

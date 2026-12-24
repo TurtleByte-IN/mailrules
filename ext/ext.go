@@ -504,7 +504,8 @@ type Billing struct {
 	// For a plan sold by the seat the daemon also calls it on its own, for the seats alone
 	// (MAI-247), with c.SeatsOnly set: SeatsAdded before it keeps any invitation, for the seats
 	// the team then needs (an error refuses the invitation), and SeatsFreed after a seat is
-	// freed, for the seats the team uses, never below MinSeats, again until it succeeds. It
+	// freed, for the seats the team uses, never below MinSeats, again until it succeeds, unless
+	// the subscription has what the Owner chose since (c.Kept). It
 	// asks for more than MaxSeats only when the tenant was reported to have them. It asks even
 	// when the subscription seems to have the seats, since what was last reported may be behind
 	// (MAI-396): for a number it has already the call must succeed and change nothing, also
@@ -533,6 +534,9 @@ type Billing struct {
 	// The daemon begins at most 5 of these calls of its own every 5 seconds, however many teams
 	// wait, to stay well below what a billing service takes in a minute. Invitations and the
 	// Owners' own changes are not counted in that.
+	//
+	// An Owner's change (no SeatsOnly) to the plan, interval and seats the subscription has already is
+	// ErrSamePlan: the daemon may not have heard of an earlier change, so only the module can tell.
 	//
 	// It returns the seats the subscription has after the call, as the billing service has it: 0
 	// for a plan not sold by the seat. The daemon goes by them until a later moment is reported
@@ -674,6 +678,19 @@ type PlanChange struct {
 	// than Plan, Interval and CompanySignIn here: those are the ones last reported, and the
 	// Owner may have changed them since (MAI-386). Empty for a change an Owner asked for.
 	SeatsOnly SeatChange
+	// Kept, with SeatsFreed only, is what the Owner chose after the seat was freed, where the
+	// answer was lost or the daemon stopped before it had one (MAI-408): a subscription that has
+	// one of these numbers of seats, billed at its interval, is the Owner's choice made. It is
+	// left as it is, with no error, whatever else would refuse the change. A choice made for another
+	// subscription than Record's says nothing of this one: the module tells by SeatChoice.Record.
+	Kept []SeatChoice
+}
+
+// SeatChoice is a number of seats and the interval they are billed at (PlanChange.Kept).
+type SeatChoice struct {
+	Record   string // the tenant's Plan.Record when it was chosen
+	Interval string // IntervalMonth or IntervalYear
+	Seats    int
 }
 
 // SeatChange is a change of seats the daemon asks for on its own (PlanChange.SeatsOnly).
@@ -685,7 +702,8 @@ const (
 	// ErrNotSoldBySeat.
 	SeatsAdded SeatChange = "added"
 	// SeatsFreed lowers the seats to PlanChange.Seats. A subscription with that many or fewer,
-	// or no longer on a plan sold by the seat, is left as it is, with no error.
+	// no longer on a plan sold by the seat, or as PlanChange.Kept says, is left as it is, with no
+	// error.
 	SeatsFreed SeatChange = "freed"
 )
 
@@ -713,6 +731,9 @@ var (
 	ErrChargeLimit = errors.New("the subscription was charged too often lately: no change that is charged at once for now")
 	// ErrPaymentDue is Billing.ChangePlan refusing a change because a renewal is unpaid.
 	ErrPaymentDue = errors.New("a payment is due: the subscription cannot be changed until it is paid")
+	// ErrSamePlan is Billing.ChangePlan finding the subscription as an Owner asks for it: nothing was
+	// changed.
+	ErrSamePlan = errors.New("the subscription is on this plan already")
 	// ErrSeatsNotSold is Billing.ChangePlan refusing a number of seats outside what the billing
 	// service sells at the price the change moves to.
 	ErrSeatsNotSold = errors.New("the billing service does not sell that number of seats at this price")
@@ -821,7 +842,7 @@ type Who struct {
 type Team struct {
 	// Invite has the service send inv, and returns the module's reference to it, kept as
 	// Invitation.Record and handed back to Revoke. When it fails the daemon withdraws the
-	// invitation, freeing its seat, and answers 502 invite_failed.
+	// invitation, freeing its seat, and answers 503 invite_failed.
 	Invite func(ctx context.Context, inv Invitation) (record string, err error)
 	// Revoke takes back at the service an invitation an owner or admin revoked; the daemon
 	// has deleted it already. An error is logged, not shown.
@@ -830,7 +851,7 @@ type Team struct {
 	// is the organisation's id there), so they cannot sign in to the team again. The daemon
 	// calls it before it removes them, and only once it has decided that the removal may
 	// happen; when it fails the daemon asks MemberRemoved, and unless that is true nothing is
-	// removed (502 sign_in_error). It may be called again for someone the service let go of
+	// removed (503 sign_in_error). It may be called again for someone the service let go of
 	// already, which is not an error. ctx ends after 2 minutes, not when the
 	// browser goes away. On success the daemon removes them as Host.ForgetIdentity does: their
 	// sessions end, their mailboxes go with them, the team keeps the rest. Unlike a person
@@ -853,12 +874,12 @@ type Team struct {
 	// (PortalDomain), and open it in the browser. It returns that link, which must be
 	// short-lived: the daemon hands it to the browser at once and keeps it nowhere. Anyone
 	// who has it can change the organisation's sign-in until it expires. An error is logged
-	// and answered 502 sign_in_error. It needs Connection.
+	// and answered 503 sign_in_error. It needs Connection.
 	AdminPortal func(ctx context.Context, p PortalRequest) (url string, err error)
 	// Connection reports the state of the tenant's company sign-in at the service, which
 	// the Company sign-in section shows: ConnectionNone, ConnectionDomainPending or
 	// ConnectionActive. organisation is the service's id of the tenant's organisation. An
-	// error is logged and answered 502 sign_in_error. It needs AdminPortal.
+	// error is logged and answered 503 sign_in_error. It needs AdminPortal.
 	Connection func(ctx context.Context, tenantID int64, organisation string) (state string, err error)
 }
 
@@ -1470,9 +1491,9 @@ type Host interface {
 	// sentence the screen shows.
 	Invalid(w http.ResponseWriter, path, message string)
 	// Fail answers for an error from the mailbox, a model or the database the way the
-	// built-in AI features do: 409 no_composer_model or anthropic_workspace_needed, 502
+	// built-in AI features do: 409 no_composer_model or anthropic_workspace_needed, 503
 	// model_error for an error that wraps ErrModel, 400 invalid_input at folder for a folder
-	// the account does not have, 409 account_offline, 502 mailbox_error, else 500. A client
+	// the account does not have, 409 account_offline, 503 mailbox_error, else 500. A client
 	// that dropped the request gets nothing more.
 	Fail(w http.ResponseWriter, r *http.Request, err error)
 	// WantsStream reports whether the client asked for server-sent events (its Accept
@@ -1754,7 +1775,7 @@ var (
 	// ErrBadOutput is a model that answered, but not with the JSON asked for.
 	ErrBadOutput = models.ErrBadOutput
 	// ErrModel marks a failure of the generative model: it could not be reached, or its
-	// answer could not be used. Host.Fail answers an error that wraps it with 502
+	// answer could not be used. Host.Fail answers an error that wraps it with 503
 	// model_error.
 	ErrModel = composer.ErrModel
 )

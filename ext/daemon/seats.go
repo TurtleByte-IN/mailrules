@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/internal/api"
+	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -44,6 +45,7 @@ const (
 type seatWorker struct {
 	store *store.Store
 	lower func(ctx context.Context, tenantID int64, now time.Time, settle func(store.SeatCheck, error) error) error // api.LowerSeats
+	hub   *events.Hub                                                                                               // told of a check handled: the seats agreed to may be others
 	every time.Duration                                                                                             // 0 = seatsEvery
 	now   func() time.Time                                                                                          // nil = time.Now
 
@@ -144,7 +146,15 @@ func (w *seatWorker) check(ctx context.Context, c store.SeatCheck) error {
 	}
 	callCtx, cancel := context.WithTimeout(ctx, seatsTimeout)
 	defer cancel()
-	err := w.lower(callCtx, c.TenantID, w.clock(), func(c store.SeatCheck, err error) error { return w.settle(ctx, c, err) })
+	err := w.lower(callCtx, c.TenantID, w.clock(), func(c store.SeatCheck, err error) error {
+		if serr := w.settle(ctx, c, err); err != nil || serr != nil {
+			return serr
+		}
+		// The open screens say what a seat costs the team by what it has now: Members, whether an
+		// invitation buys one (MAI-430). The billing service's own report may be long in coming.
+		w.hub.Publish(c.TenantID, 0, events.PlanChanged, nil)
+		return nil
+	})
 	if err != nil { // its turn did not come, or the database failed
 		return w.settle(ctx, c, err)
 	}

@@ -297,7 +297,9 @@ func TestPlanTrialCheckoutAndChange(t *testing.T) {
 		t.Errorf("features on Pro = %v", f)
 	}
 	e.refuse(http.MethodPost, "/api/plan/checkout", `{"plan":"personal","interval":"month"}`, http.StatusConflict, "subscribed", "")
+	fb.err = ext.ErrSamePlan
 	e.refuse(http.MethodPost, "/api/plan/change", `{"plan":"pro","interval":"year"}`, http.StatusConflict, "same_plan", "")
+	fb.err, fb.changes = nil, nil
 
 	// Four mailboxes do not fit Personal's three: the screen says which to remove.
 	r := e.do(http.MethodPost, "/api/plan/change", `{"plan":"personal","interval":"year"}`)
@@ -504,6 +506,34 @@ func TestBillingFailureSaysWhy(t *testing.T) {
 		"You cancelled this plan, so it can't move to a cheaper plan or fewer seats before it ends. Choose the smaller plan once it has ended, or write to support@mailrules.app to undo the cancellation first.")
 	check(http.MethodPost, "/api/plan/change", personal, fmt.Errorf("billing: %w", ext.ErrPaymentDue), http.StatusConflict, "payment_due",
 		"Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again.")
+}
+
+// Each kind of billing failure is an error with a text of its own, the same for every customer, and
+// the cause beside it: GlitchTip emails once for each text (MAI-443).
+func TestEachBillingFailureIsAnErrorOfItsOwn(t *testing.T) {
+	fb := &fakeBilling{}
+	e := newEnv(t, billingModule(fb, salePlans()))
+	e.signIn()
+	var log bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelError})))
+	defer slog.SetDefault(was)
+	fails := func(method, path, body, want string) {
+		t.Helper()
+		for _, cause := range []string{"paddle: not authorized for ctm_1", "paddle: no answer"} {
+			log.Reset()
+			fb.err = errors.New(cause)
+			e.do(method, path, body)
+			var got struct{ Msg, Error string }
+			if err := json.Unmarshal(log.Bytes(), &got); err != nil || got.Msg != want || got.Error != cause {
+				t.Errorf("%s %s logged %q, want one error %q with %q", method, path, log.String(), want, cause)
+			}
+		}
+	}
+	fails(http.MethodPost, "/api/plan/checkout", `{"plan":"pro","interval":"month"}`, "billing failed: checkout")
+	e.onPlan(store.PlanPro)
+	fails(http.MethodPost, "/api/plan/change", `{"plan":"personal","interval":"month"}`, "billing failed: plan change")
+	fails(http.MethodGet, "/api/plan/portal", "", "billing failed: Manage billing")
 }
 
 // A plan that cannot be used, as what follows one that ended, is reported once, however often the
