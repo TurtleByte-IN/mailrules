@@ -389,3 +389,62 @@ func TestNextOwnerWaitsForTheOneLeaving(t *testing.T) {
 		t.Errorf("once they have gone: roles = %v, want %v", got, want)
 	}
 }
+
+// While a team has a mark that cannot be read, someone is leaving and it is not known who, so
+// nothing that depends on who stays is decided. Another team is not held up.
+func TestUnreadableMarkRefusesTheTeamsChanges(t *testing.T) {
+	tm, second, admin, member := leavingTeam(t)
+	s, ctx := tm.s, t.Context()
+	const now = 200
+	invite := func(email string) (Invitation, error) {
+		return s.CreateInvitation(ctx, tm.tenant, Invitation{Email: email, Role: RoleMember, InvitedBy: tm.owner.ID}, nil, now)
+	}
+	waiting, err := invite("waiting@team.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.SignInIdentity(ctx, identity("user_other", "other@else.test", "org_else"), now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := tm.roles(t)
+	set := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const key = settingLeaving + "who.X"
+	set(`INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?)`, tm.tenant, key, "1 1 1")
+
+	changes := map[string]func() error{
+		"remove a member":       func() error { _, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, member.ID, now); return err },
+		"delete an own account": func() error { _, err := s.StartLeaving(ctx, tm.tenant, second.ID, now); return err },
+		"change a role":         func() error { return s.SetRole(ctx, tm.tenant, tm.owner.ID, admin.ID, RoleMember, now) },
+		"invite":                func() error { _, err := invite("new@team.test"); return err },
+		"revoke an invitation": func() error {
+			_, err := s.RevokeInvitation(ctx, tm.tenant, tm.owner.ID, waiting.ID, now)
+			return err
+		},
+	}
+	for what, change := range changes {
+		var unreadable UnreadableLeaving
+		if err := change(); !errors.As(err, &unreadable) || unreadable.Key != key || unreadable.TenantID != tm.tenant {
+			t.Errorf("%s = %v; want it refused for the unreadable mark", what, err)
+		}
+	}
+	if got := tm.roles(t); !maps.Equal(got, before) {
+		t.Errorf("roles = %v, want %v", got, before)
+	}
+	if _, err := s.StartLeaving(ctx, other.TenantID, other.ID, now); err != nil {
+		t.Errorf("someone of another team: %v", err)
+	}
+
+	set(`DELETE FROM settings WHERE tenant_id = ? AND key = ?`, tm.tenant, key)
+	if err := changes["change a role"](); err != nil {
+		t.Errorf("once the mark is gone: %v", err)
+	}
+	if err := changes["revoke an invitation"](); err != nil {
+		t.Errorf("once the mark is gone, the invitation still waits: %v", err)
+	}
+}
