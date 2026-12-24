@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -17,25 +19,57 @@ import (
 // two owners who remove each other at once one is refused before the sign-in service hears of
 // it, and nothing decided earlier has to be undone.
 //
-// The mark goes when the person is forgotten, or when the service refuses (StopLeaving). One
-// left behind by a daemon that stopped between the steps lapses after LeavingFor: the person
-// is then a member with their old role again, whether or not the service let go of them, and
-// removing them again finishes it.
+// The mark goes when the person is forgotten (FinishLeaving), or when the service says that
+// it still has them (StopLeaving). It never lapses by itself: after a call that failed, or a
+// daemon that stopped between the steps, the service may have let go of the person all the
+// same. The request leaves the mark with a time to ask the service from (AskLeavingAt), and a
+// job then asks, again and again until the service can say (UnsettledLeavings).
 
-// LeavingFor is how long a leaving mark stands. The call to the sign-in service must end well
-// before it.
+// LeavingFor is how long the request that set a leaving mark has it to itself: nothing else
+// asks the service about the person before. Its calls to the service must end well before.
 const LeavingFor = 5 * time.Minute
 
 // settingLeaving starts the key of the tenant's settings that hold the leaving marks:
-// leaving.<user id>.<random>, with the unix second each lapses. A person has as many as there
-// are requests under way that take them out of the team. They are the daemon's own: no route
-// shows or changes them.
+// leaving.<user id>.<random>, whose value is the unix second from which the service is asked
+// what became of it, a space and the user id of who asked for it. A person has as many as
+// there are requests under way that take them out of the team. They are the daemon's own: no
+// route shows or changes them.
 const settingLeaving = "leaving."
 
-// Leaving is one leaving mark.
+// Leaving is one leaving mark: By takes UserID out of the tenant's team.
 type Leaving struct {
-	tenantID int64
-	key      string
+	TenantID, UserID int64
+	By               int64 // 0 when it is not known
+	askAt            int64
+	key              string
+}
+
+// Own is whether the person is deleting their own account.
+func (l Leaving) Own() bool { return l.By == l.UserID }
+
+// parseLeaving reads a leaving mark from its row of the settings.
+func parseLeaving(tenantID int64, key, value string) (Leaving, error) {
+	l := Leaving{TenantID: tenantID, key: key}
+	user, _, _ := strings.Cut(strings.TrimPrefix(key, settingLeaving), ".")
+	at, by, _ := strings.Cut(value, " ")
+	var err error
+	if l.UserID, err = strconv.ParseInt(user, 10, 64); err != nil {
+		return Leaving{}, err
+	}
+	if l.askAt, err = strconv.ParseInt(at, 10, 64); err != nil {
+		return Leaving{}, err
+	}
+	if by != "" { // a mark of the first version has none
+		if l.By, err = strconv.ParseInt(by, 10, 64); err != nil {
+			return Leaving{}, err
+		}
+	}
+	return l, nil
+}
+
+// value is what the mark's row of the settings holds.
+func (l Leaving) value() string {
+	return strconv.FormatInt(l.askAt, 10) + " " + strconv.FormatInt(l.By, 10)
 }
 
 // RoleError is a change refused because the person asking for it does not have the role it
@@ -56,11 +90,15 @@ type teammate struct {
 // roster is a tenant's members, read in one transaction.
 type roster []teammate
 
-// readTeam reads, in tx, the tenant's members and who of them is leaving at now.
-func readTeam(ctx context.Context, tx *txn, tenantID, now int64) (roster, error) {
-	leaving, err := leavingUsers(ctx, tx, tenantID, now)
+// readTeam reads, in tx, the tenant's members and who of them is leaving.
+func readTeam(ctx context.Context, tx *txn, tenantID int64) (roster, error) {
+	marks, err := leavings(ctx, tx, tenantID)
 	if err != nil {
 		return nil, err
+	}
+	leaving := map[int64]bool{}
+	for _, l := range marks {
+		leaving[l.UserID] = true
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, role FROM users WHERE tenant_id = ? AND `+activeUsers, tenantID)
 	if err != nil {
@@ -82,31 +120,26 @@ func readTeam(ctx context.Context, tx *txn, tenantID, now int64) (roster, error)
 	return out, nil
 }
 
-// leavingUsers reads, in tx, the users of the tenant with a leaving mark that stands at now.
-func leavingUsers(ctx context.Context, tx *txn, tenantID, now int64) (map[int64]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT key, value FROM settings WHERE tenant_id = ? AND substr(key, 1, 8) = ?`, tenantID, settingLeaving)
+// leavings reads, with q, the tenant's leaving marks; tenant 0 is every tenant q sees.
+func leavings(ctx context.Context, q querier, tenantID int64) ([]Leaving, error) {
+	rows, err := q.QueryContext(ctx, `SELECT tenant_id, key, value FROM settings
+		WHERE (tenant_id = ? OR CAST(? AS BIGINT) = 0) AND substr(key, 1, 8) = ? ORDER BY tenant_id, key`, tenantID, tenantID, settingLeaving)
 	if err != nil {
 		return nil, fmt.Errorf("read who is leaving: %w", err)
 	}
 	defer rows.Close()
-	out := map[int64]bool{}
+	var out []Leaving
 	for rows.Next() {
+		var tenant int64
 		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
+		if err := rows.Scan(&tenant, &key, &value); err != nil {
 			return nil, fmt.Errorf("read who is leaving: %w", err)
 		}
-		user, _, _ := strings.Cut(strings.TrimPrefix(key, settingLeaving), ".")
-		id, err := strconv.ParseInt(user, 10, 64)
+		l, err := parseLeaving(tenant, key, value)
 		if err != nil {
 			return nil, fmt.Errorf("read who is leaving: %w", err)
 		}
-		until, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("read who is leaving: %w", err)
-		}
-		if until > now {
-			out[id] = true
-		}
+		out = append(out, l)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read who is leaving: %w", err)
@@ -146,12 +179,12 @@ func (t roster) may(by int64, need string) error {
 
 // StartRemoval decides whether the member by may remove the member userID from the tenant,
 // and marks userID as leaving when so. It is asked before the sign-in service is, which then
-// is followed by RemoveMember, or by StopLeaving when it refuses. It fails, changing nothing,
+// is followed by FinishLeaving, or by AskLeavingAt when it fails. It fails, changing nothing,
 // with a *RoleError when by is not an admin or owner of the team any more, is leaving it
 // themselves, or is not an owner and userID is one; and with ErrNotFound when userID is not a
 // member. by stays, so the team keeps someone who may do this.
 func (s *Store) StartRemoval(ctx context.Context, tenantID, by, userID, now int64) (Leaving, error) {
-	return s.startLeaving(ctx, tenantID, userID, now, func(t roster, m teammate) error {
+	return s.startLeaving(ctx, Leaving{TenantID: tenantID, UserID: userID, By: by}, now, func(t roster, m teammate) error {
 		need := RoleAdmin
 		if m.role == RoleOwner {
 			need = RoleOwner
@@ -160,10 +193,10 @@ func (s *Store) StartRemoval(ctx context.Context, tenantID, by, userID, now int6
 	})
 }
 
-// StartLeaving is StartRemoval for a member who deletes their own account (DeleteOwnAccount).
-// It fails with ErrLastOwner when they are an owner and people would stay with none.
+// StartLeaving is StartRemoval for a member who deletes their own account. It fails with
+// ErrLastOwner when they are an owner and people would stay with none.
 func (s *Store) StartLeaving(ctx context.Context, tenantID, userID, now int64) (Leaving, error) {
-	return s.startLeaving(ctx, tenantID, userID, now, func(t roster, m teammate) error {
+	return s.startLeaving(ctx, Leaving{TenantID: tenantID, UserID: userID, By: userID}, now, func(t roster, m teammate) error {
 		if anyone, owner := t.without(m.id); m.role == RoleOwner && anyone && !owner {
 			return ErrLastOwner
 		}
@@ -171,23 +204,23 @@ func (s *Store) StartLeaving(ctx context.Context, tenantID, userID, now int64) (
 	})
 }
 
-// startLeaving marks the member as leaving when may, asked in the same transaction, allows it.
-func (s *Store) startLeaving(ctx context.Context, tenantID, userID, now int64, may func(roster, teammate) error) (Leaving, error) {
-	l := Leaving{tenantID: tenantID, key: settingLeaving + strconv.FormatInt(userID, 10) + "." + rand.Text()}
-	err := s.change(ctx, tenantID, "start leaving", func(ctx context.Context, tx *txn) error {
-		t, err := readTeam(ctx, tx, tenantID, now)
+// startLeaving sets the leaving mark l when may, asked in the same transaction, allows it.
+func (s *Store) startLeaving(ctx context.Context, l Leaving, now int64, may func(roster, teammate) error) (Leaving, error) {
+	l.key = settingLeaving + strconv.FormatInt(l.UserID, 10) + "." + rand.Text()
+	l.askAt = now + int64(LeavingFor/time.Second)
+	err := s.change(ctx, l.TenantID, "start leaving", func(ctx context.Context, tx *txn) error {
+		t, err := readTeam(ctx, tx, l.TenantID)
 		if err != nil {
 			return err
 		}
-		m, ok := t.find(userID)
+		m, ok := t.find(l.UserID)
 		if !ok {
 			return ErrNotFound
 		}
 		if err := may(t, m); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?)`,
-			tenantID, l.key, strconv.FormatInt(now+int64(LeavingFor/time.Second), 10)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?)`, l.TenantID, l.key, l.value()); err != nil {
 			return fmt.Errorf("start leaving: %w", err)
 		}
 		return nil
@@ -198,9 +231,81 @@ func (s *Store) startLeaving(ctx context.Context, tenantID, userID, now int64, m
 	return l, nil
 }
 
-// StopLeaving takes a leaving mark back: the sign-in service did not let go of the person.
+// FinishLeaving forgets a person the sign-in service let go of: DeleteOwnAccount when they
+// asked for it themselves, else RemoveMember. It is recorded under ctx's actor, or without one
+// under who asked. Someone forgotten meanwhile is not an error, and whoever signed in with the
+// same identity since then, as a new user, is left alone.
+func (s *Store) FinishLeaving(ctx context.Context, l Leaving, now int64) (Forget, error) {
+	id, err := s.UserIdentity(ctx, l.UserID)
+	if errors.Is(err, ErrNotFound) {
+		return Forget{}, nil
+	}
+	if err != nil {
+		return Forget{}, err
+	}
+	if _, ok := ActorOf(ctx); !ok {
+		a, err := s.asked(ctx, l)
+		if err != nil {
+			return Forget{}, err
+		}
+		ctx = WithActor(ctx, a)
+	}
+	how := forgetRemoved
+	if l.Own() {
+		how = forgetOwn
+	}
+	return s.forget(ctx, id.Provider, id.Subject, now, how, l.UserID)
+}
+
+// asked is who asked for l, as the audit log names them: MailRules when they are not known or
+// gone for good.
+func (s *Store) asked(ctx context.Context, l Leaving) (Actor, error) {
+	a := Actor{UserID: l.By}
+	var forgotten bool
+	err := s.db.QueryRowContext(WithTenant(ctx, l.TenantID), `SELECT email, id IN (SELECT user_id FROM forgotten) FROM users WHERE id = ? AND tenant_id = ?`,
+		l.By, l.TenantID).Scan(&a.Name, &forgotten)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return Actor{Name: "MailRules"}, nil
+	case err != nil:
+		return Actor{}, fmt.Errorf("find who asked for a removal: %w", err)
+	case forgotten:
+		a.Name = removedMember(l.By)
+	}
+	return a, nil
+}
+
+// UnsettledLeavings lists the leaving marks about which the sign-in service is to be asked by
+// now: the request that set each is over, and what became of it is not known.
+func (s *Store) UnsettledLeavings(ctx context.Context, now int64) ([]Leaving, error) {
+	var out []Leaving
+	err := s.eachTenant(ctx, tenantsAll, func(ctx context.Context, tenantID int64) error {
+		marks, err := leavings(ctx, s.db, tenantID)
+		for _, l := range marks {
+			if l.askAt <= now {
+				out = append(out, l)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list unsettled removals: %w", err)
+	}
+	return out, nil
+}
+
+// AskLeavingAt keeps the mark, for the sign-in service to be asked about from at.
+func (s *Store) AskLeavingAt(ctx context.Context, l Leaving, at int64) error {
+	l.askAt = at
+	if _, err := s.db.ExecContext(WithTenant(ctx, l.TenantID), `UPDATE settings SET value = ? WHERE tenant_id = ? AND key = ?`, l.value(), l.TenantID, l.key); err != nil {
+		return fmt.Errorf("ask about a removal later: %w", err)
+	}
+	return nil
+}
+
+// StopLeaving takes a leaving mark back: the sign-in service still has the person.
 func (s *Store) StopLeaving(ctx context.Context, l Leaving) error {
-	if _, err := s.db.ExecContext(WithTenant(ctx, l.tenantID), `DELETE FROM settings WHERE tenant_id = ? AND key = ?`, l.tenantID, l.key); err != nil {
+	if _, err := s.db.ExecContext(WithTenant(ctx, l.TenantID), `DELETE FROM settings WHERE tenant_id = ? AND key = ?`, l.TenantID, l.key); err != nil {
 		return fmt.Errorf("stop leaving: %w", err)
 	}
 	return nil
@@ -216,9 +321,9 @@ func left(ctx context.Context, tx *txn, tenantID, userID int64) error {
 }
 
 // keepAnOwner answers ErrLastOwner, read in tx, when the tenant has no owner but userID. One
-// who is leaving at now is none.
-func keepAnOwner(ctx context.Context, tx *txn, tenantID, userID, now int64) error {
-	t, err := readTeam(ctx, tx, tenantID, now)
+// who is leaving is none.
+func keepAnOwner(ctx context.Context, tx *txn, tenantID, userID int64) error {
+	t, err := readTeam(ctx, tx, tenantID)
 	if err != nil {
 		return err
 	}

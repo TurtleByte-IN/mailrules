@@ -25,6 +25,7 @@ func deletingModule(calls *[][2]string, fail *error, during func()) ext.Module {
 		}
 		return *fail
 	}
+	m.IdentityDeleted = func(context.Context, string, string) (bool, error) { return false, nil }
 	return m
 }
 

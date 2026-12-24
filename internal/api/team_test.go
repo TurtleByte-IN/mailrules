@@ -80,6 +80,7 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 				ft.removed = append(ft.removed, id)
 				return nil
 			},
+			MemberRemoved: func(context.Context, int64, ext.Identity) (bool, error) { return false, nil },
 		},
 	}
 	return []ext.Module{sso, billingModule(fb, plans)}

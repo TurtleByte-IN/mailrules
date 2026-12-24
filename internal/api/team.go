@@ -317,32 +317,11 @@ func (s *server) handleMemberDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Finish here even if the browser goes away: the service has removed them already.
-	if err := s.forgetIdentity(context.WithoutCancel(r.Context()), id.Provider, id.Subject, s.store.RemoveMember); err != nil {
+	if err := s.finishLeaving(context.WithoutCancel(r.Context()), leaving); err != nil {
 		internalError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// letGoTimeout is how long the sign-in service has to let go of a person: less than
-// store.LeavingFor, so that what was decided about the team still holds when it has.
-const letGoTimeout = 2 * time.Minute
-
-// letGo has the sign-in service let go of a person marked as leaving, with ask, and takes the
-// mark back when it does not. It goes on when the browser goes away: the service may have
-// done it by then, and the person must then be forgotten here too.
-func (s *server) letGo(ctx context.Context, l store.Leaving, ask func(ctx context.Context) error) error {
-	ctx = context.WithoutCancel(ctx)
-	asking, cancel := context.WithTimeout(ctx, letGoTimeout)
-	defer cancel()
-	err := ask(asking)
-	if err == nil {
-		return nil
-	}
-	if serr := s.store.StopLeaving(ctx, l); serr != nil { // it lapses by itself (store.LeavingFor)
-		slog.ErrorContext(ctx, "could not take back that a person is leaving", "error", serr.Error())
-	}
-	return err
 }
 
 // handleInvitations lists the invitations waiting.
@@ -398,7 +377,11 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	var full *store.SeatLimitError
 	var refused seatRefused
+	var role *store.RoleError
 	switch {
+	case errors.As(err, &role): // they lost their role, or are being removed themselves
+		memberRole(w, role, "invite an Owner")
+		return
 	case errors.As(err, &refused):
 		slog.ErrorContext(ctx, "the billing service did not add a seat for an invitation; nobody was invited", "seats", refused.seats, "error", refused.err.Error())
 		writeError(w, http.StatusBadGateway, "billing_error", "The billing service could not add a seat for this invitation, so nobody was invited. Try again in a few minutes.", "")
@@ -425,7 +408,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 	rec, err := s.team().Invite(ctx, sent)
 	if err != nil {
 		slog.ErrorContext(ctx, "the sign-in service did not send an invitation; it was withdrawn", "invitation_id", inv.ID, "error", err.Error())
-		if _, werr := s.store.RevokeInvitation(context.WithoutCancel(ctx), me.TenantID, inv.ID, "it could not be sent", now); werr != nil {
+		if _, werr := s.store.WithdrawInvitation(context.WithoutCancel(ctx), me.TenantID, inv.ID, "it could not be sent", now); werr != nil {
 			internalError(w, r, werr)
 			return
 		}
@@ -487,7 +470,12 @@ func (s *server) handleInvitationDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, tenantID := r.Context(), viewer(r).TenantID
-	inv, err := s.store.RevokeInvitation(ctx, tenantID, id, "", s.now().Unix())
+	inv, err := s.store.RevokeInvitation(ctx, tenantID, user(r).ID, id, s.now().Unix())
+	var role *store.RoleError
+	if errors.As(err, &role) { // they lost their role, or are being removed themselves
+		memberRole(w, role, "")
+		return
+	}
 	if err != nil {
 		fail(w, r, err, "invitation")
 		return

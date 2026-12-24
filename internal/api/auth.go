@@ -444,7 +444,7 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.InfoContext(r.Context(), "a person deleted their account", "user_id", u.ID, "tenant_id", u.TenantID)
 	// Finish here even if the browser goes away: the service may have deleted them already.
-	if err := s.forgetIdentity(context.WithoutCancel(r.Context()), id.Provider, id.Subject, s.store.DeleteOwnAccount); err != nil {
+	if err := s.finishLeaving(context.WithoutCancel(r.Context()), leaving); err != nil {
 		internalError(w, r, err)
 		return
 	}

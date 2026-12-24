@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
@@ -20,7 +21,10 @@ import (
 type slowService struct {
 	mu    sync.Mutex
 	gone  []string // whom it let go of
-	fail  error
+	calls int
+	fail  error         // it does nothing and answers this
+	lost  bool          // it does what it is asked, but its answer is an error
+	mute  bool          // it cannot say whether someone is still there
 	asked chan string   // when set, gets the next person the service is asked about
 	held  chan struct{} // and the service answers that call once this is closed
 }
@@ -36,11 +40,27 @@ func (v *slowService) letGo(_ context.Context, subject string) error {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.calls++
 	if v.fail != nil {
 		return v.fail
 	}
-	v.gone = append(v.gone, subject)
+	if !slices.Contains(v.gone, subject) {
+		v.gone = append(v.gone, subject)
+	}
+	if v.lost {
+		return errors.New("timeout")
+	}
 	return nil
+}
+
+// isGone is its answer to whether it let go of someone.
+func (v *slowService) isGone(subject string) (bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.mute {
+		return false, errors.New("503")
+	}
+	return slices.Contains(v.gone, subject), nil
 }
 
 func (v *slowService) set(fail error, asked chan string, held chan struct{}) {
@@ -69,6 +89,13 @@ func newTwoOwners(t *testing.T, ended bool) twoOwners {
 		ms := teamModules(ft, fb)
 		ms[0].Team.RemoveMember = func(ctx context.Context, _ int64, id ext.Identity) error { return svc.letGo(ctx, id.Subject) }
 		ms[0].DeleteIdentity = func(ctx context.Context, _, subject string) error { return svc.letGo(ctx, subject) }
+		ms[0].Team.MemberRemoved = func(_ context.Context, _ int64, id ext.Identity) (bool, error) {
+			if id.Tenant == "" {
+				t.Error("asked about a member of no organisation")
+			}
+			return svc.isGone(id.Subject)
+		}
+		ms[0].IdentityDeleted = func(_ context.Context, _, subject string) (bool, error) { return svc.isGone(subject) }
 		return ms
 	})}
 	w.owner.call(http.MethodPatch, w.path("admin"), `{"role":"owner"}`, http.StatusOK)
@@ -83,12 +110,31 @@ func newTwoOwners(t *testing.T, ended bool) twoOwners {
 	return w
 }
 
+// job runs the job that settles what is not known, after a wait.
+func (w twoOwners) job(t *testing.T, after time.Duration) {
+	t.Helper()
+	e := w.owner
+	e.ck.t = e.ck.t.Add(after)
+	if err := NewLeavingJob(Options{Store: e.st, Now: e.ck.now, Hub: e.hub, StopAccount: e.mgr.Stop, Modules: w.modules}).Once(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
 func (w twoOwners) path(role string) string {
 	return "/api/members/" + strconv.FormatInt(w.ids[role], 10)
 }
 
 // kept checks who is left, by role, and that exactly their mailboxes have a password.
 func (w twoOwners) kept(t *testing.T, want map[string]string) {
+	t.Helper()
+	w.people(t, want)
+	if n := w.owner.count(`SELECT COUNT(*) FROM settings WHERE key LIKE 'leaving.%'`); n != 0 {
+		t.Errorf("%d leaving marks left", n)
+	}
+}
+
+// people is kept while someone may still be marked.
+func (w twoOwners) people(t *testing.T, want map[string]string) {
 	t.Helper()
 	ms, err := w.owner.st.Members(t.Context(), w.tenant)
 	if err != nil {
@@ -108,9 +154,6 @@ func (w twoOwners) kept(t *testing.T, want map[string]string) {
 	}
 	if n := w.owner.count(`SELECT COUNT(*) FROM accounts WHERE length(secret_enc) > 0`); n != len(want) {
 		t.Errorf("%d mailbox passwords, want %d", n, len(want))
-	}
-	if n := w.owner.count(`SELECT COUNT(*) FROM settings WHERE key LIKE 'leaving.%'`); n != 0 {
-		t.Errorf("%d leaving marks left", n)
 	}
 }
 
@@ -173,6 +216,19 @@ func TestTeamKeepsAnOwnerWhileOneLeaves(t *testing.T) {
 				first:  func(w twoOwners) ask { return ask{w.owner, http.MethodDelete, w.path("admin"), ""} },
 				second: func(w twoOwners) ask { return ask{w.admin, http.MethodPatch, w.path("owner"), `{"role":"member"}`} },
 				status: http.StatusForbidden, code: "role_required"},
+			{name: "the one being removed invites an owner", runningOnly: true,
+				first: func(w twoOwners) ask { return ask{w.owner, http.MethodDelete, w.path("admin"), ""} },
+				second: func(w twoOwners) ask {
+					return ask{w.admin, http.MethodPost, "/api/invitations", `{"email":"x@else.test","role":"owner"}`}
+				},
+				status: http.StatusForbidden, code: "role_required"},
+			{name: "the one being removed revokes an invitation", runningOnly: true,
+				first: func(w twoOwners) ask { return ask{w.owner, http.MethodDelete, w.path("admin"), ""} },
+				second: func(w twoOwners) ask {
+					inv := w.owner.call(http.MethodPost, "/api/invitations", `{"email":"x@else.test","role":"member"}`, http.StatusCreated)["invitation"].(map[string]any)
+					return ask{w.admin, http.MethodDelete, "/api/invitations/" + strconv.FormatInt(id(inv["id"]), 10), ""}
+				},
+				status: http.StatusForbidden, code: "role_required"},
 			{name: "the one who stays steps down", runningOnly: true,
 				first:  func(w twoOwners) ask { return ask{w.owner, http.MethodDelete, w.path("admin"), ""} },
 				second: func(w twoOwners) ask { return ask{w.owner, http.MethodPatch, w.path("owner"), `{"role":"member"}`} },
@@ -214,12 +270,12 @@ func TestOwnersRemoveEachOtherAtOnce(t *testing.T) {
 			w := newTwoOwners(t, plan == "ended")
 			start := make(chan struct{})
 			var got [2]reply
-			var both sync.WaitGroup
+			var asks sync.WaitGroup
 			for i, a := range []ask{{w.owner, http.MethodDelete, w.path("admin"), ""}, {w.admin, http.MethodDelete, w.path("owner"), ""}} {
-				both.Go(func() { <-start; got[i] = a.do() })
+				asks.Go(func() { <-start; got[i] = a.do() })
 			}
 			close(start)
-			both.Wait()
+			asks.Wait()
 			won, stays, gone := 0, "owner", "user_a"
 			if got[1].status == http.StatusNoContent {
 				won, stays, gone = 1, "admin", "user_o"
@@ -235,34 +291,181 @@ func TestOwnersRemoveEachOtherAtOnce(t *testing.T) {
 	}
 }
 
-// A sign-in service that fails leaves everything as it was: the person it kept is an owner
-// in full again at once.
+var both = map[string]string{"owner": store.RoleOwner, "admin": store.RoleOwner, "member": store.RoleMember}
+
+// A sign-in service that fails and still has the person leaves everything as it was. They are
+// an owner in full again once it says so after the call can have no effect any more.
 func TestFailedRemovalChangesNothing(t *testing.T) {
 	w := newTwoOwners(t, false)
 	w.svc.set(errors.New("503"), nil, nil)
 	w.owner.refuse(http.MethodDelete, w.path("admin"), "", http.StatusBadGateway, "sign_in_error", "")
 	w.admin.refuse(http.MethodPost, deletePath, `{"email":"admin@team.test"}`, http.StatusBadGateway, "sign_in_error", "")
-	w.kept(t, map[string]string{"owner": store.RoleOwner, "admin": store.RoleOwner, "member": store.RoleMember})
+	w.people(t, both)
 	w.svc.set(nil, nil, nil)
+	w.job(t, settleAfter-time.Second)
+	w.admin.refuse(http.MethodDelete, w.path("owner"), "", http.StatusForbidden, "role_required", "")
+	w.job(t, time.Second)
+	w.kept(t, both)
 	w.admin.call(http.MethodDelete, w.path("owner"), "", http.StatusNoContent)
 	w.onlyLetGoOf(t, "user_o")
 	w.kept(t, map[string]string{"admin": store.RoleOwner, "member": store.RoleMember})
 }
 
-// A daemon that stopped after the sign-in service let go of a person, before it forgot them:
-// they decide nothing about the team until the mark lapses, and removing them again finishes.
-func TestRemovalAfterTheDaemonStopped(t *testing.T) {
-	w := newTwoOwners(t, false)
-	if _, err := w.owner.st.StartRemoval(t.Context(), w.tenant, w.ids["owner"], w.ids["admin"], w.owner.ck.t.Unix()); err != nil {
-		t.Fatal(err)
+// leavingWays are the two ways out of a team, of the person user_a.
+var leavingWays = map[string]func(w twoOwners) ask{
+	"removed": func(w twoOwners) ask { return ask{w.owner, http.MethodDelete, w.path("admin"), ""} },
+	"deletes their account": func(w twoOwners) ask {
+		return ask{w.admin, http.MethodPost, deletePath, `{"email":"admin@team.test"}`}
+	},
+}
+
+// The sign-in service lets go of a person but its answer is lost: it is asked, and the
+// request goes on as if it had answered. A deletion is then asked for once more, for what it
+// had not come to.
+func TestLostAnswerIsFinishedAtOnce(t *testing.T) {
+	for _, plan := range []string{"running", "ended"} {
+		for way, out := range leavingWays {
+			t.Run(plan+"/"+way, func(t *testing.T) {
+				w := newTwoOwners(t, plan == "ended")
+				w.svc.lost = true
+				if r := out(w).do(); r.status != http.StatusNoContent {
+					t.Errorf("= %d %s", r.status, r.raw)
+				}
+				w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+				if want := map[string]int{"removed": 1, "deletes their account": 2}[way]; w.svc.calls != want {
+					t.Errorf("the service was asked %d times to let go, want %d", w.svc.calls, want)
+				}
+			})
+		}
 	}
-	w.admin.refuse(http.MethodDelete, w.path("owner"), "", http.StatusForbidden, "role_required", "")
-	w.owner.call(http.MethodDelete, w.path("admin"), "", http.StatusNoContent)
-	w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+}
+
+// The answer is lost and the service cannot say what became of it: nothing is deleted, and
+// the owner who stays cannot leave the team without one, however long it takes. Once the
+// service can say, the person is forgotten with nobody asking again, or stays.
+func TestUnknownOutcomeIsSettledLater(t *testing.T) {
+	for _, plan := range []string{"running", "ended"} {
+		for way, out := range leavingWays {
+			for _, done := range []bool{true, false} {
+				t.Run(plan+"/"+way+"/done "+strconv.FormatBool(done), func(t *testing.T) {
+					w := newTwoOwners(t, plan == "ended")
+					w.svc.lost, w.svc.mute = done, true
+					if !done {
+						w.svc.fail = errors.New("503")
+					}
+					if r := out(w).do(); r.status != http.StatusBadGateway || r.body.Error.Code != "sign_in_error" {
+						t.Errorf("= %d %s", r.status, r.raw)
+					}
+					stuck := func() {
+						t.Helper()
+						w.people(t, both)
+						w.owner.refuse(http.MethodPost, deletePath, `{"email":"owner@team.test"}`, http.StatusConflict, "last_owner", "")
+						w.admin.refuse(http.MethodDelete, w.path("member"), "", http.StatusForbidden, "role_required", "")
+					}
+					stuck()
+					w.job(t, settleAfter)
+					stuck()
+					w.job(t, 48*time.Hour)
+					stuck()
+					w.svc.mute = false
+					w.job(t, askAgain-time.Second) // not asked yet
+					stuck()
+					w.job(t, time.Second)
+					if !done {
+						w.kept(t, both)
+						w.onlyLetGoOf(t)
+						return
+					}
+					w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+					w.owner.refuse(http.MethodPost, deletePath, `{"email":"owner@team.test"}`, http.StatusConflict, "last_owner", "")
+					if r := w.admin.do(http.MethodGet, "/api/auth/me", ""); r.status != http.StatusUnauthorized {
+						t.Errorf("the person's session answers %d", r.status)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Someone told that the outcome is not known may ask for the same again: while the service
+// cannot say, whatever it did the first time, and after it has said that the person stayed.
+func TestAskingAgainFinishes(t *testing.T) {
+	for _, plan := range []string{"running", "ended"} {
+		for way, out := range leavingWays {
+			for _, when := range []string{"while, not done", "while, done", "after"} {
+				t.Run(plan+"/"+way+"/"+when, func(t *testing.T) {
+					w := newTwoOwners(t, plan == "ended")
+					w.svc.mute, w.svc.lost = true, when == "while, done"
+					if !w.svc.lost {
+						w.svc.fail = errors.New("503")
+					}
+					if r := out(w).do(); r.status != http.StatusBadGateway {
+						t.Fatalf("the first = %d %s", r.status, r.raw)
+					}
+					w.svc.fail, w.svc.lost = nil, false
+					if when == "after" {
+						w.svc.mute = false
+						w.job(t, settleAfter)
+						w.kept(t, both)
+					}
+					if r := out(w).do(); r.status != http.StatusNoContent {
+						t.Errorf("again = %d %s", r.status, r.raw)
+					}
+					w.onlyLetGoOf(t, "user_a")
+					w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+				})
+			}
+		}
+	}
+}
+
+// A daemon that stopped in the middle, before or after the sign-in service let go of the
+// person: the job finishes it or takes it back after the restart, but not while the request
+// may still be running. Removing them again finishes it too.
+func TestRemovalAfterTheDaemonStopped(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		for _, done := range []bool{true, false} {
+			t.Run("own "+strconv.FormatBool(own)+"/done "+strconv.FormatBool(done), func(t *testing.T) {
+				w := newTwoOwners(t, false)
+				by := w.ids["owner"]
+				start := func() (store.Leaving, error) {
+					return w.owner.st.StartRemoval(t.Context(), w.tenant, by, w.ids["admin"], w.owner.ck.t.Unix())
+				}
+				if own {
+					start = func() (store.Leaving, error) {
+						return w.owner.st.StartLeaving(t.Context(), w.tenant, w.ids["admin"], w.owner.ck.t.Unix())
+					}
+				}
+				if _, err := start(); err != nil {
+					t.Fatal(err)
+				}
+				if done {
+					w.svc.gone = []string{"user_a"}
+				}
+				w.job(t, store.LeavingFor-time.Second)
+				w.people(t, both)
+				w.admin.refuse(http.MethodDelete, w.path("owner"), "", http.StatusForbidden, "role_required", "")
+				w.job(t, time.Second)
+				if done {
+					w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+				} else {
+					w.kept(t, both)
+				}
+			})
+		}
+	}
+	t.Run("removed again", func(t *testing.T) {
+		w := newTwoOwners(t, false)
+		if _, err := w.owner.st.StartRemoval(t.Context(), w.tenant, w.ids["owner"], w.ids["admin"], w.owner.ck.t.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		w.owner.call(http.MethodDelete, w.path("admin"), "", http.StatusNoContent)
+		w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+	})
 }
 
 // The browser going away does not cut the sign-in service's answer short, and the call has an
-// end of its own, before the mark lapses.
+// end of its own, before the job takes over.
 func TestLetGoOutlivesTheBrowser(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -275,7 +478,7 @@ func TestLetGoOutlivesTheBrowser(t *testing.T) {
 	if err != nil {
 		t.Errorf("letGo of a closed browser = %v", err)
 	}
-	if letGoTimeout >= store.LeavingFor {
-		t.Errorf("the service has %v, but the mark lapses after %v", letGoTimeout, store.LeavingFor)
+	if all := letGoTimeout + 2*askTimeout; all >= store.LeavingFor {
+		t.Errorf("a request may take %v, but the job goes on without it after %v", all, store.LeavingFor)
 	}
 }

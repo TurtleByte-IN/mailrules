@@ -147,7 +147,7 @@ func (s *Store) SetRole(ctx context.Context, tenantID, by, userID int64, role st
 		if err != nil {
 			return fmt.Errorf("set role: %w", err)
 		}
-		t, err := readTeam(ctx, tx, tenantID, now)
+		t, err := readTeam(ctx, tx, tenantID)
 		if err != nil {
 			return err
 		}
@@ -279,7 +279,9 @@ func scanInvitation(row interface{ Scan(...any) error }) (Invitation, error) {
 
 // CreateInvitation stores an invitation of the tenant for inv.Email with inv.Role, sent by
 // inv.InvitedBy, expiring InvitationDays from now, and returns it. One that expired for the
-// same address is replaced. It fails, storing nothing, with ErrBadRole, ErrAlreadyMember
+// same address is replaced. It fails, storing nothing, with ErrBadRole, a *RoleError when
+// inv.InvitedBy is not an admin or owner of the team any more, is leaving it (StartRemoval),
+// or is not an owner and invites one, ErrAlreadyMember
 // when a member has the address, ErrHasAccount when a user of any other tenant has it (the
 // person must delete that account first), ErrAlreadyInvited when an invitation for it waits,
 // and a *SeatLimitError when the tenant's plan has no seat left (the count and the insert are
@@ -288,7 +290,16 @@ func (s *Store) CreateInvitation(ctx context.Context, tenantID int64, inv Invita
 	if RoleRank(inv.Role) == 0 {
 		return Invitation{}, ErrBadRole
 	}
+	need := RoleAdmin
+	if inv.Role == RoleOwner {
+		need = RoleOwner
+	}
 	err := s.change(ctx, tenantID, "invite", func(ctx context.Context, tx *txn) error {
+		if t, err := readTeam(ctx, tx, tenantID); err != nil {
+			return err
+		} else if err := t.may(inv.InvitedBy, need); err != nil {
+			return err
+		}
 		var member bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE tenant_id = ? AND lower(email) = lower(?) AND `+activeUsers+`)`,
 			tenantID, inv.Email).Scan(&member); err != nil {
@@ -371,14 +382,35 @@ func (s *Store) Invitations(ctx context.Context, tenantID, now int64) ([]Invitat
 	return out, nil
 }
 
-// RevokeInvitation deletes one of the tenant's invitations and returns it, recorded as
-// revoked, or as withdrawn with why when the daemon takes it back itself (it could not be
-// sent). The seat it held is checked for (queueSeatCheck). ErrNotFound for one it does not
-// have.
-func (s *Store) RevokeInvitation(ctx context.Context, tenantID, id int64, why string, now int64) (Invitation, error) {
+// RevokeInvitation deletes one of the tenant's invitations for the member by and returns it,
+// recorded as revoked. The seat it held is checked for (queueSeatCheck). It fails, changing
+// nothing, with a *RoleError when by is not an admin or owner of the team any more or is
+// leaving it (StartRemoval), and with ErrNotFound for an invitation the tenant does not have.
+func (s *Store) RevokeInvitation(ctx context.Context, tenantID, by, id, now int64) (Invitation, error) {
+	return s.takeInvitation(ctx, tenantID, id, now, "", func(ctx context.Context, tx *txn) error {
+		t, err := readTeam(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
+		return t.may(by, RoleAdmin)
+	})
+}
+
+// WithdrawInvitation is RevokeInvitation by the daemon itself, whoever is still in the team:
+// recorded as withdrawn, with why.
+func (s *Store) WithdrawInvitation(ctx context.Context, tenantID, id int64, why string, now int64) (Invitation, error) {
+	return s.takeInvitation(ctx, tenantID, id, now, why, func(context.Context, *txn) error { return nil })
+}
+
+// takeInvitation deletes the invitation when may, asked in the same transaction, allows it:
+// revoked, or withdrawn with why.
+func (s *Store) takeInvitation(ctx context.Context, tenantID, id, now int64, why string, may func(context.Context, *txn) error) (Invitation, error) {
 	var v Invitation
 	err := s.change(ctx, tenantID, "revoke invitation", func(ctx context.Context, tx *txn) error {
-		var err error
+		err := may(ctx, tx)
+		if err != nil {
+			return err
+		}
 		v, err = scanInvitation(tx.QueryRowContext(ctx, `SELECT `+invitationCols+` FROM invitations i LEFT JOIN users u ON u.id = i.invited_by
 			WHERE i.id = ? AND i.tenant_id = ?`, id, tenantID))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -438,7 +470,7 @@ func (s *Store) AcceptInvitation(ctx context.Context, tenantID int64, email stri
 		}
 		if was != role {
 			if was == RoleOwner {
-				if err := keepAnOwner(ctx, tx, tenantID, userID, now); err != nil {
+				if err := keepAnOwner(ctx, tx, tenantID, userID); err != nil {
 					return err
 				}
 			}
