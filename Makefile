@@ -49,16 +49,18 @@ test:
 # superuser DSN (Postgres 16+). Each test gets its own database, copied from a template the
 # harness migrates (internal/store/pgtest). `make pg-up` starts one in Docker. The store's
 # coverage is recorded across every package, and querycover fails when one of its
-# statements never ran: SQL that Postgres reads differently cannot ship untested.
+# statements never ran: SQL that Postgres reads differently cannot ship untested. -count=1: every
+# test runs, whatever a build cache remembers of an earlier run.
 test-postgres:
 	@if [ -z "$$MAILRULES_TEST_POSTGRES_DSN" ]; then echo "set MAILRULES_TEST_POSTGRES_DSN (make pg-up starts a local Postgres)"; exit 1; fi
-	@out=$$(mktemp); go test $(RACE) -coverpkg=./internal/store -coverprofile=$$out ./... && \
+	@out=$$(mktemp); go test -count=1 $(RACE) -coverpkg=./internal/store -coverprofile=$$out ./... && \
 		go run ./internal/store/querycover $$out; status=$$?; rm -f $$out; exit $$status
 
 PG_DSN := postgres://postgres:pw@127.0.0.1:55432/postgres?sslmode=disable
 
 pg-up:
-	docker run -d --rm --name mailrules-pg -e POSTGRES_PASSWORD=pw -p 55432:5432 postgres:17
+	docker run -d --rm --name mailrules-pg -e POSTGRES_PASSWORD=pw -p 55432:5432 postgres:17 \
+		-c fsync=off -c synchronous_commit=off -c full_page_writes=off # only tests use it: nothing has to survive a crash
 	@echo "export MAILRULES_TEST_POSTGRES_DSN='$(PG_DSN)'"
 
 pg-down:
