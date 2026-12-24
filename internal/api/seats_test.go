@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -349,6 +350,94 @@ func TestInvitationBeforeAChangeIsReported(t *testing.T) {
 			}
 		})
 	}
+}
+
+// join signs in someone without an invitation and returns where that sent them: "/" when they joined.
+func (w seatWorld) join(who string) string {
+	q := url.Values{"sub": {"user_" + who}, "email": {who + "@team.test"}, "org": {"org_team"}}
+	return w.owner.browser().do(http.MethodGet, teamStart+"?"+q.Encode(), "").header.Get("Location")
+}
+
+const seatsFull = "/?signin_error=" + ext.SignInSeatsFull
+
+// Someone joins without an invitation at the moment of a plan change or a freed seat (MAI-405):
+// whichever is second counts the first.
+func TestJoiningBesideAChangeOfSeats(t *testing.T) {
+	joinedAs := func(t *testing.T, w seatWorld, got, want string, paid int) {
+		t.Helper()
+		if got != want {
+			t.Errorf("joining led to %q, want %q", got, want)
+		}
+		w.covered(t)
+		if _, now := w.svc.stands(); now != paid || w.svc.bought != 0 {
+			t.Errorf("%d seats paid for, %d bought; want %d and none", now, w.svc.bought, paid)
+		}
+	}
+	for _, reported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the Owner takes fewer seats, reported at once: %v", reported), func(t *testing.T) {
+			w := newSeatWorld(t)
+			w.remove("member") // two people on 3 seats
+			var to string
+			wait := w.beside(func() { to = w.join("new") })
+			if reported {
+				w.svc.set(func(s *seatService) { s.after = func() { w.report(t) } })
+			}
+			if r := w.switchTo(monthlyFor2); r.status != http.StatusAccepted {
+				t.Fatalf("change = %d %s", r.status, r.raw)
+			}
+			wait()
+			joinedAs(t, w, to, seatsFull, 2)
+		})
+	}
+	t.Run("a freed seat is given back", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		var to string
+		wait := w.beside(func() { to = w.join("new") })
+		w.seatWorker(t)
+		wait()
+		joinedAs(t, w, to, seatsFull, 2)
+	})
+	t.Run("joining before the freed seat is given back", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		to := w.join("new")
+		w.seatWorker(t)
+		joinedAs(t, w, to, "/", 3)
+	})
+	t.Run("the change is refused", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDue })
+		var to string
+		wait := w.beside(func() { to = w.join("new") })
+		w.switchTo(monthlyFor2)
+		wait()
+		joinedAs(t, w, to, "/", 3)
+	})
+	// Those who take no seat wait for nobody.
+	t.Run("a member and someone invited sign in", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		if r := w.invite("third"); r.status != http.StatusCreated {
+			t.Fatalf("invitation = %d %s", r.status, r.raw)
+		}
+		end, err := w.owner.turns.take(t.Context(), w.tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer end()
+		signedIn := make(chan [2]string, 1)
+		go func() { signedIn <- [2]string{w.join("a"), w.join("third")} }()
+		select {
+		case to := <-signedIn:
+			if to != [2]string{"/", "/"} {
+				t.Errorf("signing in led to %q", to)
+			}
+		case <-time.After(20 * time.Second):
+			t.Error("signing in waits for a change of seats")
+		}
+	})
 }
 
 // Two invitations at once buy the two seats they need and no more.

@@ -1534,7 +1534,8 @@ type Host interface {
 	// (Provider, Subject), or makes one in that tenant who has no password, sets the user's
 	// email to id.Email, and starts the browser's session as a password sign-in does. The
 	// person who makes a tenant is its owner; one who joins a tenant that exists gets the
-	// role of the invitation waiting for their email (Team), or joins as a member. It
+	// role of the invitation waiting for their email (Team), or joins as a member; when
+	// nobody is left in it who is an owner, one of its members is made one. It
 	// fails, changing nothing, with ErrTenantMismatch, ErrEmailInUse, ErrSeatLimit or
 	// ErrRemovedMember (answer those with SignInFailed and the matching code), or with an
 	// error of the database. Whoever signed in, it takes the visitor's source out of the

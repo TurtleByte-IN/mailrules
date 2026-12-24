@@ -59,6 +59,21 @@ type SignedIn struct {
 
 // SignIn is SignInIdentity, saying also what it made.
 func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLimit) (SignedIn, error) {
+	for tried := 1; ; tried++ {
+		in, err := s.signIn(ctx, id, now, seats)
+		if !errors.Is(err, errMoved) || tried == 3 {
+			return in, err
+		}
+	}
+}
+
+// errMoved is a sign-in whose tenant or user became another one before it had the tenant's lock.
+var errMoved = errors.New("sign in identity: the team or the person changed meanwhile")
+
+// signIn is SignIn, or errMoved, changing nothing: on Postgres the tenant is found before its lock
+// is held, and its only member may delete their account in between. The tenant then has let go of its
+// organisation, and nobody may join it any more (MAI-415).
+func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLimit) (SignedIn, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
@@ -84,6 +99,9 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	if known {
 		if err := tx.scope(ctx, tenantID, true); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
+		}
+		if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
+			return SignedIn{}, err
 		}
 		if u, err = scanUser(tx.QueryRowContext(ctx, `SELECT u.id, u.email, u.password_hash, u.created_at, u.tenant_id, u.role
 			FROM identities i JOIN users u ON u.id = i.user_id
@@ -119,6 +137,11 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		if err := tx.scope(ctx, tenantID, true); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 		}
+		if !newTenant {
+			if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
+				return SignedIn{}, err
+			}
+		}
 		if newTenant && s.keys != nil {
 			if _, _, err := s.makeTenantKey(ctx, tx, tenantID); err != nil {
 				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
@@ -143,10 +166,38 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		}
 		u = User{ID: uid, Email: id.Email, CreatedAt: now, TenantID: tenantID, Role: role}
 	}
+	// The sign-in service may have deleted everyone in the team before: it had nobody to make its
+	// next owner then.
+	if !newTenant {
+		owner, err := ownerless(ctx, tx, tenantID, now)
+		if err != nil {
+			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
+		}
+		if owner == u.ID {
+			u.Role = RoleOwner
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 	}
 	return SignedIn{User: u, NewUser: !known, NewTenant: newTenant}, nil
+}
+
+// unmoved is errMoved unless id's tenant and user are still those of tenantID and userTenant, read
+// in tx, which holds the tenant's lock.
+func (s *Store) unmoved(ctx context.Context, tx *txn, id Identity, tenantID, userTenant int64) error {
+	t, err := s.findTenant(ctx, tx, ofExternal, id.Provider, id.Tenant)
+	if err != nil {
+		return fmt.Errorf("sign in identity: find tenant again: %w", err)
+	}
+	u, err := s.findTenant(ctx, tx, ofIdentity, id.Provider, id.Subject)
+	if err != nil {
+		return fmt.Errorf("sign in identity: find user again: %w", err)
+	}
+	if t != tenantID || u != userTenant {
+		return errMoved
+	}
+	return nil
 }
 
 // sqliteTenantOf is, for SQLite, what mailrules_tenant_of answers for the kinds a sign-in

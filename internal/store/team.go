@@ -73,9 +73,10 @@ type SeatLimit func(p PlanState) int
 // SeatLimitError is a member or an invitation refused because every seat of the tenant's
 // plan is taken.
 type SeatLimitError struct {
-	Limit int // the seats the plan has
-	Used  int // members and invitations waiting
-	Most  int // the most seats the plan sells, when no more can be bought; 0 while they can
+	TenantID int64
+	Limit    int // the seats the plan has
+	Used     int // members and invitations waiting
+	Most     int // the most seats the plan sells, when no more can be bought; 0 while they can
 }
 
 func (e *SeatLimitError) Error() string {
@@ -179,8 +180,7 @@ func (s *Store) SetRole(ctx context.Context, tenantID, by, userID int64, role st
 }
 
 // promoteHeir makes, in tx, the longest-standing remaining member an owner when userID, who
-// is leaving, is the tenant's last owner and anyone else remains: an admin if there is one,
-// else a member. The change is recorded under MailRules.
+// is leaving, is the tenant's last owner and anyone else remains (nextOwner).
 func promoteHeir(ctx context.Context, tx *txn, tenantID, userID, now int64) error {
 	var role string
 	if err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, userID).Scan(&role); err != nil {
@@ -189,30 +189,82 @@ func promoteHeir(ctx context.Context, tx *txn, tenantID, userID, now int64) erro
 	if role != RoleOwner {
 		return nil
 	}
-	// An owner who is leaving is still one: the next is made as they go, if they do.
+	_, err := nextOwner(ctx, tx, tenantID, userID, now)
+	return err
+}
+
+// ownerless makes, in tx, the next owner of a tenant that has members and none of them an owner,
+// and returns who that is, or 0.
+func ownerless(ctx context.Context, tx *txn, tenantID, now int64) (int64, error) {
 	var owners int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE tenant_id = ? AND role = ? AND id != ? AND `+activeUsers,
-		tenantID, RoleOwner, userID).Scan(&owners); err != nil {
-		return fmt.Errorf("count owners: %w", err)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE tenant_id = ? AND role = ? AND `+activeUsers,
+		tenantID, RoleOwner).Scan(&owners); err != nil {
+		return 0, fmt.Errorf("count owners: %w", err)
 	}
 	if owners > 0 {
-		return nil
+		return 0, nil
 	}
-	var heir int64
-	var email, was string
-	err := tx.QueryRowContext(ctx, `SELECT id, email, role FROM users WHERE tenant_id = ? AND id != ? AND `+activeUsers+`
-		ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, created_at, id LIMIT 1`, tenantID, userID).Scan(&heir, &email, &was)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil // nobody stays
-	}
+	return nextOwner(ctx, tx, tenantID, 0, now)
+}
+
+// nextOwner makes, in tx, the longest-standing member of the tenant but userID its owner, unless it
+// has one: an admin if there is one, else a member. It returns who it made one, or 0. The change is
+// recorded under MailRules.
+//
+// An owner who is leaving does not count as one, though they may turn out to stay: until that is
+// settled they may do nothing as one, and the sign-in service may not say for long (MAI-429). The
+// team then has two. For the same reason someone leaving is made one only when nobody else remains,
+// and not while an owner is among them, who goes on being one if they stay. A mark that cannot be
+// read keeps nobody from being forgotten: whoever it is of counts as staying.
+func nextOwner(ctx context.Context, tx *txn, tenantID, userID, now int64) (int64, error) {
+	t, _, err := members(ctx, tx, tenantID)
 	if err != nil {
-		return fmt.Errorf("find the next owner: %w", err)
+		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET role = ? WHERE id = ?`, RoleOwner, heir); err != nil {
-		return fmt.Errorf("make the next owner: %w", err)
+	rows, err := tx.QueryContext(ctx, `SELECT id, email, role FROM users WHERE tenant_id = ? AND id != ? AND `+activeUsers+`
+		ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, created_at, id`, tenantID, userID)
+	if err != nil {
+		return 0, fmt.Errorf("find the next owner: %w", err)
 	}
-	return recordAs(ctx, tx, tenantID, now, Actor{Name: "MailRules"}, AuditMemberRoleChanged, email,
-		RoleName(was)+" to Owner: the team's last owner left")
+	defer rows.Close()
+	type candidate struct {
+		id         int64
+		email, was string
+	}
+	var staying, leaving candidate // the first of each
+	ownerLeaving := false
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.email, &c.was); err != nil {
+			return 0, fmt.Errorf("find the next owner: %w", err)
+		}
+		m, _ := t.find(c.id)
+		switch {
+		case c.was == RoleOwner && !m.leaving:
+			return 0, nil
+		case c.was == RoleOwner:
+			ownerLeaving = true
+		case !m.leaving && staying.id == 0:
+			staying = c
+		case m.leaving && leaving.id == 0:
+			leaving = c
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("find the next owner: %w", err)
+	}
+	heir := staying
+	if heir.id == 0 && !ownerLeaving {
+		heir = leaving
+	}
+	if heir.id == 0 {
+		return 0, nil // nobody stays, or an owner may
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET role = ? WHERE id = ?`, RoleOwner, heir.id); err != nil {
+		return 0, fmt.Errorf("make the next owner: %w", err)
+	}
+	return heir.id, recordAs(ctx, tx, tenantID, now, Actor{Name: "MailRules"}, AuditMemberRoleChanged, heir.email,
+		RoleName(heir.was)+" to Owner: the team's last owner left")
 }
 
 // SeatsUsed counts the seats the tenant has taken at now: its members (a removed or
@@ -254,7 +306,7 @@ func (s *Store) takeSeat(ctx context.Context, tx *txn, tenantID, now int64, seat
 		return err
 	}
 	if used >= limit {
-		return &SeatLimitError{Limit: limit, Used: used}
+		return &SeatLimitError{TenantID: tenantID, Limit: limit, Used: used}
 	}
 	return nil
 }

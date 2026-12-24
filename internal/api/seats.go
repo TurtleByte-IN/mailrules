@@ -19,12 +19,12 @@ import (
 // or expired, is given back by the seat worker (LowerSeats), never below the plan's least.
 // Both change the seats alone (ext.PlanChange.SeatsOnly): the plan and period are the ones the
 // subscription has at the billing service, which an Owner may have changed since the last report.
-// Joining without an invitation buys none: it is refused while every seat is taken.
+// Joining without an invitation buys none: it is refused while every seat is taken (signInSeated).
 //
 // Whatever counts the team's people and has the subscription changed for that count takes the
 // tenant's turn (SeatTurns): an invitation until it is kept, an Owner's change of plan and the seat
-// worker. So each counts what the one before it did, and none leaves more people than seats
-// (MAI-396).
+// worker. So does someone who joins without an invitation. So each counts what the one before it
+// did, and none leaves more people than seats (MAI-396, MAI-405).
 //
 // What only frees a seat takes no turn: a removal, by its request or finished later (LeavingJob),
 // a revoked invitation. It queues a check in the transaction that frees the seat, and the seat
@@ -92,6 +92,41 @@ func (s *server) seatsConfirmed(seats int) store.SeatLimit {
 		}
 		return limit(p)
 	}
+}
+
+// signInSeated is store.SignIn. Someone who joins a team on a plan sold by the seat without an invitation
+// takes one of its seats: that is counted in the tenant's turn, and by the seats the billing service
+// last agreed to. Those last reported may be more, when a seat was given back or an Owner chose
+// fewer moments ago (MAI-405). Nobody else waits for a turn: a first try without one finds out who
+// has to.
+func (s *server) signInSeated(ctx context.Context, in store.Identity) (store.SignedIn, error) {
+	limit := s.seatLimit()
+	if limit == nil {
+		return s.store.SignIn(ctx, in, s.now().Unix(), nil)
+	}
+	joins := false
+	made, err := s.store.SignIn(ctx, in, s.now().Unix(), func(p store.PlanState) int {
+		if _, ok := perSeat(s.billing(), p); ok {
+			joins = true
+			return 0
+		}
+		return limit(p)
+	})
+	var full *store.SeatLimitError
+	if !joins || !errors.As(err, &full) {
+		return made, err
+	}
+	end, err := s.SeatTurns.take(ctx, full.TenantID)
+	if err != nil {
+		return store.SignedIn{}, err
+	}
+	defer end()
+	return s.store.SignIn(ctx, in, s.now().Unix(), func(p store.PlanState) int {
+		if _, ok := perSeat(s.billing(), p); ok {
+			return p.SeatsAgreed
+		}
+		return limit(p)
+	})
 }
 
 // seatsAgreed stores the seats the billing module says the subscription has now.
