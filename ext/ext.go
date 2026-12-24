@@ -503,12 +503,18 @@ type Billing struct {
 	//
 	// A change the billing service refuses for as long as the subscription stands as it does
 	// is ErrCancellationScheduled, ErrPauseScheduled, ErrPaused or ErrPaymentDue, wrapped or
-	// not. A cancellation or a payment due is told to the Owner as the reason. A freed seat
+	// not; one whose payment is refused is ErrPaymentDeclined or ErrChargeLimit. A cancellation, a
+	// payment due or a payment declined is told to the Owner as the reason. A freed seat
 	// waits until the module reports the subscription active (Host.SetPlan), and is asked about
 	// again before that in case the report was lost: once the paid period is over, and with
-	// ErrPaused or ErrPaymentDue about once a day. ErrRenewing is asked again after half an hour. The module should answer such a repeat from
-	// what the subscription is, without having the billing service refuse it again. Any other
-	// error is a failure that may pass.
+	// ErrPaused or ErrPaymentDue about once a day. So is a seat missing after ErrPaymentDeclined or
+	// ErrChargeLimit, so that a card is not tried over and over. ErrRenewing is asked again after
+	// half an hour. The module should answer such a repeat from what the subscription is, without
+	// having the billing service refuse it again. Any other error is a failure that may pass.
+	//
+	// The daemon begins at most 5 of these calls of its own every 5 seconds, however many teams
+	// wait, to stay well below what a billing service takes in a minute. Invitations and the
+	// Owners' own changes are not counted in that.
 	//
 	// It returns the seats the subscription has after the call, as the billing service has it: 0
 	// for a plan not sold by the seat. The daemon goes by them until a later moment is reported
@@ -681,6 +687,12 @@ var (
 	// ErrNotSoldBySeat is Billing.ChangePlan refusing to add a seat because the subscription is
 	// no longer on a plan sold by the seat: an Owner switched, and it is not reported yet.
 	ErrNotSoldBySeat = errors.New("the subscription is not on a plan sold by the seat")
+	// ErrPaymentDeclined is Billing.ChangePlan refusing a change that is charged at once because
+	// the payment for it was refused, or there is no payment method to charge. Nothing changed.
+	ErrPaymentDeclined = errors.New("the payment for the change was declined")
+	// ErrChargeLimit is Billing.ChangePlan refusing a change that is charged at once because the
+	// subscription was charged too often lately. Nothing changed.
+	ErrChargeLimit = errors.New("the subscription was charged too often lately: no change that is charged at once for now")
 	// ErrPaymentDue is Billing.ChangePlan refusing a change because a renewal is unpaid.
 	ErrPaymentDue = errors.New("a payment is due: the subscription cannot be changed until it is paid")
 )
@@ -705,7 +717,9 @@ type Plan struct {
 	CompanySignInAddOn bool
 	// At is, in a report (Host.SetPlan), the moment at the billing service it tells of, such as when
 	// its event occurred: reports can arrive late, after a newer answer to Billing.ChangePlan, whose
-	// seats then stand. Zero when not known; Host.Plan leaves it zero.
+	// seats then stand. When the plan becomes that of another subscription, it is the moment the
+	// module says so: no answer about the earlier one counts then. Zero when not known; Host.Plan
+	// leaves it zero.
 	At time.Time
 }
 

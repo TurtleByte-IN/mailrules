@@ -390,6 +390,14 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, ext.ErrNotSoldBySeat): // an Owner switched, and it is not reported yet
 		s.planRequired(w, "team")
 		return
+	case errors.Is(err, ext.ErrPaymentDeclined):
+		slog.InfoContext(ctx, "the payment for a seat was declined; nobody was invited", "error", err.Error())
+		msg := paymentFailed
+		if !allowed(r, store.RoleOwner) { // Manage billing is an Owner's
+			msg = "The last payment for your team's plan failed, so no seat could be added and nobody was invited. Ask an Owner to update the payment method in Manage billing, then try again."
+		}
+		writeError(w, http.StatusConflict, "payment_due", msg, "")
+		return
 	case errors.As(err, &refused):
 		slog.ErrorContext(ctx, "the billing service did not add a seat for an invitation; nobody was invited", "seats", refused.seats, "error", refused.err.Error())
 		writeError(w, http.StatusBadGateway, "billing_error", "The billing service could not add a seat for this invitation, so nobody was invited. Try again in a few minutes.", "")
@@ -452,7 +460,8 @@ func (e seatRefused) Unwrap() error { return e.err }
 //
 // Asking for more seats than it last agreed to may buy one, also when it answers with an error: it
 // can fail after the change was made. That is recorded first (store.SeatBuying), so that the seat is
-// given back when the invitation is not kept, even if the daemon stops half-way. Seats an Owner
+// given back when the invitation is not kept, even if the daemon stops half-way. After a clear
+// refusal nothing was bought, and a check waiting for another reason keeps its time. Seats an Owner
 // bought ahead are never asked for that way. A refusal is a seatRefused, storing nothing.
 func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitation, now int64) (stored store.Invitation, err error) {
 	end, err := s.SeatTurns.take(ctx, tenantID)
@@ -460,7 +469,7 @@ func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitatio
 		return stored, err
 	}
 	defer end()
-	buying, kept := false, false
+	buying, bought, kept := false, false, false // bought: one may have been, whatever became of the invitation
 	defer func() {
 		if !buying {
 			return
@@ -468,7 +477,7 @@ func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitatio
 		// Before the turn ends, and not cut short by the browser leaving.
 		ctx := context.WithoutCancel(ctx)
 		settle := func() error { return s.store.QueueSeatCheck(ctx, tenantID, now) }
-		if kept {
+		if kept || !bought {
 			settle = func() error { return s.store.SeatBought(ctx, tenantID) }
 		}
 		if serr := settle(); serr != nil { // the check stays, and finds what is so
@@ -500,6 +509,7 @@ func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitatio
 		// Not cut short by the browser leaving: a seat bought must be known to be bought.
 		seats, cerr := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan,
 			Interval: p.Interval, Seats: need, CompanySignIn: p.CompanySignInAddOn, SeatsOnly: ext.SeatsAdded})
+		bought = bought || !seatsRefused(cerr)
 		switch {
 		case cerr == nil:
 			s.seatsAgreed(ctx, tenantID, seats)

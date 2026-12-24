@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,18 +112,23 @@ func TestSeatWorker(t *testing.T) {
 // A freed seat the billing module refuses for as long as the subscription stands as it does,
 // cancelled or with a payment due (MAI-375), is asked about once, then not again until the
 // module reports the subscription active or the paid period is over; about once a day while a
-// payment is due (MAI-395).
+// payment is due or refused, and after half an hour while it is about to renew (MAI-395).
 func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 	const paidUntil = 5_000_000
 	for _, c := range []struct {
 		name    string
 		refusal error
 		status  string // the plan's, as reported
+		again   int64  // seconds until it is asked again; 0: not before the paid period is over
 	}{
-		{"cancelled", ext.ErrCancellationScheduled, store.StatusCancelsAtPeriodEnd},
-		{"cancelled, not reported yet", ext.ErrCancellationScheduled, store.StatusActive},
-		{"payment due", ext.ErrPaymentDue, store.StatusPastDue},
-		{"about to pause", ext.ErrPauseScheduled, store.StatusActive},
+		{"cancelled", ext.ErrCancellationScheduled, store.StatusCancelsAtPeriodEnd, 0},
+		{"cancelled, not reported yet", ext.ErrCancellationScheduled, store.StatusActive, 0},
+		// Paid on any day, and the report may be lost.
+		{"payment due", ext.ErrPaymentDue, store.StatusPastDue, 24 * 3600},
+		{"payment declined", ext.ErrPaymentDeclined, store.StatusActive, 24 * 3600},
+		{"charged too often", ext.ErrChargeLimit, store.StatusActive, 24 * 3600},
+		{"about to pause", ext.ErrPauseScheduled, store.StatusActive, 0},
+		{"about to renew", ext.ErrRenewing, store.StatusActive, 30 * 60},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -162,13 +169,11 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			run(1000, 1, "a seat was freed")
-			const day = 24 * 3600
 			before := 1
-			if errors.Is(c.refusal, ext.ErrPaymentDue) {
-				// Paid on any day, and the report may be lost: asked once a day.
-				run(1000+day-1, 1, "not a day later")
-				run(1000+day, 2, "a day later")
-				run(1000+day+60, 2, "a minute after that")
+			if c.again != 0 {
+				run(1000+c.again-1, 1, "before it is time")
+				run(1000+c.again, 2, "when it is time")
+				run(1000+c.again+60, 2, "a minute after that")
 				before = 3
 			}
 			run(paidUntil-1, before, "nothing changed until the paid period's last second")
@@ -473,15 +478,16 @@ func TestSeatWorkerStuckOnOneTeam(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	started, handled := make(chan struct{}, 10), make(chan int64, 10)
-	w := &seatWorker{store: st, every: 10 * time.Millisecond, lower: func(ctx context.Context, tenant int64, _ time.Time) error {
+	var started atomic.Int32
+	handled := make(chan int64, 10)
+	w := &seatWorker{store: st, every: 10 * time.Millisecond, lower: func(ctx context.Context, tenant int64, _ time.Time, settle func(store.SeatCheck, error) error) error {
 		if tenant == tenants[0] {
-			started <- struct{}{}
+			started.Add(1)
 			<-ctx.Done()
 			return ctx.Err()
 		}
 		handled <- tenant
-		return nil
+		return doneOnce(ctx, st, tenant, settle)
 	}}
 	free(tenants[0])
 	free(tenants[1])
@@ -501,9 +507,128 @@ func TestSeatWorkerStuckOnOneTeam(t *testing.T) {
 		}
 	}
 	time.Sleep(100 * time.Millisecond)
-	if len(started) != 1 {
-		t.Errorf("the stuck check was started %d times, want once", len(started))
+	if n := started.Load(); n != 1 {
+		t.Errorf("the stuck check was started %d times, want once", n)
 	}
 	stop()
 	<-ended
+}
+
+// doneOnce settles the tenant's check as handled.
+func doneOnce(ctx context.Context, st *store.Store, tenant int64, settle func(store.SeatCheck, error) error) error {
+	c, err := st.SeatCheck(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	return settle(c, nil)
+}
+
+// seatTeams are n teams on 3 seats, one of them freed; cover: and a seat may be missing.
+func seatTeams(t *testing.T, st *store.Store, n int, cover bool) {
+	t.Helper()
+	ctx := t.Context()
+	for i := range n {
+		org := fmt.Sprintf("org_%d", i)
+		u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: org, Email: org + "@team.test", Tenant: org}, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.SetPlan(ctx, u.TenantID, store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusActive, Record: org, Seats: 3}, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.QueueSeatCheck(ctx, u.TenantID, 1); err != nil {
+			t.Fatal(err)
+		}
+		if cover {
+			if err := st.CoverSeats(ctx, u.TenantID, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// However many teams wait, the worker makes at most seatsCalls calls of the billing module at a
+// look, 65 in a minute of looks. The hosted module makes two requests for each and Paddle takes 240
+// a minute: over half are left. Every team's turn comes.
+func TestSeatWorkerManyTeams(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		teams int
+		cover bool // a seat may be missing too, which takes a second call
+	}{{"300 teams", 300, false}, {"60 teams with two calls each", 60, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _ := storetest.New(t)
+			seatTeams(t, st, c.teams, c.cover)
+			var calls atomic.Int32
+			billing := &ext.Billing{
+				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
+					calls.Add(1)
+					if ch.SeatsOnly == ext.SeatsFreed && c.cover {
+						return 0, nil // as if on no plan with seats: whether everyone has one is asked too
+					}
+					return ch.Seats, nil
+				},
+			}
+			now := time.Unix(1000, 0)
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
+			var looks []int
+			for range c.teams {
+				before := calls.Load()
+				if err := w.once(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if calls.Load() == before {
+					break
+				}
+				looks = append(looks, int(calls.Load()-before))
+				now = now.Add(seatsEvery)
+			}
+			perMinute := int(time.Minute/seatsEvery) + 1 // looks that fall within one minute
+			most := 0
+			for i := range looks {
+				sum := 0
+				for _, n := range looks[i:min(i+perMinute, len(looks))] {
+					sum += n
+				}
+				most = max(most, sum)
+			}
+			const requests, limit = 2, 240 // a call's, and Paddle's a minute
+			t.Logf("%d teams: %d looks, at most %d calls in a minute, %d requests of %d", c.teams, len(looks), most, most*requests, limit)
+			if most > 65 || most*requests > limit*6/10 {
+				t.Errorf("%d calls in one minute, %d requests: too close to %d", most, most*requests, limit)
+			}
+			if cs, err := st.WaitingSeatChecks(ctx, 1<<40, 10); err != nil || len(cs) != 0 {
+				t.Errorf("still waiting: %+v, %v", cs, err)
+			}
+		})
+	}
+}
+
+// The billing service does not answer: no more than seatsAtOnce checks hang at a time.
+func TestSeatWorkerAtMostAtOnce(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	st, _ := storetest.New(t)
+	seatTeams(t, st, seatsAtOnce+2*seatsCalls, false)
+	var hanging atomic.Int32
+	w := &seatWorker{store: st, lower: func(ctx context.Context, _ int64, _ time.Time, _ func(store.SeatCheck, error) error) error {
+		hanging.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	for range 2 * seatsAtOnce / seatsCalls {
+		if err := w.start(ctx, func(err error) { t.Error(err) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); hanging.Load() < seatsAtOnce && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // for one too many
+	if n := hanging.Load(); n != 20 {
+		t.Errorf("%d checks at a time, want 20", n)
+	}
+	stop()
+	w.running.Wait()
 }

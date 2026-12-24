@@ -88,7 +88,7 @@ func (s *Store) SeatCheck(ctx context.Context, tenantID int64) (SeatCheck, error
 func (s *Store) WaitingSeatChecks(ctx context.Context, now int64, limit int) ([]SeatCheck, error) {
 	var waiting []outboxRow[SeatCheck]
 	err := s.eachTenant(ctx, tenantsSeats, func(ctx context.Context, _ int64) error {
-		rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, version, created_at, attempts, next_at FROM seat_checks
+		rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, version, created_at, attempts, freed, cover, next_at FROM seat_checks
 			WHERE next_at <= ? ORDER BY next_at, tenant_id LIMIT ?`, now, limit)
 		if err != nil {
 			return err
@@ -97,7 +97,7 @@ func (s *Store) WaitingSeatChecks(ctx context.Context, now int64, limit int) ([]
 		for rows.Next() {
 			var c SeatCheck
 			var next int64
-			if err := rows.Scan(&c.TenantID, &c.Version, &c.CreatedAt, &c.Attempts, &next); err != nil {
+			if err := rows.Scan(&c.TenantID, &c.Version, &c.CreatedAt, &c.Attempts, &c.Freed, &c.Cover, &next); err != nil {
 				return err
 			}
 			waiting = append(waiting, outboxRow[SeatCheck]{row: c, next: next, id: c.TenantID})
@@ -155,8 +155,8 @@ func (s *Store) SeatBuying(ctx context.Context, tenantID, now, due int64) error 
 	return nil
 }
 
-// SeatBought takes back one SeatBuying: the invitation is kept, and the seat used. The check goes
-// with it unless a seat was freed besides, or one may be missing.
+// SeatBought takes back one SeatBuying: the invitation is kept, and the seat used, or the billing
+// module clearly refused to sell one. The check goes with it unless a seat was freed besides, or one may be missing.
 func (s *Store) SeatBought(ctx context.Context, tenantID int64) error {
 	ctx = WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
