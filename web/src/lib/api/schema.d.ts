@@ -1883,7 +1883,7 @@ export interface paths {
          *     | `usage.updated` | `EventEmpty` | a model call was recorded: refetch stats |
          *     | `notifications.changed` | `EventEmpty` | a notification destination was added or removed, or a delivery recorded: refetch `/api/notifications` |
          *     | `questions.changed` | `EventEmpty` | a question about the person's moves was asked, brought up to date or answered: refetch `/api/activity/questions` |
-         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended), or a freed seat was given back: refetch `/api/plan`, `/api/settings` (its `features`), `/api/limits` and `/api/members` |
+         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended), or an invitation took a seat or a freed one was given back: refetch `/api/plan`, `/api/settings` (its `features`), `/api/limits` and `/api/members` |
          *
          *     The daemon keeps the last 200 events. A client that reconnects sends the last id it saw
          *     in `Last-Event-ID` (EventSource does this by itself) and is first sent what it missed;
