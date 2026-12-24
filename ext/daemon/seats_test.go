@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/api"
+	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 	"github.com/TurtleByte-IN/mailrules/internal/store/storetest"
 )
@@ -233,8 +235,8 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 					return ch.Seats, answer
 				},
 			}
-			now := time.Unix(1000, 0)
-			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
+			now, hub := time.Unix(1000, 0), events.NewHub()
+			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), hub: hub, now: func() time.Time { return now }}
 			run := func(at int64, want int) {
 				t.Helper()
 				now = time.Unix(at, 0)
@@ -243,6 +245,16 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 				}
 				if len(asked) != want {
 					t.Fatalf("at %d: asked %d times, want %d", at, len(asked), want)
+				}
+				// Open screens hear of a check that was handled, and of no refusal (MAI-430).
+				handled := 0
+				if _, err := st.SeatCheck(ctx, u.TenantID); errors.Is(err, store.ErrNotFound) {
+					handled = 1
+				}
+				told, _, stop := hub.Subscribe(math.MaxInt64) // everything so far
+				stop()
+				if len(told) != handled || handled == 1 && (told[0].Name != events.PlanChanged || told[0].TenantID != u.TenantID) {
+					t.Errorf("at %d: told %+v, want %d plan.changed", at, told, handled)
 				}
 			}
 			if err := st.QueueSeatCheck(ctx, u.TenantID, 1000); err != nil {

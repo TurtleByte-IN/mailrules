@@ -376,7 +376,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	defer func() { stopAll(); <-seating }()
 	go func() {
 		defer close(seating)
-		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules, seatTurns)}).Run(ctx)
+		(&seatWorker{store: wst, lower: api.LowerSeats(wst, modules, seatTurns), hub: hub}).Run(ctx)
 	}()
 	dryRun, err := st.DryRun(ctx, store.SelfHostTenant, cfg.DryRun)
 	if err != nil {

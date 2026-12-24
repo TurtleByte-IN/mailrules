@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Invitation, Member, Role } from '../lib/api/members';
+import { dispatch } from '../lib/api/events';
 import { error, serve } from '../lib/state/activity.fixtures';
 import { auth } from '../lib/state/auth.svelte';
 import { plan } from '../lib/state/plan.svelte';
@@ -114,6 +115,18 @@ describe('an Admin', () => {
     await screen.findByText(/20 of 20 seats used/);
     expect(screen.queryByRole('button', { name: 'Add a seat and send' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Send invitation' }).closest('form')!.textContent).not.toContain('charged now');
+  });
+
+  it('says that an invitation adds a seat once the one just freed was given back', async () => {
+    const seats = { used: 4, limit: 5, max: 20, price: '$8 a seat a month' };
+    daemon(2, undefined, seats);
+    render(Members);
+    await list();
+    expect(screen.getByRole('button', { name: 'Send invitation' })).toBeTruthy();
+    seats.limit = 4;
+    dispatch('plan.changed', {});
+    const button = await screen.findByRole('button', { name: 'Add a seat and send' });
+    expect(button.closest('form')!.textContent).toContain('charged now for the rest of the billing period');
   });
 
   it('says nothing of adding a seat while one is free', async () => {

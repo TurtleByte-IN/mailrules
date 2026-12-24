@@ -1876,7 +1876,7 @@ export interface paths {
          *     | `usage.updated` | `EventEmpty` | a model call was recorded: refetch stats |
          *     | `notifications.changed` | `EventEmpty` | a notification destination was added or removed, or a delivery recorded: refetch `/api/notifications` |
          *     | `questions.changed` | `EventEmpty` | a question about the person's moves was asked, brought up to date or answered: refetch `/api/activity/questions` |
-         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended): refetch `/api/plan`, `/api/settings` (its `features`) and `/api/limits` |
+         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended), or a freed seat was given back: refetch `/api/plan`, `/api/settings` (its `features`), `/api/limits` and `/api/members` |
          *
          *     The daemon keeps the last 200 events. A client that reconnects sends the last id it saw
          *     in `Last-Event-ID` (EventSource does this by itself) and is first sent what it missed;
@@ -3587,7 +3587,7 @@ export interface components {
         Seats: {
             /** @description Members still in the team and invitations waiting; a removed member holds none */
             used: number;
-            /** @description The seats the plan has; null = any number (a build that sells no plans) */
+            /** @description The seats the plan has, on one sold by the seat those the billing service last agreed to (`seats_agreed` on GET /api/plan); null = any number (a build that sells no plans) */
             limit: number | null;
             /** @description With `price`: the most seats the plan sells (`max_seats`); an invitation past it is refused. Null otherwise */
             max: number | null;

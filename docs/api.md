@@ -107,7 +107,7 @@ Nothing needs a restart: the dry-run and `trash_to_folder` switches are read bef
 | `usage.updated` | `{}` | a model call was recorded |
 | `notifications.changed` | `{}` | a notification destination was added or removed, or the module reported a delivery |
 | `questions.changed` | `{}` | a question about emails the person moved was asked, brought up to date or answered |
-| `plan.changed` | `{}` | the tenant's plan changed (bought, changed or ended): refetch `/api/plan`, `/api/settings` and `/api/limits` |
+| `plan.changed` | `{}` | the tenant's plan changed (bought, changed or ended), or a freed seat was given back: refetch `/api/plan`, `/api/settings`, `/api/limits` and `/api/members` |
 
 The daemon keeps the last 200 events. A browser's `EventSource` reconnects by itself and sends `Last-Event-ID`; the daemon then first sends what was missed. A new client is sent only what happens from then on. Event ids restart with the daemon; an id from before a restart replays everything kept.
 

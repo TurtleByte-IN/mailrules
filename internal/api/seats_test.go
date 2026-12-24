@@ -1123,6 +1123,10 @@ func TestSeatsShownAreThoseAgreedTo(t *testing.T) {
 		if p["seats"] != float64(reported) || p["seats_agreed"] != float64(agreed) {
 			t.Errorf("seats %v, agreed to %v; want %d and %d", p["seats"], p["seats_agreed"], reported, agreed)
 		}
+		// Members says by it whether an invitation buys a seat (MAI-430).
+		if s := w.owner.call(http.MethodGet, "/api/members", "", http.StatusOK)["seats"].(map[string]any); s["limit"] != float64(agreed) {
+			t.Errorf("Members says %v seats, want %d", s["limit"], agreed)
+		}
 	}
 	shown(5, 5)
 	if r := w.invite("d"); r.status != http.StatusCreated {
@@ -1130,6 +1134,14 @@ func TestSeatsShownAreThoseAgreedTo(t *testing.T) {
 	}
 	w.remove("member")
 	w.seatWorker(t) // 5 to 3
+	shown(5, 3)
+	w.svc.set(func(s *seatService) { s.bought = 0 })
+	if r := w.invite("e"); r.status != http.StatusCreated || w.svc.bought != 1 {
+		t.Errorf("an invitation past the seats shown = %d %s, %d bought; want one", r.status, r.raw, w.svc.bought)
+	}
+	shown(5, 4)
+	w.owner.call(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(w.invitation(t, "e"), 10), "", http.StatusNoContent)
+	w.seatWorker(t)
 	shown(5, 3)
 	w.svc.set(func(s *seatService) { s.bought = 0 })
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":3}`); r.status != http.StatusConflict || r.body.Error.Code != "same_plan" {
