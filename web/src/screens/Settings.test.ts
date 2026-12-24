@@ -642,6 +642,29 @@ describe('Delete my account', () => {
     expect(confirmButton().disabled).toBe(false);
   });
 
+  // Who is told that their paid plan ends (MAI-412): only someone who pays, and whose team goes too.
+  it.each([
+    ['alone on a paid plan', 1, { subscribed: true, read_only: false }, true],
+    ['alone on a cancelled plan that still runs', 1, { subscribed: true, read_only: false, status: 'cancels_at_period_end' }, true],
+    ['in a team that stays', 2, { subscribed: true, read_only: false }, false],
+    ['on the trial', 1, { subscribed: false, read_only: false }, false],
+    ['on a plan that ended', 1, { subscribed: true, read_only: true }, false],
+    ['self-hosted, with no plans', 1, null, false],
+  ])('%s, the window says the paid plan ends: %3$s', async (_who, members, value, told) => {
+    auth.members = members;
+    plan.value = value as PlanInfo | null;
+    try {
+      await show(on());
+      await fireEvent.click(card().getByRole('button', { name: 'Delete my account' }));
+      const text = card().getByRole('alertdialog').textContent;
+      const said = "Your paid plan ends at once and won't renew. If a payment is already being taken, we'll refund it. To ask for a refund within 14 days of your first payment, write to support@mailrules.app.";
+      expect(text?.includes(said)).toBe(told);
+      expect(text?.includes('paid plan')).toBe(told);
+    } finally {
+      plan.value = null;
+    }
+  });
+
   it('says a team member keeps the team its rules', async () => {
     auth.members = 3;
     await show(on());

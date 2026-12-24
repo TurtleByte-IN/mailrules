@@ -712,6 +712,11 @@ func (h host) SetPlan(ctx context.Context, tenantID int64, p ext.Plan) error {
 	return nil
 }
 
+// EndPlan has a reported subscription of a tenant nobody is left in ended (ext.Host).
+func (h host) EndPlan(ctx context.Context, tenantID int64, record string) (bool, error) {
+	return h.s.store.EndReportedPlan(ctx, tenantID, record, h.s.now().Unix())
+}
+
 // Plan returns the tenant's plan as the daemon has it now (ext.Host), with whether it may use
 // company sign-in and, for a tenant that lost it, when it stops (checkCompanySignIn, which
 // may save that date).
@@ -774,12 +779,12 @@ func contentPolicy(b *ext.Billing) string {
 // checkBilling refuses a Billing the daemon cannot serve: a plan the build sells missing or
 // unnamed, a feature that is not one of the build's, a Team plan not sold by the seat or
 // another plan that is, a MaxSeats below its MinSeats or past seatCeiling, no Checkout,
-// ChangePlan or Portal, a Script that is not one of the module's Public GET routes, a source that is not an https origin, or company sign-in
+// ChangePlan, Portal or End, a Script that is not one of the module's Public GET routes, a source that is not an https origin, or company sign-in
 // terms it cannot serve (checkCompanySignIn).
 func checkBilling(m ext.Module, publicGet map[string]bool, built map[string]bool) error {
 	b := m.Billing
-	if b.Checkout == nil || b.ChangePlan == nil || b.Portal == nil {
-		return fmt.Errorf("module %s: Billing needs Checkout, ChangePlan and Portal", m.Name)
+	if b.Checkout == nil || b.ChangePlan == nil || b.Portal == nil || b.End == nil {
+		return fmt.Errorf("module %s: Billing needs Checkout, ChangePlan, Portal and End", m.Name)
 	}
 	if err := checkCompanySignIn(m, built[companySignInFeature]); err != nil {
 		return err

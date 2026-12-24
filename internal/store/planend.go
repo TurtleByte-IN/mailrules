@@ -204,7 +204,7 @@ func (s *Store) RemoveEndedTenant(ctx context.Context, tenantID, endedAt, now in
 		if err := s.queueRemovedMailboxes(ctx, tx, out.Accounts, now); err != nil {
 			return err
 		}
-		return removeTenant(ctx, tx, tenantID)
+		return removeTenant(ctx, tx, tenantID, now)
 	})
 	if err != nil {
 		return Removal{}, err

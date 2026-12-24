@@ -535,6 +535,16 @@ type Billing struct {
 	// with no report of the service's, so it asks at that moment, and often: Next reads the
 	// record and calls nobody. nil = never another.
 	Next func(record string, at time.Time) (Plan, bool)
+	// End ends what a tenant pays for once nobody is left in it (MAI-412): its last person
+	// deleted their account, or had their sign-in deleted. Everything of the tenant that can
+	// still be charged must end: each subscription in e.Records, any other of the tenant's, and
+	// a payment that is still open. It must never touch another tenant's, though the same
+	// customer may pay for both. The daemon asks from the moment the person is gone, across
+	// restarts and with growing pauses of at most an hour, until End returns no error, so what
+	// has ended already counts as done, and an error means that something may still be charged.
+	// It runs beside Host.SetPlan and the module's other calls. What End returns with an error
+	// is kept too (PlanEndAnswer.State).
+	End func(ctx context.Context, e PlanEnd) (PlanEndAnswer, error)
 	// Script is the path of the module's Public GET route that serves the checkout script.
 	// Plan and billing loads it (same origin) and calls what it defines:
 	// window.mailrulesCheckout.open(checkout, done), where checkout is what Checkout
@@ -548,6 +558,32 @@ type Billing struct {
 	// Note is a sentence Plan and billing shows under the plan, such as who bills and how
 	// taxes are shown. Empty = none.
 	Note string
+}
+
+// PlanEnd is a tenant nobody is left in, whose plan is to end at the billing service (Billing.End).
+type PlanEnd struct {
+	TenantID int64
+	// Records are the tenant's Plan.Record as it was left, and those given to Host.EndPlan since.
+	// There is at least one.
+	Records []string
+	// AtPeriodEnd is set while the person may still come back to their data (Host.ForgetIdentity):
+	// the plan is to stop renewing, and what is paid for stays theirs. Unset, everything ends at
+	// once. When the person does not come back, End is called again without it as the data goes.
+	AtPeriodEnd bool
+	// Since is when the tenant was left. A payment taken later was not wanted.
+	Since time.Time
+	// State is what End last returned for this tenant, empty at first.
+	State string
+}
+
+// PlanEndAnswer is what Billing.End leaves to be kept.
+type PlanEndAnswer struct {
+	// State is given back to the next call (PlanEnd.State), opaque to the daemon and kept for
+	// good, so it should hold no more than it needs.
+	State string
+	// Again asks for one more call at that time though all is ended, such as to look for a payment
+	// that was still being processed. Zero: nothing is left to do, and the records are deleted.
+	Again time.Time
 }
 
 // CheckoutSources are the origins a checkout script uses (Billing.Sources).
@@ -1493,7 +1529,9 @@ type Host interface {
 	// destinations with their notices and delivery log. A member of a team takes all the
 	// mailboxes they own, shared or not; the team keeps the rest. An identity nobody has is
 	// not an error, and forgetting one again changes nothing, the date of the removal
-	// included. The self-host admin, who has no identity, cannot be forgotten.
+	// included. The self-host admin, who has no identity, cannot be forgotten. When nobody is left
+	// in the tenant, its plan stops renewing at the billing service, and ends there at once when
+	// the data is removed (Billing.End); signing in again does not take the first back.
 	ForgetIdentity(ctx context.Context, provider, subject string) error
 
 	// SignInFailed sends the browser back to the sign-in screen with code, one of the
@@ -1552,6 +1590,13 @@ type Host interface {
 	// again changes nothing. It fails, changing nothing, with ErrNoTenant, ErrBadPlan for a
 	// plan, interval or status not among the constants, or an error of the database.
 	SetPlan(ctx context.Context, tenantID int64, p Plan) error
+
+	// EndPlan is for a subscription the billing service reports of a tenant that may have nobody
+	// left: left is true when that is so, also once the tenant's data is removed and Plan answers
+	// ErrNoTenant. With a record, one that names the subscription as Plan.Record does, the module
+	// is then asked to end it too (Billing.End), within seconds. An empty record only asks. For a
+	// tenant with people in it, or one there never was, left is false and nothing changes.
+	EndPlan(ctx context.Context, tenantID int64, record string) (left bool, err error)
 
 	// AcceptInvitation records that the person invited to the tenant at email accepted at
 	// the sign-in service (Module.Team), such as from the module's webhook route. Their
