@@ -5,7 +5,13 @@ package storetest
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/TurtleByte-IN/mailrules/internal/crypto"
@@ -44,6 +50,9 @@ func New(t testing.TB) (*store.Store, *sql.DB) {
 func InDir(t testing.TB, dir string) (*store.Store, *sql.DB) {
 	t.Helper()
 	ctx := t.Context()
+	if err := place(dir); err != nil {
+		t.Fatal(err)
+	}
 	db, err := store.Open(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +62,41 @@ func InDir(t testing.TB, dir string) (*store.Store, *sql.DB) {
 		t.Fatal(err)
 	}
 	return store.New(db).WithKeys(crypto.MasterKey(Master)), db
+}
+
+// migrated is the file of an empty, migrated database, made once for the test binary: running
+// every migration for each test took most of the time of the packages that open one in each.
+var migrated = sync.OnceValues(func() (file []byte, err error) {
+	dir, err := os.MkdirTemp("", "storetest")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	ctx := context.Background()
+	db, err := store.Open(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(store.Migrate(ctx, db), db.Close()); err != nil { // closing puts the WAL into the file
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(dir, "mailrules.db"))
+})
+
+// place puts a copy of migrated in the data directory dir, unless it has a database already.
+func place(dir string) error {
+	path := filepath.Join(dir, "mailrules.db")
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	file, err := migrated()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, file, 0o600)
 }
 
 // SQLiteOnly skips the test when it would run on Postgres; why says what it needs SQLite
