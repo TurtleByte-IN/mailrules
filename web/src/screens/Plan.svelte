@@ -61,12 +61,13 @@
     }
   }
 
-  // The seats each per-seat card asks for: the person's number once typed; else the seats bought
-  // of that plan; else enough for everyone in the team (with the invitations waiting, counted as
+  // The seats each per-seat card asks for: the person's number once typed; else the seats of that
+  // plan the billing service last agreed to, since those last reported may include one just given
+  // back; else enough for everyone in the team (with the invitations waiting, counted as
   // Members counts them), and never fewer than the plan's least.
   let seatsChosen = $state<Record<string, number>>({});
   const seatsOf = (info: PlanInfo, p: PlanTerms) =>
-    seatsChosen[p.id] ?? (info.plan === p.id && info.seats ? info.seats : Math.max(p.min_seats ?? 1, info.seats_used ?? auth.members));
+    seatsChosen[p.id] ?? (info.plan === p.id && info.seats_agreed ? info.seats_agreed : Math.max(p.min_seats ?? 1, info.seats_used ?? auth.members));
 
   async function manage() {
     portalError = '';
@@ -139,9 +140,9 @@
           {[line, info.note].filter(Boolean).join(' ')}
         </p>
       {/if}
-      {#if info.seats !== null}
+      {#if info.seats_agreed !== null}
         {@const used = info.seats_used ?? 0}
-        <p class="text-[13px] text-secondary">Your plan has {info.seats} {info.seats === 1 ? 'seat' : 'seats'}; {used} {used === 1 ? 'is' : 'are'} taken by members and invitations waiting.</p>
+        <p class="text-[13px] text-secondary">Your plan has {info.seats_agreed} {info.seats_agreed === 1 ? 'seat' : 'seats'}; {used} {used === 1 ? 'is' : 'are'} taken by members and invitations waiting.</p>
       {/if}
       {#if info.subscribed && info.plan === 'team' && info.company_sign_in}
         {@const cs = info.company_sign_in}
@@ -204,7 +205,8 @@
       {#each info.plans as p (p.id)}
         {@const samePlan = info.plan === p.id && info.interval === interval}
         {@const seats = p.per_seat ? seatsOf(info, p) : null}
-        {@const current = samePlan && (seats === null || seats === info.seats)}
+        <!-- Seats agreed to and not reported yet may come with another interval than the one reported: only the daemon can tell. -->
+        {@const current = samePlan && (seats === null || (seats === info.seats_agreed && seats === info.seats))}
         {@const ends = current ? '' : endsCompanySignIn(info, p, seats)}
         <article aria-label={p.name} class="flex flex-col gap-2.5 rounded-md bg-surface p-[18px] {samePlan ? 'border-2 border-ink' : 'border border-line-card'}">
           <h2 class="text-[15px]">{p.name}</h2>
@@ -230,7 +232,7 @@
                 inputmode="numeric"
                 class="field w-24"
                 min={p.min_seats ?? 1}
-                max={info.plan === p.id && info.seats !== null && p.max_seats ? Math.max(p.max_seats, info.seats) : p.max_seats}
+                max={info.plan === p.id && info.seats_agreed !== null && p.max_seats ? Math.max(p.max_seats, info.seats_agreed) : p.max_seats}
                 value={seats}
                 oninput={(e) => (seatsChosen[p.id] = e.currentTarget.valueAsNumber)}
               />

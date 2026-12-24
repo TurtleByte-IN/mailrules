@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
+	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -168,6 +169,9 @@ func (s *server) handleMembers(w http.ResponseWriter, r *http.Request) {
 		if t, ok := perSeat(b, p); ok {
 			most := maxSeats(t)
 			seats.Max, seats.Price = &most, orNil(t.Prices[p.Interval])
+			if p.SeatsAgreed > 0 { // whether an invitation buys a seat goes by these (invite)
+				seats.Limit = &p.SeatsAgreed
+			}
 		}
 	}
 	out := struct {
@@ -425,6 +429,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		}
 		inv.Record = rec
 	}
+	s.Hub.Publish(me.TenantID, 0, events.PlanChanged, nil) // open Members screens count the seat it took (MAI-430)
 	writeJSON(w, http.StatusCreated, map[string]any{"invitation": toInvitationJSON(inv)})
 }
 

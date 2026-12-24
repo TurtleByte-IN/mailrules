@@ -25,8 +25,16 @@ lint:
 COVER_MIN  ?= 80
 COVER_PKGS := internal/rules internal/pipeline internal/actions
 
+# -race also checks every use of an unsafe pointer. Two outside packages do that all the time and
+# take most of a test run with it: SQLite, translated from C by a machine, and the password hash.
+# They go without those checks; `make test` takes 180 seconds in CI with that, and took 455 (MAI-435).
+# Never leave them out of the race detector itself (-race=false): it then misses the locks they take,
+# and reports races that are none.
+NOCHECKPTR := -d=checkptr=0
+RACE       := -race '-gcflags=modernc.org/sqlite/lib=$(NOCHECKPTR)' '-gcflags=golang.org/x/crypto/argon2=$(NOCHECKPTR)'
+
 test:
-	@out=$$(mktemp); go test -race -cover -timeout 20m ./... > $$out 2>&1; status=$$?; cat $$out; \
+	@out=$$(mktemp); go test $(RACE) -cover -timeout 20m ./... > $$out 2>&1; status=$$?; cat $$out; \
 	if [ $$status -ne 0 ]; then rm -f $$out; exit $$status; fi; \
 	awk -v min=$(COVER_MIN) -v pkgs="$(COVER_PKGS)" ' \
 		BEGIN { n = split(pkgs, want, " ") } \
@@ -44,7 +52,7 @@ test:
 # statements never ran: SQL that Postgres reads differently cannot ship untested.
 test-postgres:
 	@if [ -z "$$MAILRULES_TEST_POSTGRES_DSN" ]; then echo "set MAILRULES_TEST_POSTGRES_DSN (make pg-up starts a local Postgres)"; exit 1; fi
-	@out=$$(mktemp); go test -race -coverpkg=./internal/store -coverprofile=$$out ./... && \
+	@out=$$(mktemp); go test $(RACE) -coverpkg=./internal/store -coverprofile=$$out ./... && \
 		go run ./internal/store/querycover $$out; status=$$?; rm -f $$out; exit $$status
 
 PG_DSN := postgres://postgres:pw@127.0.0.1:55432/postgres?sslmode=disable

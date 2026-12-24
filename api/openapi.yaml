@@ -1620,7 +1620,10 @@ paths:
 
         A team that has more seats than the plan sells (support gave them) keeps that number at
         the other interval, unless the billing service does not sell it there (409
-        `seats_not_sold`): then nothing changed.
+        `seats_not_sold`): then nothing changed. The number it has is `seats_agreed`.
+
+        When the billing service does not answer (503), the change may have been made. A number
+        of seats chosen then stays if it was, and the change may be asked for again.
 
         The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
         move to any other plan. Fewer seats than company sign-in comes with
@@ -2239,7 +2242,7 @@ paths:
         | `usage.updated` | `EventEmpty` | a model call was recorded: refetch stats |
         | `notifications.changed` | `EventEmpty` | a notification destination was added or removed, or a delivery recorded: refetch `/api/notifications` |
         | `questions.changed` | `EventEmpty` | a question about the person's moves was asked, brought up to date or answered: refetch `/api/activity/questions` |
-        | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended): refetch `/api/plan`, `/api/settings` (its `features`) and `/api/limits` |
+        | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended), or an invitation took a seat or a freed one was given back: refetch `/api/plan`, `/api/settings` (its `features`), `/api/limits` and `/api/members` |
 
         The daemon keeps the last 200 events. A client that reconnects sends the last id it saw
         in `Last-Event-ID` (EventSource does this by itself) and is first sent what it missed;
@@ -3418,13 +3421,14 @@ components:
             prices: { type: object, additionalProperties: { type: string }, description: 'What the add-on costs a team, as shown, by interval (month, year), billed at the plan''s interval' }
     PlanInfo:
       type: object
-      required: [plan, interval, status, period_end, seats, seats_used, company_sign_in, trial_ends_at, trial_days_left, ended_at, secrets_deleted_at, removed_at, read_only, subscribed, note, plans]
+      required: [plan, interval, status, period_end, seats, seats_agreed, seats_used, company_sign_in, trial_ends_at, trial_days_left, ended_at, secrets_deleted_at, removed_at, read_only, subscribed, note, plans]
       properties:
         plan: { type: string, enum: [trial, personal, pro, team, ended] }
         interval: { type: [string, 'null'], enum: [month, year, null] }
         status: { type: [string, 'null'], enum: [active, past_due, cancels_at_period_end, null], description: '`past_due`: a renewal is unpaid and the billing service retries it, the plan runs; `cancels_at_period_end`: it ends at `period_end`' }
         period_end: { type: [integer, 'null'], format: int64, description: 'When the paid period ends (renews, or ends when cancelled)' }
-        seats: { type: [integer, 'null'], description: 'The seats bought of a plan sold by the seat (Team), while it runs; null otherwise' }
+        seats: { type: [integer, 'null'], description: 'The seats bought of a plan sold by the seat (Team), while it runs, as last reported: the limits and company sign-in go by them; null otherwise' }
+        seats_agreed: { type: [integer, 'null'], description: 'The seats the billing service last agreed to, the number to show and to keep: ahead of `seats` until a change, or a seat given back, is reported; null when `seats` is' }
         seats_used: { type: [integer, 'null'], description: 'The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner always; null otherwise' }
         company_sign_in:
           type: [object, 'null']
@@ -3720,7 +3724,7 @@ components:
       required: [used, limit, max, price]
       properties:
         used: { type: integer, description: 'Members still in the team and invitations waiting; a removed member holds none' }
-        limit: { type: [integer, 'null'], description: 'The seats the plan has; null = any number (a build that sells no plans)' }
+        limit: { type: [integer, 'null'], description: 'The seats the plan has, on one sold by the seat those the billing service last agreed to (`seats_agreed` on GET /api/plan); null = any number (a build that sells no plans)' }
         max: { type: [integer, 'null'], description: 'With `price`: the most seats the plan sells (`max_seats`); an invitation past it is refused. Null otherwise' }
         price: { type: [string, 'null'], description: 'On a plan sold by the seat that was bought: what one more seat costs, as the plan''s terms show it ("$8 a seat a month"). An invitation past `limit` then adds a seat at once, up to `max`. Null otherwise: an invitation past `limit` is refused' }
     Invitation:

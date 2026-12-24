@@ -297,7 +297,9 @@ func TestPlanTrialCheckoutAndChange(t *testing.T) {
 		t.Errorf("features on Pro = %v", f)
 	}
 	e.refuse(http.MethodPost, "/api/plan/checkout", `{"plan":"personal","interval":"month"}`, http.StatusConflict, "subscribed", "")
+	fb.err = ext.ErrSamePlan
 	e.refuse(http.MethodPost, "/api/plan/change", `{"plan":"pro","interval":"year"}`, http.StatusConflict, "same_plan", "")
+	fb.err, fb.changes = nil, nil
 
 	// Four mailboxes do not fit Personal's three: the screen says which to remove.
 	r := e.do(http.MethodPost, "/api/plan/change", `{"plan":"personal","interval":"year"}`)

@@ -1347,7 +1347,10 @@ export interface paths {
          *
          *     A team that has more seats than the plan sells (support gave them) keeps that number at
          *     the other interval, unless the billing service does not sell it there (409
-         *     `seats_not_sold`): then nothing changed.
+         *     `seats_not_sold`): then nothing changed. The number it has is `seats_agreed`.
+         *
+         *     When the billing service does not answer (503), the change may have been made. A number
+         *     of seats chosen then stays if it was, and the change may be asked for again.
          *
          *     The company sign-in add-on stays with a Team plan, at its new interval, and goes with a
          *     move to any other plan. Fewer seats than company sign-in comes with
@@ -1880,7 +1883,7 @@ export interface paths {
          *     | `usage.updated` | `EventEmpty` | a model call was recorded: refetch stats |
          *     | `notifications.changed` | `EventEmpty` | a notification destination was added or removed, or a delivery recorded: refetch `/api/notifications` |
          *     | `questions.changed` | `EventEmpty` | a question about the person's moves was asked, brought up to date or answered: refetch `/api/activity/questions` |
-         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended): refetch `/api/plan`, `/api/settings` (its `features`) and `/api/limits` |
+         *     | `plan.changed` | `EventEmpty` | the tenant's plan changed (bought, changed, ended), or an invitation took a seat or a freed one was given back: refetch `/api/plan`, `/api/settings` (its `features`), `/api/limits` and `/api/members` |
          *
          *     The daemon keeps the last 200 events. A client that reconnects sends the last id it saw
          *     in `Last-Event-ID` (EventSource does this by itself) and is first sent what it missed;
@@ -3208,8 +3211,10 @@ export interface components {
              * @description When the paid period ends (renews, or ends when cancelled)
              */
             period_end: number | null;
-            /** @description The seats bought of a plan sold by the seat (Team), while it runs; null otherwise */
+            /** @description The seats bought of a plan sold by the seat (Team), while it runs, as last reported: the limits and company sign-in go by them; null otherwise */
             seats: number | null;
+            /** @description The seats the billing service last agreed to, the number to show and to keep: ahead of `seats` until a change, or a seat given back, is reported; null when `seats` is */
+            seats_agreed: number | null;
             /** @description The members still in the team and the invitations waiting, counted as GET /api/members counts them: with `seats`, and to an Owner always; null otherwise */
             seats_used: number | null;
             /** @description Where the tenant stands with company sign-in, for every role; null in a build that does not sell it (no sign-in module offers it, or the Team plan does not sell it) */
@@ -3589,7 +3594,7 @@ export interface components {
         Seats: {
             /** @description Members still in the team and invitations waiting; a removed member holds none */
             used: number;
-            /** @description The seats the plan has; null = any number (a build that sells no plans) */
+            /** @description The seats the plan has, on one sold by the seat those the billing service last agreed to (`seats_agreed` on GET /api/plan); null = any number (a build that sells no plans) */
             limit: number | null;
             /** @description With `price`: the most seats the plan sells (`max_seats`); an invitation past it is refused. Null otherwise */
             max: number | null;
