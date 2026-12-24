@@ -6,21 +6,23 @@ import (
 	"net/http"
 )
 
-// AskError is Route's error when the primary decider could not be asked, or its answer not
-// read: which model it was, whose key it runs on, and what went wrong.
+// AskError says that a model could not be asked, or its answer not read: which model it was,
+// whose key it runs on, and what went wrong. It is Route's error when that is the primary
+// decider, and Result.FallbackErr when it is the fallback.
 type AskError struct {
 	Asked
 	Err error
 }
 
-// Asked is a model the router asked as its primary decider.
+// Asked is a model the router asked: its primary decider, or its fallback.
 type Asked struct {
+	Fallback        bool   // asked for a second opinion, not as the primary decider
 	Decider         string // the decider's name, such as "clef"
 	Provider, Model string // as Usage names them
 	// OwnKey: the model runs on a key a tenant of a hosted build saved itself, so only that
 	// tenant can put it right. False for every key the operator holds, self-hosted included.
 	OwnKey bool
-	// OperatorModel: the operator chose Model (Router.OperatorModel).
+	// OperatorModel: the operator chose Model (Router.OperatorModel, Router.OperatorFallback).
 	OperatorModel bool
 }
 
@@ -36,7 +38,14 @@ func (a Asked) ReportedModel() string {
 	return OtherModel
 }
 
-func (e *AskError) Error() string { return fmt.Sprintf("primary decider %s: %v", e.Decider, e.Err) }
+func (e *AskError) Error() string {
+	role := "primary decider"
+	if e.Fallback {
+		role = "fallback"
+	}
+	return fmt.Sprintf("%s %s: %v", role, e.Decider, e.Err)
+}
+
 func (e *AskError) Unwrap() error { return e.Err }
 
 // Cause classes why a model could not be asked.

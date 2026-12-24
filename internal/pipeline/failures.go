@@ -19,18 +19,24 @@ const FailureEvery = time.Hour
 // while others are answered does not look like a model that keeps recovering.
 const settled = 2 * RetryEvery
 
-// Failures logs, at error level, that a decision model cannot be asked, however many emails
-// and mailboxes that is: one line per provider, model and cause when it starts, and one
-// every FailureEvery while it lasts. A failure after a real recovery is a new one, with a
-// line of its own; the wait before it doubles each time, from settled up to FailureEvery,
-// so a model that fails on and off soon gets no more lines than one that stays down. All
-// the pipelines of a daemon share one. The zero value is ready to use.
+// fallbackOutage is how long a fallback model must stay out of reach, giving no answer, for
+// that to be logged: as long as the decision model has before an email is given up on. The
+// fallback is asked once per email, so there is no giving up to go by.
+const fallbackOutage = MaxRetries * RetryEvery
+
+// Failures logs, at error level, that a decision model or a fallback model cannot be asked,
+// however many emails and mailboxes that is: one line per provider, model, role and cause
+// when it starts, and one every FailureEvery while it lasts. A failure after a real recovery
+// is a new one, with a line of its own; the wait before it doubles each time, from settled
+// up to FailureEvery, so a model that fails on and off soon gets no more lines than one that
+// stays down. All the pipelines of a daemon share one. The zero value is ready to use.
 type Failures struct {
 	mu    sync.Mutex
 	known map[failure]*course
 }
 
 type failure struct {
+	fallback        bool   // Asked.Fallback: one model can work in one role and be refused in the other
 	provider, model string // the model as Asked.ReportedModel names it
 	cause           models.Cause
 }
@@ -56,10 +62,19 @@ var failureText = map[models.Cause]string{
 	models.CauseUnreachable: "the decision model cannot be asked: the provider cannot be reached",
 }
 
-// failed takes note of err, a failure to decide an email, when it is the decision model's,
-// and logs it when a line is due and either trying again cannot help or MailRules gave up on
-// the email (gaveUp). A model on a hosted tenant's own key is left out: only that tenant can
-// put it right, and Needs review tells them why. The line says which model, if the operator
+// fallbackFailureText is failureText for the fallback model.
+var fallbackFailureText = map[models.Cause]string{
+	models.CauseKey:         "the fallback model cannot be asked: the provider refuses the key or its account",
+	models.CauseModel:       "the fallback model cannot be asked: the provider does not have the model",
+	models.CauseRequest:     "the fallback model cannot be asked: the provider refuses the request",
+	models.CauseUnreachable: "the fallback model cannot be asked: the provider cannot be reached",
+}
+
+// failed takes note of err when it is a model's failure (models.AskError), and logs it when
+// a line is due and either trying again cannot help or MailRules gave up on the email
+// (gaveUp) or, for the fallback model, the outage has lasted fallbackOutage. A model on a
+// hosted tenant's own key is left out: only that tenant can put it right (the decision
+// model's failure is told to them in Needs review). The line says which model, if the operator
 // chose it, and the kind of failure, in fields of its own, never the provider's words or a
 // name somebody typed: those can hold anything, and the line may leave the machine.
 func (f *Failures) failed(ctx context.Context, err error, gaveUp bool, now time.Time) {
@@ -68,7 +83,7 @@ func (f *Failures) failed(ctx context.Context, err error, gaveUp bool, now time.
 		return
 	}
 	cause := models.CauseOf(err)
-	unsaid, ok := f.due(failure{ask.Provider, ask.ReportedModel(), cause}, cause.Permanent() || gaveUp, now)
+	unsaid, ok := f.due(failure{ask.Fallback, ask.Provider, ask.ReportedModel(), cause}, cause.Permanent() || gaveUp, now)
 	if !ok {
 		return
 	}
@@ -80,7 +95,11 @@ func (f *Failures) failed(ctx context.Context, err error, gaveUp bool, now time.
 			attrs = append(attrs, "provider_code", se.ProviderCode)
 		}
 	}
-	slog.ErrorContext(ctx, failureText[cause], attrs...)
+	text := failureText[cause]
+	if ask.Fallback {
+		text = fallbackFailureText[cause]
+	}
+	slog.ErrorContext(ctx, text, attrs...)
 }
 
 // answered takes note that a model answered, which ends whatever was wrong with it. One on
@@ -92,7 +111,7 @@ func (f *Failures) answered(m models.Asked) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for k, c := range f.known {
-		if k.provider == m.Provider && k.model == m.ReportedModel() {
+		if k.fallback == m.Fallback && k.provider == m.Provider && k.model == m.ReportedModel() {
 			c.answered, c.worked = true, true
 		}
 	}
@@ -100,7 +119,7 @@ func (f *Failures) answered(m models.Asked) {
 
 // due takes note of one more failure k and reports whether a line about it is to be written
 // now, and how many failures went unsaid since the last one. worth is false for a failure
-// that may yet pass.
+// that may yet pass; a fallback's is worth a line once it has lasted.
 func (f *Failures) due(k failure, worth bool, now time.Time) (unsaid int, ok bool) {
 	if f == nil {
 		return 0, worth
@@ -125,7 +144,7 @@ func (f *Failures) due(k failure, worth bool, now time.Time) (unsaid int, ok boo
 		c.wait = settled // it was well for long: nothing to hold back
 	}
 	c.failed = now
-	if !worth {
+	if !worth && (!k.fallback || now.Sub(c.since) < fallbackOutage) {
 		return 0, false
 	}
 	since := now.Sub(c.line)
