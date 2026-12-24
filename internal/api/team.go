@@ -489,7 +489,7 @@ func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitatio
 			return stored, perr
 		}
 		if !sameSubscription(s.billing(), record, p.Record) {
-			confirmed, record = 0, p.Record // another took over while the first was asked
+			record = p.Record // another took over while the first was asked
 		}
 		need := seatsNeeded(s.billing(), p, full)
 		if need == 0 {
