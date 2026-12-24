@@ -109,19 +109,16 @@ func TestAcceptInvitationSentIsForThatInvitationAlone(t *testing.T) {
 		t.Errorf("again: accepted %d, expires %d, %d audit rows; want %d, %d, %d", a, x, n, accepted, expires, rows)
 	}
 
-	// Revoked, and invited anew with less: the old notice is not for the new invitation.
-	if _, err := s.RevokeInvitation(owner, tm.tenant, inv.ID, "", 300); err != nil {
-		t.Fatal(err)
-	}
-	invite(RoleMember, "invitation_2", 310)
-	untouched("the older invitation's notice", "invitation_1", 320)
+	// Expired, and invited anew with less: the old notice is not for the new invitation.
+	invite(RoleMember, "invitation_2", expires+10)
+	untouched("the older invitation's notice", "invitation_1", expires+20)
 
 	// Joined: the invitation is used up, and its notice after that finds none.
-	u, err := s.SignInIdentity(t.Context(), identity("user_bo", email, "org_team"), 400, nil)
+	u, err := s.SignInIdentity(t.Context(), identity("user_bo", email, "org_team"), expires+30, nil)
 	if err != nil || u.Role != RoleMember {
 		t.Fatalf("join = %+v, %v", u, err)
 	}
-	if err := s.AcceptInvitationSent(service, tm.tenant, email, "invitation_2", 410); !errors.Is(err, ErrNotFound) {
+	if err := s.AcceptInvitationSent(service, tm.tenant, email, "invitation_2", expires+40); !errors.Is(err, ErrNotFound) {
 		t.Errorf("after joining = %v, want ErrNotFound", err)
 	}
 }

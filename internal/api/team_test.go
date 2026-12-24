@@ -25,7 +25,7 @@ type fakeTeam struct {
 
 const (
 	teamStart  = "/api/testteam/start"  // signs in ?sub=&email=&org=
-	teamAccept = "/api/testteam/accept" // a webhook: ?tenant=&email= accepted, or with &record= that invitation alone
+	teamAccept = "/api/testteam/accept" // a webhook: ?tenant=&email= accepted
 )
 
 // teamModules are a sign-in module that invites people (ft) and a billing module (fb) whose
@@ -61,7 +61,7 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 					tenant, _ := strconv.ParseInt(r.URL.Query().Get("tenant"), 10, 64)
 					q := r.URL.Query()
 					err := h.AcceptInvitation(r.Context(), tenant, q.Get("email"))
-					if q.Has("record") {
+					if q.Has("record") { // that invitation alone
 						err = h.AcceptInvitationSent(r.Context(), tenant, q.Get("email"), q.Get("record"))
 					}
 					if err != nil {
