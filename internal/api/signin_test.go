@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,17 @@ func signInModule() ext.Module {
 					http.Redirect(w, r, "/", http.StatusSeeOther)
 				}},
 				{Method: http.MethodPost, Path: webhookPath, Public: true, Webhook: true, Handler: func(w http.ResponseWriter, r *http.Request) {
-					if err := h.EndSessions(r.Context(), testProvider, r.URL.Query().Get("sub")); err != nil {
+					sub, end := r.URL.Query().Get("sub"), h.EndSessions
+					if at := r.URL.Query().Get("before"); at != "" { // seconds; "0" is no time at all
+						end = func(ctx context.Context, provider, subject string) error {
+							var before time.Time
+							if secs, _ := strconv.ParseInt(at, 10, 64); secs != 0 {
+								before = time.Unix(secs, 0)
+							}
+							return h.EndSessionsBefore(ctx, provider, subject, before)
+						}
+					}
+					if err := end(r.Context(), testProvider, sub); err != nil {
 						h.Fail(w, r, err)
 						return
 					}
@@ -592,4 +603,28 @@ func TestTeammateAndSharedMailbox(t *testing.T) {
 	// The owner still manages it, and can make it private again.
 	owner.call(http.MethodPatch, fmt.Sprintf("/api/accounts/%d", shared), `{"shared":false}`, http.StatusOK)
 	mate.refuse(http.MethodGet, fmt.Sprintf("/api/messages/%d", teamMsg), "", http.StatusNotFound, "not_found", "")
+}
+
+// The module ends the sessions that had started when a person was removed, and those only; no
+// time at all ends none and is an error, for the module to have it sent again.
+func TestModuleEndsEarlierSessions(t *testing.T) {
+	e := newEnv(t, signInModule())
+	old, server := e.browser(), e.browser()
+	old.signInAs("user_1", "ann@example.com", "org_1")
+	removed := e.ck.t.Unix()
+	e.ck.t = e.ck.t.Add(time.Minute)
+	again := e.browser()
+	again.signInAs("user_1", "ann@example.com", "org_1")
+
+	if r := server.do(http.MethodPost, webhookPath+"?sub=user_1&before=0", ""); r.status < 500 {
+		t.Errorf("no time = %d, want an error", r.status)
+	}
+	old.me()
+	for range 2 {
+		if r := server.do(http.MethodPost, webhookPath+"?sub=user_1&before="+strconv.FormatInt(removed, 10), ""); r.status != http.StatusNoContent {
+			t.Fatalf("webhook = %d %s", r.status, r.raw)
+		}
+		old.call(http.MethodGet, "/api/auth/me", "", http.StatusUnauthorized)
+		again.me()
+	}
 }

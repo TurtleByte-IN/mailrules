@@ -25,7 +25,7 @@ type fakeTeam struct {
 
 const (
 	teamStart  = "/api/testteam/start"  // signs in ?sub=&email=&org=
-	teamAccept = "/api/testteam/accept" // a webhook: ?tenant=&email= accepted
+	teamAccept = "/api/testteam/accept" // a webhook: ?tenant=&email= accepted, or with &record= that invitation alone
 )
 
 // teamModules are a sign-in module that invites people (ft) and a billing module (fb) whose
@@ -59,7 +59,12 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 				}},
 				{Method: http.MethodPost, Path: teamAccept, Public: true, Webhook: true, Handler: func(w http.ResponseWriter, r *http.Request) {
 					tenant, _ := strconv.ParseInt(r.URL.Query().Get("tenant"), 10, 64)
-					if err := h.AcceptInvitation(r.Context(), tenant, r.URL.Query().Get("email")); err != nil {
+					q := r.URL.Query()
+					err := h.AcceptInvitation(r.Context(), tenant, q.Get("email"))
+					if q.Has("record") {
+						err = h.AcceptInvitationSent(r.Context(), tenant, q.Get("email"), q.Get("record"))
+					}
+					if err != nil {
 						h.WriteJSON(w, http.StatusOK, map[string]string{"failed": err.Error()})
 						return
 					}
@@ -662,5 +667,24 @@ func TestEndedTeamMovesToSmallerPlan(t *testing.T) {
 	}
 	if p := o.call(http.MethodGet, "/api/plan", "", http.StatusOK); p["plan"] != "ended" || p["seats_used"] != float64(1) {
 		t.Errorf("plan before the purchase is reported = %v", p)
+	}
+}
+
+// The module accepts the invitation a notice names, and no newer one for the same address.
+func TestModuleAcceptsTheInvitationItSent(t *testing.T) {
+	w := newTeamWorld(t)
+	w.owner.call(http.MethodPost, "/api/invitations", `{"email":"new@team.test","role":"member"}`, http.StatusCreated)
+	accept := func(rec string) reply {
+		return w.owner.browser().do(http.MethodPost, teamAccept+"?tenant="+strconv.FormatInt(w.tenant, 10)+"&email=+new@team.test&record="+rec, "")
+	}
+	for _, rec := range []string{"", "inv_older"} {
+		if r := accept(rec); r.status != http.StatusOK || !strings.Contains(string(r.raw), ext.ErrNoInvitation.Error()) {
+			t.Errorf("record %q = %d %s, want ErrNoInvitation", rec, r.status, r.raw)
+		}
+	}
+	for range 2 {
+		if r := accept("inv_new@team.test"); r.status != http.StatusNoContent {
+			t.Errorf("its own record = %d %s", r.status, r.raw)
+		}
 	}
 }
