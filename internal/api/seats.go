@@ -120,8 +120,9 @@ func (s *server) seatsConfirmed(seats int, record string) store.SeatLimit {
 // signInSeated is store.SignIn. Someone who joins a team on a plan sold by the seat without an invitation
 // takes one of its seats: that is counted in the tenant's turn, and by the seats the billing service
 // last agreed to. Those last reported may be more, when a seat was given back or an Owner chose
-// fewer moments ago (MAI-405). Nobody else waits for a turn: a first try without one finds out who
-// has to.
+// fewer moments ago (MAI-405). While the answer to an Owner's change is lost they may be fewer still:
+// those the Owner asked for (store.PlanAsked, MAI-448). Nobody else waits for a turn: a first try
+// without one finds out who has to.
 func (s *server) signInSeated(ctx context.Context, in store.Identity) (store.SignedIn, error) {
 	limit := s.seatLimit()
 	if limit == nil {
@@ -144,11 +145,21 @@ func (s *server) signInSeated(ctx context.Context, in store.Identity) (store.Sig
 		return store.SignedIn{}, err
 	}
 	defer end()
+	plan, err := s.store.MailboxPlan(ctx, full.TenantID, s.now().Unix())
+	if err != nil {
+		return store.SignedIn{}, err
+	}
 	return s.store.SignIn(ctx, in, s.now().Unix(), func(p store.PlanState) int {
-		if _, ok := perSeat(s.billing(), p); ok {
-			return p.SeatsAgreed
+		if _, ok := perSeat(s.billing(), p); !ok {
+			return limit(p)
 		}
-		return limit(p)
+		seats := p.SeatsAgreed
+		for _, a := range plan.Asked {
+			if n := limit(store.PlanState{Plan: store.Plan{Plan: a.Plan, Seats: a.Seats}}); !a.Agreed && n >= 0 { // one agreed to is in SeatsAgreed
+				seats = min(seats, n)
+			}
+		}
+		return seats
 	})
 }
 
