@@ -390,8 +390,8 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, ext.ErrNotSoldBySeat): // an Owner switched, and it is not reported yet
 		s.planRequired(w, "team")
 		return
-	case errors.Is(err, ext.ErrPaymentDeclined):
-		slog.InfoContext(ctx, "the payment for a seat was declined; nobody was invited", "error", err.Error())
+	case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined):
+		slog.InfoContext(ctx, "a payment is due or was declined, so no seat was added; nobody was invited", "error", err.Error())
 		msg := paymentFailed
 		if !allowed(r, store.RoleOwner) { // Manage billing is an Owner's
 			msg = "The last payment for your team's plan failed, so no seat could be added and nobody was invited. Ask an Owner to update the payment method in Manage billing, then try again."

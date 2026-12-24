@@ -439,7 +439,7 @@ func TestSeatsBoughtAheadStay(t *testing.T) {
 			t.Fatalf("invitation = %d %s", r.status, r.raw)
 		}
 		w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDue })
-		if r := w.invite("fourth"); r.body.Error.Code != "billing_error" {
+		if r := w.invite("fourth"); r.body.Error.Code != "payment_due" {
 			t.Fatalf("invitation = %d %s", r.status, r.raw)
 		}
 		w.svc.set(func(s *seatService) { s.err = nil })
@@ -681,7 +681,7 @@ func TestInvitationWhileBillingIsOutOfReach(t *testing.T) {
 		w := newSeatWorld(t)
 		w.remove("member")
 		w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDue })
-		if r := w.invite("next"); r.status != http.StatusBadGateway || r.body.Error.Code != "billing_error" {
+		if r := w.invite("next"); r.status != http.StatusConflict || r.body.Error.Code != "payment_due" {
 			t.Errorf("invitation = %d %s", r.status, r.raw)
 		}
 	})
@@ -737,7 +737,7 @@ func TestStopWhileBuyingASeat(t *testing.T) {
 	}
 }
 
-// The payment for a missing seat is refused: whoever invited is told what can be done about it, the
+// A renewal is unpaid, or the payment for a missing seat is refused: whoever invited is told what can be done about it, the
 // invitation is not kept though the seats last agreed to would be enough, and nobody else tries the
 // card for it. An Owner whose own change is declined reads the same as for a payment due.
 func TestPaymentForASeatDeclined(t *testing.T) {
@@ -762,10 +762,12 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 			t.Errorf("%s: seat check %v, want one waiting %t", why, err, want)
 		}
 	}
-	w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDeclined })
-	invited(w.owner, http.StatusConflict, "payment_due", owner) // every seat is taken
-	invited(w.admin, http.StatusConflict, "payment_due", admin)
-	waits(false, "nothing was bought")
+	for _, refusal := range []error{ext.ErrPaymentDue, ext.ErrPaymentDeclined} { // every seat is taken
+		w.svc.set(func(s *seatService) { s.err = refusal })
+		invited(w.owner, http.StatusConflict, "payment_due", owner)
+		invited(w.admin, http.StatusConflict, "payment_due", admin)
+		waits(false, "nothing was bought")
+	}
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusConflict || r.body.Error.Code != "payment_due" || r.body.Error.Message != owner {
 		t.Errorf("change = %d %s", r.status, r.raw)
 	}
