@@ -75,7 +75,7 @@ To use MailRules from other devices, put a reverse proxy that terminates TLS in 
 
 The proxy must pass every path through to one port: the UI and the API are served together. Live updates use server-sent events on `/api/events`, which stay open; MailRules sends a keep-alive every 25 seconds and asks nginx not to buffer them, so a read timeout above 25 seconds is enough. There are no WebSockets.
 
-MailRules sets `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options` and `Referrer-Policy` on its responses; leave them as they are. It does not set `Strict-Transport-Security`; add it at the proxy if you want it.
+MailRules sets `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` and `X-Robots-Tag` (`noindex`, which keeps it out of search engines) on its responses; leave them as they are. It does not set `Strict-Transport-Security`; add it at the proxy if you want it.
 
 **Caddy** (it gets a certificate by itself and passes events through without buffering):
 

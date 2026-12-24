@@ -367,6 +367,9 @@ func (s *server) harden(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
+		// Nothing here is for a search engine, the sign-in page included. robots.txt must not
+		// refuse crawlers instead: one that may not ask for the page never sees this.
+		h.Set("X-Robots-Tag", "noindex")
 		sw := &statusWriter{ResponseWriter: w}
 		start := time.Now()
 		ctx := telemetry.WithAttrs(r.Context())
