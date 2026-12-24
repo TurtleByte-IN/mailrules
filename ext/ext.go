@@ -678,12 +678,14 @@ type PlanChange struct {
 	// Kept, with SeatsFreed only, is what the Owner chose after the seat was freed, where the
 	// answer was lost or the daemon stopped before it had one (MAI-408): a subscription that has
 	// one of these numbers of seats, billed at its interval, is the Owner's choice made. It is
-	// left as it is, with no error, whatever else would refuse the change.
+	// left as it is, with no error, whatever else would refuse the change. A choice made for another
+	// subscription than Record's says nothing of this one: the module tells by SeatChoice.Record.
 	Kept []SeatChoice
 }
 
 // SeatChoice is a number of seats and the interval they are billed at (PlanChange.Kept).
 type SeatChoice struct {
+	Record   string // the tenant's Plan.Record when it was chosen
 	Interval string // IntervalMonth or IntervalYear
 	Seats    int
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
+	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -63,7 +64,7 @@ func (s *seatService) change(ctx context.Context, c ext.PlanChange) (int, error)
 			return 0, nil
 		}
 		seats = min(s.seats, c.Seats)
-		if slices.Contains(c.Kept, ext.SeatChoice{Interval: s.interval, Seats: s.seats}) {
+		if slices.Contains(c.Kept, ext.SeatChoice{Record: "sub_t", Interval: s.interval, Seats: s.seats}) {
 			seats = s.seats
 		}
 	default:
@@ -1053,6 +1054,18 @@ func TestSeatsChosenOutliveALostAnswer(t *testing.T) {
 			lose(w, month5, true)
 			w.remove("admin")
 		}, 2},
+		// Nobody left a seat: the one bought in vain is all there is to give back.
+		{"more seats, made, then an invitation kept and one that fails", 3, func(t *testing.T, w seatWorld) {
+			lose(w, month5, true)
+			w.svc.set(func(s *seatService) { s.err = errLost })
+			if r := w.invite("d"); r.status != http.StatusCreated {
+				t.Errorf("the invitation the seats cover = %d %s", r.status, r.raw)
+			}
+			if r := w.invite("e"); r.status != http.StatusBadGateway {
+				t.Errorf("the invitation that needs one more = %d %s", r.status, r.raw)
+			}
+			w.svc.set(func(s *seatService) { s.err = nil })
+		}, 5},
 		{"extra seats kept, made", 8, func(_ *testing.T, w seatWorld) { lose(w, year8, true) }, 8},
 		{"extra seats kept, made, reported and asked for again", 8, func(t *testing.T, w seatWorld) {
 			lose(w, year8, true)
@@ -1112,7 +1125,7 @@ func TestSeatsChosenAreStoredFirst(t *testing.T) {
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":6}`); r.status != http.StatusAccepted {
 		t.Fatalf("change = %d %s", r.status, r.raw)
 	}
-	if want := []store.SeatsChosen{{Interval: store.IntervalMonth, Seats: 6, Freed: 1}}; !slices.Equal(stored, want) {
+	if want := []store.SeatsChosen{{Record: "sub_t", Interval: store.IntervalMonth, Seats: 6}}; !slices.Equal(stored, want) {
 		t.Errorf("stored while the billing service was asked: %+v, want %+v", stored, want)
 	}
 }
@@ -1177,6 +1190,91 @@ func TestSeatsShownAreThoseAgreedTo(t *testing.T) {
 	shown(2, 5)
 	if r := w.switchTo(`{"plan":"team","interval":"year","seats":2}`); r.status != http.StatusAccepted {
 		t.Errorf("back to 2 seats before the 5 are reported = %d %s", r.status, r.raw)
+	}
+}
+
+// Whether a choice is the plan the team has goes by what was last agreed to, the interval too:
+// the report may be behind.
+func TestSamePlanGoesByWhatWasAgreedTo(t *testing.T) {
+	const (
+		month3 = `{"plan":"team","interval":"month","seats":3}`
+		month5 = `{"plan":"team","interval":"month","seats":5}`
+	)
+	for _, c := range []struct {
+		name    string
+		choices []string // each accepted
+		same    string   // then refused as the plan it has, when set
+		agreed  any      // the interval
+	}{
+		{"the other interval, then back", []string{month5, yearlyFor3, month3}, month3, "month"},
+		{"the other interval, twice", []string{yearlyFor3}, yearlyFor3, "year"},
+		{"another plan, then back", []string{toPro, month3}, month3, "month"},
+		{"another plan", []string{toPro}, "", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newSeatWorld(t)
+			if slices.Contains(c.choices, toPro) { // which is for one person
+				w.remove("member")
+				w.remove("admin")
+				w.seatWorker(t)
+				w.report(t)
+			}
+			for _, choice := range c.choices {
+				if r := w.switchTo(choice); r.status != http.StatusAccepted {
+					t.Fatalf("%s = %d %s", choice, r.status, r.raw)
+				}
+			}
+			if c.same != "" {
+				if r := w.switchTo(c.same); r.status != http.StatusConflict || r.body.Error.Code != "same_plan" {
+					t.Errorf("%s again = %d %s, want 409 same_plan", c.same, r.status, r.raw)
+				}
+			}
+			p := w.owner.call(http.MethodGet, "/api/plan", "", http.StatusOK)
+			if p["interval"] != "month" || p["interval_agreed"] != c.agreed {
+				t.Errorf("interval %v, agreed to %v; want month and %v", p["interval"], p["interval_agreed"], c.agreed)
+			}
+		})
+	}
+}
+
+// A move to a plan without seats is agreed to and not reported yet: the team still has its seats,
+// and neither screen says it has none.
+func TestSeatsShownAfterAMoveToAPlanWithoutSeats(t *testing.T) {
+	w := newSeatWorld(t)
+	w.remove("member")
+	w.remove("admin")
+	w.seatWorker(t)
+	w.report(t)
+	if r := w.switchTo(toPro); r.status != http.StatusAccepted {
+		t.Fatalf("change = %d %s", r.status, r.raw)
+	}
+	p := w.owner.call(http.MethodGet, "/api/plan", "", http.StatusOK)
+	if p["plan"] != "team" || p["seats"] == nil || p["seats"] == 0.0 || p["seats_agreed"] != p["seats"] {
+		t.Errorf("plan %v with %v seats, agreed to %v; want team, and the seats reported in both", p["plan"], p["seats"], p["seats_agreed"])
+	}
+	if s := w.owner.call(http.MethodGet, "/api/members", "", http.StatusOK)["seats"].(map[string]any); s["limit"] != p["seats"] {
+		t.Errorf("Members says %v seats, want %v", s["limit"], p["seats"])
+	}
+}
+
+// Open screens hear of an invitation, which may have taken the last seat to spare: the next one
+// then says that it buys a seat (MAI-430).
+func TestInvitationTellsOpenScreens(t *testing.T) {
+	w := newSeatWorld(t)
+	_, heard, stop := w.owner.hub.Subscribe(0)
+	defer stop()
+	if r := w.invite("d"); r.status != http.StatusCreated {
+		t.Fatalf("invitation = %d %s", r.status, r.raw)
+	}
+	for {
+		select {
+		case e := <-heard:
+			if e.Name == events.PlanChanged && e.TenantID == w.tenant {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no plan.changed after an invitation")
+		}
 	}
 }
 

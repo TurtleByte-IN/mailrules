@@ -243,7 +243,7 @@ func lowerSeats(st *store.Store, b *ext.Billing) func(ctx context.Context, check
 		if check.Freed > 0 {
 			var kept []ext.SeatChoice
 			for _, k := range check.Kept {
-				kept = append(kept, ext.SeatChoice{Interval: k.Interval, Seats: k.Seats})
+				kept = append(kept, ext.SeatChoice{Record: k.Record, Interval: k.Interval, Seats: k.Seats})
 			}
 			seats, err = ask(ext.SeatsFreed, kept)
 		}

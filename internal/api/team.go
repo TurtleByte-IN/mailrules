@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
+	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -428,6 +429,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		}
 		inv.Record = rec
 	}
+	s.Hub.Publish(me.TenantID, 0, events.PlanChanged, nil) // open Members screens count the seat it took (MAI-430)
 	writeJSON(w, http.StatusCreated, map[string]any{"invitation": toInvitationJSON(inv)})
 }
 

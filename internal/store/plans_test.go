@@ -305,6 +305,48 @@ func TestSeatsAgreedAndReports(t *testing.T) {
 	}
 }
 
+// The interval agreed to stands as long as the seats do. A report that does not say its moment
+// counts when it tells of another interval or plan than the last one did.
+func TestIntervalAgreedAndReports(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		agreed         string // before: Personal, monthly, no seats
+		at             int64
+		plan, interval string // reported
+		want           string
+	}{
+		{"an earlier moment", IntervalYear, 50_499, PlanPersonal, IntervalMonth, IntervalYear},
+		{"a later moment", IntervalYear, 50_501, PlanPersonal, IntervalMonth, IntervalMonth},
+		{"no moment, the interval reported before", IntervalYear, 0, PlanPersonal, IntervalMonth, IntervalYear},
+		{"no moment, the other interval", IntervalYear, 0, PlanPersonal, IntervalYear, IntervalYear},
+		{"another plan, an earlier moment", "", 50_499, PlanPersonal, IntervalMonth, ""},
+		{"another plan, reported without a moment", "", 0, PlanPro, IntervalMonth, IntervalMonth},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := open(t)
+			ctx := t.Context()
+			id, err := s.CreateTenant(ctx, "workos", "org", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := Plan{Plan: PlanPersonal, Interval: IntervalMonth, Status: StatusActive, Record: "a", AtMilli: 10_000}
+			if _, _, err := s.SetPlan(ctx, id, p, 10); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetPlanAgreed(ctx, id, c.agreed, 0, time.UnixMilli(50_500)); err != nil {
+				t.Fatal(err)
+			}
+			p.Plan, p.Interval, p.AtMilli = c.plan, c.interval, c.at
+			if _, _, err := s.SetPlan(ctx, id, p, 60); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.TenantPlan(ctx, id, 60); err != nil || got.Interval != c.interval || got.IntervalAgreed != c.want {
+				t.Errorf("%q reported and %q agreed to, %v; want %q and %q", got.Interval, got.IntervalAgreed, err, c.interval, c.want)
+			}
+		})
+	}
+}
+
 // What was agreed to about a subscription says nothing of the one that follows it by date, not even
 // when that has as many seats as were reported of the first.
 func TestSeatsAgreedAreTheSubscriptions(t *testing.T) {

@@ -257,6 +257,7 @@ type planJSON struct {
 	Status           *string            `json:"status"`
 	PeriodEnd        *int64             `json:"period_end"`
 	Seats            *int               `json:"seats"`
+	IntervalAgreed   *string            `json:"interval_agreed"`
 	SeatsAgreed      *int               `json:"seats_agreed"`
 	SeatsUsed        *int               `json:"seats_used"` // members and invitations waiting (store.SeatsUsed): with seats, and always to an Owner
 	CompanySignIn    *companySignInJSON `json:"company_sign_in"`
@@ -291,6 +292,7 @@ func (s *server) planJSON(p store.PlanState, full bool) planJSON {
 	}
 	if !p.Ended() && p.Plan.Plan != store.PlanTrial {
 		out.Interval, out.Status, out.PeriodEnd = orNil(p.Interval), orNil(p.Status), unix(p.PeriodEnd)
+		out.IntervalAgreed = orNil(p.IntervalAgreed)
 		if p.Seats > 0 {
 			out.Seats, out.SeatsAgreed = &p.Seats, &p.Seats
 			if p.SeatsAgreed > 0 { // 0: it moved to a plan without seats, not reported yet
@@ -641,7 +643,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	case p.Record == "" || p.Ended():
 		writeError(w, http.StatusConflict, "not_subscribed", "Choose a plan first.", "")
 		return
-	case p.Plan.Plan == c.plan && p.Interval == c.interval && p.SeatsAgreed == c.seats:
+	case p.Plan.Plan == c.plan && p.IntervalAgreed == c.interval && p.SeatsAgreed == c.seats:
 		writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
 		return
 	}
@@ -663,9 +665,9 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	// number chosen just before.
 	keeps := waiting.TenantID != 0 && c.seats > 0 && (c.seats != p.SeatsAgreed || c.seats > maxSeats(s.billing().Plans[c.plan]) ||
 		slices.ContainsFunc(waiting.Kept, func(k store.SeatsChosen) bool { return k.Seats == c.seats }))
-	if chosen := (store.SeatsChosen{Interval: c.interval, Seats: c.seats, Freed: waiting.Freed}); keeps && !slices.Contains(waiting.Kept, chosen) {
+	if chosen := (store.SeatsChosen{Record: p.Record, Interval: c.interval, Seats: c.seats}); keeps && !slices.Contains(waiting.Kept, chosen) {
 		// Written first: the answer may be lost, or the daemon stop before it has one.
-		if err := s.store.KeepSeats(ctx, tenantID, append(slices.Clone(waiting.Kept), chosen)); err != nil {
+		if err := s.store.KeepSeats(ctx, waiting, append(slices.Clone(waiting.Kept), chosen)); err != nil {
 			internalError(w, r, err)
 			return
 		}
@@ -676,7 +678,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam})
 	if err != nil {
 		if keeps && seatsRefused(err) { // it was not made; one asked for before may have been
-			if err := s.store.KeepSeats(context.WithoutCancel(ctx), tenantID, waiting.Kept); err != nil {
+			if err := s.store.KeepSeats(context.WithoutCancel(ctx), waiting, waiting.Kept); err != nil {
 				slog.ErrorContext(ctx, "could not forget the seats of a refused change", "error", err.Error())
 			}
 		}
@@ -690,7 +692,13 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		billingFailed(w, r, "change plan", changeFailed, err)
 		return
 	}
-	s.seatsAgreed(ctx, tenantID, seats)
+	agreed := c.interval
+	if c.plan != p.Plan.Plan {
+		agreed = "" // another plan than the one still reported, which may be asked for again
+	}
+	if err := s.store.SetPlanAgreed(context.WithoutCancel(ctx), tenantID, agreed, seats, s.now()); err != nil {
+		slog.ErrorContext(ctx, "could not store the plan the billing service agreed to", "error", err.Error())
+	}
 	if keeps {
 		if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), waiting); err != nil {
 			slog.ErrorContext(ctx, "could not settle a freed seat after the owner chose the seats", "error", err.Error())

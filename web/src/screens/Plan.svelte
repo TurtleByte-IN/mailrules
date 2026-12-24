@@ -16,7 +16,7 @@
 
   // The interval the cards price; the plan's own once it has one.
   let chosen = $state<Interval | null>(null);
-  const interval = $derived<Interval>(chosen ?? plan.value?.interval ?? 'month');
+  const interval = $derived<Interval>(chosen ?? plan.value?.interval_agreed ?? plan.value?.interval ?? 'month');
   // The card a request is out for, and each card's refusal (409 downgrade_refused names the mailboxes to remove).
   let busy = $state('');
   let refused = $state<Record<string, string>>({});
@@ -203,7 +203,7 @@
 
     <div class="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3">
       {#each info.plans as p (p.id)}
-        {@const samePlan = info.plan === p.id && info.interval === interval}
+        {@const samePlan = info.plan === p.id && info.interval_agreed === interval}
         {@const seats = p.per_seat ? seatsOf(info, p) : null}
         {@const current = samePlan && (seats === null || seats === info.seats_agreed)}
         {@const ends = current ? '' : endsCompanySignIn(info, p, seats)}
