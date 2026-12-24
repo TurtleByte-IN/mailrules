@@ -405,7 +405,7 @@ func TestSeatsBoughtAheadStay(t *testing.T) {
 
 // A workspace with more seats than the plan sells, as support may arrange, fills them, and gives
 // none back that would leave a number the billing service does not sell.
-func TestSeatsAboveTheMost(t *testing.T) {
+func TestFillingSeatsAboveTheMost(t *testing.T) {
 	svc := &seatService{plan: store.PlanTeam, interval: store.IntervalMonth, seats: 3}
 	tw := newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 		ms := sixSeatModules(ft, fb)
