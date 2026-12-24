@@ -817,11 +817,18 @@ func TestSeatFreedDuringAChangeAfterACheck(t *testing.T) {
 	w := newSeatWorld(t)
 	st := w.owner.st
 	w.remove("member")
-	changed := make(chan reply, 1)
+	changed, underWay, settled := make(chan reply, 1), make(chan struct{}), make(chan struct{})
 	err := LowerSeats(st, w.modules, w.owner.turns)(t.Context(), w.tenant, w.owner.ck.t, func(c store.SeatCheck, err error) error {
-		w.svc.set(func(s *seatService) { s.after = func() { w.remove("admin") } })
+		defer close(settled)
+		w.svc.set(func(s *seatService) {
+			s.during = func(ext.PlanChange) { close(underWay); <-settled; w.remove("admin") }
+		})
 		go func() { changed <- w.switchTo(`{"plan":"team","interval":"month","seats":6}`) }()
-		time.Sleep(300 * time.Millisecond) // it gets as far as it can
+		select {
+		case <-underWay:
+			t.Error("the change went ahead before the check was settled")
+		case <-time.After(300 * time.Millisecond): // it waits for its turn
+		}
 		return errors.Join(err, st.SeatCheckDone(t.Context(), c))
 	})
 	if err != nil {
