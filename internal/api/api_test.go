@@ -59,6 +59,7 @@ type env struct {
 	summary *summary.Service   // the summary email, sending to mail
 	mail    *mailertest.Sender // what the summary email sent
 	logins  *atomic.Int64      // how many times a supervisor logged in to a mailbox
+	starts  *atomic.Int64      // how many times a request started a mailbox, which then logs in
 }
 
 // Live, RouterFor and Composer make env the daemon's source of models (ModelSource), with
@@ -104,7 +105,7 @@ func newEnvWith(t *testing.T, tweak func(*Options), modules ...ext.Module) *env 
 	}
 	e := &env{t: t, db: db, st: st, ck: &clock{t: time.Unix(1_800_000_000, 0)}, hub: events.NewHub(),
 		mb: mailtest.New(1), boxes: map[string]*mailtest.Mailbox{}, mgr: &worker.Manager{}, decider: &models.Fake{NameValue: "fake"}, doc: spec(t),
-		logins: &atomic.Int64{}, turns: &SeatTurns{}}
+		logins: &atomic.Int64{}, starts: &atomic.Int64{}, turns: &SeatTurns{}}
 	for name, role := range map[string]string{"Trash": mail.RoleTrash, "Archive": mail.RoleArchive, "Sent": mail.RoleSent} {
 		e.mb.AddFolder(name, role)
 	}
@@ -119,6 +120,7 @@ func newEnvWith(t *testing.T, tweak func(*Options), modules ...ext.Module) *env 
 	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	t.Cleanup(func() { stop(); e.mgr.Wait() }) // runs before the database closes
 	start := func(acct store.Account) {
+		e.starts.Add(1)
 		e.mgr.Start(runCtx, &worker.Supervisor{
 			Account: acct, Store: e.st, Hub: e.hub,
 			Open: func(context.Context) (mail.Mailbox, error) {
