@@ -261,7 +261,7 @@ A newer version finishes a removal, or an account deletion, that the sign-in ser
 
 ### Going back from schema version 42
 
-The version before schema 42 does not start on a database at 42 ("it is at version 42, from a newer build than this one (41)"), and no `mailrules` command undoes a migration. Stop every copy of the newer version, take a backup as in step 2 of [Going back from schema version 39](#going-back-from-schema-version-39), and run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`, with `-v ON_ERROR_STOP=1`:
+The version before schema 42 does not start on a database at 42 ("it is at version 42, from a newer build than this one (41)"), and no `mailrules` command undoes a migration. Stop every copy of the newer version, take a backup as in step 2 of [Going back from schema version 40](#going-back-from-schema-version-40), and run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`, with `-v ON_ERROR_STOP=1`:
 
 ```sql
 BEGIN;
