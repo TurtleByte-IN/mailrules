@@ -1065,7 +1065,7 @@ func TestSeatsChosenOutliveALostAnswer(t *testing.T) {
 			if r := w.invite("d"); r.status != http.StatusCreated {
 				t.Errorf("the invitation the seats cover = %d %s", r.status, r.raw)
 			}
-			if r := w.invite("e"); r.status != http.StatusBadGateway {
+			if r := w.invite("e"); r.status != http.StatusServiceUnavailable {
 				t.Errorf("the invitation that needs one more = %d %s", r.status, r.raw)
 			}
 			w.svc.set(func(s *seatService) { s.err = nil })
