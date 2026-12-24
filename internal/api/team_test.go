@@ -403,6 +403,18 @@ func TestSeatsAboveTheMost(t *testing.T) {
 	}
 }
 
+// seatsStay settles the seats freed as an Owner does who chooses to keep them, with their mailboxes.
+func (w teamWorld) seatsStay(t *testing.T) {
+	t.Helper()
+	c, err := w.owner.st.SeatCheck(t.Context(), w.tenant)
+	if err == nil {
+		err = w.owner.st.SettleSeatCheck(t.Context(), c)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Refusing a smaller plan, the Owner is told what they can do about mailboxes that are not
 // theirs, while the plan runs and once it has ended.
 func TestDowngradeNamesWhoCanRemove(t *testing.T) {
@@ -413,6 +425,7 @@ func TestDowngradeNamesWhoCanRemove(t *testing.T) {
 		return "/api/accounts/" + strconv.FormatInt(id(a["id"]), 10)
 	}
 	o.call(http.MethodDelete, "/api/members/"+strconv.FormatInt(w.ids["admin"], 10), "", http.StatusNoContent)
+	w.seatsStay(t)
 	mine := []string{add(o, "o1"), add(o, "o2"), add(o, "o3"), add(o, "o4"), add(o, "o5")}
 	const two = `{"plan":"team","interval":"month","seats":2}`
 	refused := func(path, start, end string) {
@@ -453,6 +466,7 @@ func TestReturningMemberFindsNoPlace(t *testing.T) {
 	if r := o.browser().do(http.MethodPost, teamForget+"?sub=user_m", ""); r.status != http.StatusNoContent {
 		t.Fatalf("forget = %d %s", r.status, r.raw)
 	}
+	w.seatsStay(t)
 	var mine []string
 	for i := range 6 {
 		mine = append(mine, add(o, fmt.Sprint("o", i)))
@@ -495,6 +509,7 @@ func TestTwoReturnAtOnceToOnePlace(t *testing.T) {
 			t.Fatalf("forget = %d %s", r.status, r.raw)
 		}
 	}
+	w.seatsStay(t)
 	for i := range 5 {
 		add(o, fmt.Sprint("o", i))
 	}

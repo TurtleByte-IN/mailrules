@@ -89,6 +89,10 @@ func billingModule(fb *fakeBilling, plans map[string]ext.PlanTerms) ext.Module {
 				fb.seatsOnly = append(fb.seatsOnly, c.SeatsOnly)
 				return c.Seats, fb.err
 			},
+			Subscription: func(record string) string { // "sub_1@2" is another record of sub_1
+				id, _, _ := strings.Cut(record, "@")
+				return id
+			},
 			Portal: func(_ context.Context, _ int64, record string) (string, error) {
 				return "https://billing.example/portal/" + record, fb.err
 			},
@@ -177,6 +181,7 @@ func TestCheckModulesBilling(t *testing.T) {
 		}, pro, "sold by the seat"},
 		{"a feature the build lacks", func(*ext.Module) {}, pro[1:], `feature "suggest"`},
 		{"no checkout", func(m *ext.Module) { m.Billing.Checkout = nil }, pro, "needs Checkout"},
+		{"no subscription", func(m *ext.Module) { m.Billing.Subscription = nil }, pro, "Subscription"},
 		{"a script that is not a public route", func(m *ext.Module) { m.Billing.Script = "/api/billing/who" }, pro, "Script"},
 		{"a source that is not https", func(m *ext.Module) { m.Billing.Sources.Scripts = []string{"http://cdn.billing.example"} }, pro, "not an https origin"},
 		{"a source with a path", func(m *ext.Module) { m.Billing.Sources.Frames = []string{"https://x.example/a"} }, pro, "not an https origin"},

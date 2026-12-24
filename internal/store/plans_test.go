@@ -291,7 +291,7 @@ func TestSeatsAgreedAndReports(t *testing.T) {
 			if _, _, err := s.SetPlan(ctx, id, team, 10); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.SetSeatsAgreed(ctx, id, 8, agreedAt); err != nil {
+			if _, err := s.SetSeatsAgreed(ctx, id, anyRecord, 8, agreedAt); err != nil {
 				t.Fatal(err)
 			}
 			team.Seats, team.AtMilli = c.seats, c.at
@@ -321,7 +321,7 @@ func TestSeatsAgreedAreTheSubscriptions(t *testing.T) {
 		if _, _, err := s.SetPlan(ctx, id, Plan{Plan: PlanTeam, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 100, Record: "a", Seats: 3}, 10); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetSeatsAgreed(ctx, id, 5, time.Unix(99, 0)); err != nil {
+		if _, err := s.SetSeatsAgreed(ctx, id, anyRecord, 5, time.Unix(99, 0)); err != nil {
 			t.Fatal(err)
 		}
 		agreed := func(when string) {
@@ -379,3 +379,6 @@ func TestSeatBoughtLeavesTheRest(t *testing.T) {
 		})
 	}
 }
+
+// anyRecord takes an answer for the plan's, whatever its record.
+func anyRecord(string) bool { return true }

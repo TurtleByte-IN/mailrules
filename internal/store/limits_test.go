@@ -12,6 +12,9 @@ import (
 	"github.com/TurtleByte-IN/mailrules/internal/mail"
 )
 
+// atMost is a limit of n mailboxes, whatever the plan.
+func atMost(n int) MailboxLimit { return func(MailboxPlan) int { return n } }
+
 func TestCreateAccountWithin(t *testing.T) {
 	s, _ := open(t)
 	ctx := t.Context()
@@ -25,7 +28,7 @@ func TestCreateAccountWithin(t *testing.T) {
 	mate, leaver, other := signIn("mate", "org_team"), signIn("leaver", "org_team"), signIn("other", "org_other")
 	add := func(u User, name string, max int) error {
 		_, err := s.CreateAccountWithin(ctx, Account{UserID: u.ID, Label: name, Preset: "generic", Host: "imap.test",
-			Port: 993, TLSMode: "implicit", Username: name + "@imap.test"}, "pw", max)
+			Port: 993, TLSMode: "implicit", Username: name + "@imap.test"}, "pw", atMost(max), 0)
 
 		return err
 	}
@@ -99,7 +102,7 @@ func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
 			const max = 2
 			add := func(u User, name string) error {
 				_, err := s.CreateAccountWithin(ctx, Account{UserID: u.ID, Label: name, Preset: "generic", Host: "imap.test",
-					Port: 993, TLSMode: "implicit", Username: name + "@imap.test"}, "pw", max)
+					Port: 993, TLSMode: "implicit", Username: name + "@imap.test"}, "pw", atMost(max), 0)
 				return err
 			}
 			owner, leaver := signIn("owner"), signIn("leaver")
@@ -118,7 +121,7 @@ func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
 			}
 
 			// A new password that was on its way when they were deleted is not stored.
-			if err := s.SetAccountSecretWithin(ctx, theirs, "late", NoLimit); !errors.Is(err, ErrNotFound) {
+			if err := s.SetAccountSecretWithin(ctx, theirs, "late", nil, 0); !errors.Is(err, ErrNotFound) {
 				t.Errorf("a new password for a deleted person's mailbox = %v, want ErrNotFound", err)
 			}
 			if _, err := s.AccountSecret(ctx, theirs); !errors.Is(err, ErrNoSecret) {
@@ -145,10 +148,10 @@ func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
 				t.Fatalf("mailboxes once they are back = %+v, %v; want their %d stopped and the owner's", placed, err, max)
 			}
 			first, second, mine := placed[0], placed[1], placed[2]
-			if err := s.SetAccountSecretWithin(ctx, first.ID, "new", max); err != nil {
+			if err := s.SetAccountSecretWithin(ctx, first.ID, "new", atMost(max), 0); err != nil {
 				t.Errorf("a new password while a place is free: %v", err)
 			}
-			err = s.SetAccountSecretWithin(ctx, second.ID, "new", max)
+			err = s.SetAccountSecretWithin(ctx, second.ID, "new", atMost(max), 0)
 			const want = "This mailbox stays stopped: your plan allows 2 mailboxes, and 2 others are connected. Ask an Owner of your team for more room."
 			if !errors.Is(err, ErrNoPlace) || !errors.Is(err, ErrMailboxLimit) || err.Error() != want {
 				t.Errorf("a new password with no place = %v, want %q", err, want)
@@ -157,14 +160,14 @@ func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
 				t.Errorf("the refused mailbox = %+v, %v; want it kept without a password", a, err)
 			}
 			// One that runs may change its password whatever the count.
-			if err := s.SetAccountSecretWithin(ctx, first.ID, "newer", 0); err != nil {
+			if err := s.SetAccountSecretWithin(ctx, first.ID, "newer", atMost(0), 0); err != nil {
 				t.Errorf("a new password for a running mailbox: %v", err)
 			}
 			// Room made, by whatever way, lets it back in.
 			if _, err := s.DeleteAccount(ctx, mine.ID, 30); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.SetAccountSecretWithin(ctx, second.ID, "new", max); err != nil {
+			if err := s.SetAccountSecretWithin(ctx, second.ID, "new", atMost(max), 0); err != nil {
 				t.Errorf("a new password once there is room: %v", err)
 			}
 		})
@@ -249,7 +252,7 @@ func TestSetAccountSecretWithinConcurrently(t *testing.T) {
 	for _, id := range back {
 		wg.Go(func() {
 			<-start
-			switch err := s.SetAccountSecretWithin(ctx, id, "new", max); {
+			switch err := s.SetAccountSecretWithin(ctx, id, "new", atMost(max), 0); {
 			case err == nil:
 				in.Add(1)
 			case errors.Is(err, ErrNoPlace):
@@ -321,7 +324,7 @@ func TestCreateAccountWithinConcurrently(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			_, err := s.CreateAccountWithin(ctx, Account{UserID: u.ID, Label: "m", Preset: "generic", Host: "imap.test",
-				Port: 993, TLSMode: "implicit", Username: fmt.Sprintf("m%d@imap.test", i)}, "pw", max)
+				Port: 993, TLSMode: "implicit", Username: fmt.Sprintf("m%d@imap.test", i)}, "pw", atMost(max), 0)
 
 			switch {
 			case err == nil:

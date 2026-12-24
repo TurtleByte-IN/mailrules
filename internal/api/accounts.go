@@ -332,7 +332,7 @@ func (s *server) handleAccountTest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.mailboxRoom(w, r, viewer(r).TenantID); !ok {
+	if !s.mailboxRoom(w, r, viewer(r).TenantID) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -415,8 +415,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	max, ok := s.mailboxRoom(w, r, viewer(r).TenantID)
-	if !ok {
+	if !s.mailboxRoom(w, r, viewer(r).TenantID) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -432,7 +431,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "account_exists", "This mailbox is already connected.", "username")
 		return
 	}
-	acct, err := s.saveAccount(ctx, user(r).ID, c, in.Password, max)
+	acct, err := s.saveAccount(ctx, user(r).ID, c, in.Password)
 	var full *store.MailboxLimitError
 	if errors.As(err, &full) { // another mailbox took the last place meanwhile
 		writeError(w, http.StatusConflict, "mailbox_limit", full.Error(), "")
@@ -464,11 +463,10 @@ func (s *server) alreadyConnected(ctx context.Context, tenantID int64, host, use
 
 // saveAccount stores a mailbox for userID with its secret and what first connect found
 // (folders, and the watch position: only mail that arrives from now on is sorted), and
-// starts watching it. The user's tenant may have max mailboxes (store.NoLimit: any number);
-// one over it is a *store.MailboxLimitError, and nothing is stored.
-func (s *server) saveAccount(ctx context.Context, userID int64, c connected, secret string, max int) (store.Account, error) {
+// starts watching it. One over the mailboxes the user's tenant may have (mailboxLimit) is a *store.MailboxLimitError, and nothing is stored.
+func (s *server) saveAccount(ctx context.Context, userID int64, c connected, secret string) (store.Account, error) {
 	c.account.UserID, c.account.CreatedAt = userID, s.now().Unix()
-	acct, err := s.store.CreateAccountWithin(ctx, c.account, secret, max)
+	acct, err := s.store.CreateAccountWithin(ctx, c.account, secret, s.mailboxLimit(), c.account.CreatedAt)
 	if err == nil {
 		err = s.store.SaveFolders(ctx, acct.ID, c.folders)
 	}
@@ -548,10 +546,8 @@ func (s *server) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 		invalid(w, "tls_mode", "The TLS mode is implicit or starttls.")
 		return
 	}
-	places := store.NoLimit
 	if sent["password"] {
-		var err error
-		if places, err = s.placeFor(ctx, a); err != nil {
+		if err := s.placeFor(ctx, a); err != nil {
 			noPlace(w, r, err)
 			return
 		}
@@ -587,7 +583,7 @@ func (s *server) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if sent["password"] {
 		// First: when someone took the last place meanwhile, nothing else is saved either.
-		if err := s.store.SetAccountSecretWithin(ctx, a.ID, password, places); err != nil {
+		if err := s.setSecret(ctx, a.ID, password); err != nil {
 			noPlace(w, r, err)
 			return
 		}

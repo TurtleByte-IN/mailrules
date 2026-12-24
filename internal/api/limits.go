@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -71,49 +72,104 @@ func (s *server) cleanupMeter(tenantID int64) (allowance func(context.Context) (
 	return allowance, spend
 }
 
-// mailboxRoom answers 409 mailbox_limit, and returns -1 with ok false, when the tenant has
-// all the mailboxes it may; otherwise it returns how many it may have (store.NoLimit for any
-// number), for saveAccount to check again as it stores the new one.
-func (s *server) mailboxRoom(w http.ResponseWriter, r *http.Request, tenantID int64) (max int, ok bool) {
-	max, err := s.mailboxRoomFor(r.Context(), tenantID)
+// mailboxLimit is how many mailboxes a tenant may have (mailboxesOf); nil in a build that sells no
+// plans.
+func (s *server) mailboxLimit() store.MailboxLimit {
+	b := s.billing()
+	if b == nil {
+		return nil
+	}
+	return func(p store.MailboxPlan) int { return mailboxesOf(b, p) }
+}
+
+// mailboxesOf is how many mailboxes a tenant in p may have: what the smallest plan it may be on
+// allows, the one reported, one an Owner asked for, or this one with a freed seat given back. What
+// the billing service agreed to is reported only later, and a mailbox started meanwhile would run on
+// past the smaller plan's limit (MAI-407).
+func mailboxesOf(b *ext.Billing, p store.MailboxPlan) int {
+	of := func(plan store.Plan) int { return limitsOf(b, store.PlanState{Plan: plan}).Mailboxes }
+	n := limitsOf(b, p.PlanState).Mailboxes
+	if p.Ended() {
+		return n
+	}
+	least := func(plan store.Plan) {
+		if m := of(plan); m >= 0 && (n < 0 || m < n) {
+			n = m
+		}
+	}
+	if t := b.Plans[p.Plan.Plan]; t.PerSeat {
+		seats := p.Plan
+		if p.SeatsAgreed > 0 { // 0: it moved to a plan without seats, which is among those asked for
+			seats.Seats = p.SeatsAgreed
+			least(seats)
+		}
+		if target := max(minSeats(t), p.SeatsUsed); p.SeatFreed && target <= maxSeats(t) { // as LowerSeats has it
+			seats.Seats = target
+			least(seats)
+		}
+	}
+	for _, a := range p.Asked {
+		least(store.Plan{Plan: a.Plan, Seats: a.Seats})
+	}
+	return n
+}
+
+// mailboxes is how many mailboxes the tenant may have now.
+func (s *server) mailboxes(ctx context.Context, tenantID int64) (int, error) {
+	limit := s.mailboxLimit()
+	if limit == nil {
+		return store.NoLimit, nil
+	}
+	p, err := s.store.MailboxPlan(ctx, tenantID, s.now().Unix())
+	if err != nil {
+		return 0, fmt.Errorf("the tenant's plan: %w", err)
+	}
+	return limit(p), nil
+}
+
+// mailboxRoom answers 409 mailbox_limit, and returns false, when the tenant has all the mailboxes it
+// may. saveAccount checks again as it stores the new one.
+func (s *server) mailboxRoom(w http.ResponseWriter, r *http.Request, tenantID int64) bool {
+	err := s.mailboxRoomFor(r.Context(), tenantID)
 	var full *store.MailboxLimitError
 	switch {
 	case errors.As(err, &full):
 		writeError(w, http.StatusConflict, "mailbox_limit", full.Error(), "")
-		return -1, false
+		return false
 	case err != nil:
 		internalError(w, r, err)
-		return -1, false
+		return false
 	}
-	return max, true
+	return true
 }
 
-// mailboxRoomFor is mailboxRoom's check: the tenant's mailbox limit, or a
-// *store.MailboxLimitError when it has no room for another.
-func (s *server) mailboxRoomFor(ctx context.Context, tenantID int64) (int, error) {
-	l, err := s.limits(ctx, tenantID)
-	if err != nil || l.Mailboxes < 0 {
-		return l.Mailboxes, err
+// mailboxRoomFor is mailboxRoom's check: a *store.MailboxLimitError when the tenant has no room for
+// another mailbox.
+func (s *server) mailboxRoomFor(ctx context.Context, tenantID int64) error {
+	most, err := s.mailboxes(ctx, tenantID)
+	if err != nil || most < 0 {
+		return err
 	}
 	have, err := s.store.PlacedAccounts(ctx, tenantID)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if len(have) >= l.Mailboxes {
-		return 0, &store.MailboxLimitError{Limit: l.Mailboxes, Connected: len(have)}
+	if len(have) >= most {
+		return &store.MailboxLimitError{Limit: most, Connected: len(have)}
 	}
-	return l.Mailboxes, nil
+	return nil
 }
 
 // placeFor checks that the tenant has a place for a, a mailbox whose secret was deleted and
-// which is about to get a new one (store.PlaceFor), and returns how many mailboxes it may have,
-// for store.SetAccountSecretWithin to check again as it stores the secret.
-func (s *server) placeFor(ctx context.Context, a store.Account) (int, error) {
-	l, err := s.limits(ctx, a.TenantID)
-	if err != nil {
-		return 0, err
-	}
-	return l.Mailboxes, s.store.PlaceFor(ctx, a, l.Mailboxes)
+// which is about to get a new one (store.PlaceFor). setSecret checks again as it stores the secret.
+func (s *server) placeFor(ctx context.Context, a store.Account) error {
+	return s.store.PlaceFor(ctx, a, s.mailboxLimit(), s.now().Unix())
+}
+
+// setSecret stores a mailbox's new secret, when its tenant has a place for it
+// (store.SetAccountSecretWithin).
+func (s *server) setSecret(ctx context.Context, id int64, secret string) error {
+	return s.store.SetAccountSecretWithin(ctx, id, secret, s.mailboxLimit(), s.now().Unix())
 }
 
 type mailboxUseJSON struct {
@@ -158,15 +214,20 @@ func (s *server) handleLimits(w http.ResponseWriter, r *http.Request) {
 		upgrade := "#/plan"
 		out.UpgradeURL = &upgrade
 	}
-	if l.Mailboxes >= 0 {
+	most, err := s.mailboxes(ctx, v.TenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if most >= 0 {
 		have, err := s.store.PlacedAccounts(ctx, v.TenantID)
 		if err != nil {
 			internalError(w, r, err)
 			return
 		}
-		out.Mailboxes = &mailboxUseJSON{Used: len(have), Limit: l.Mailboxes}
-		if len(have) >= l.Mailboxes {
-			why := (&store.MailboxLimitError{Limit: l.Mailboxes, Connected: len(have)}).Error()
+		out.Mailboxes = &mailboxUseJSON{Used: len(have), Limit: most}
+		if len(have) >= most {
+			why := (&store.MailboxLimitError{Limit: most, Connected: len(have)}).Error()
 			out.Mailboxes.Refusal = &why
 		}
 	}
