@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -14,19 +15,27 @@ import (
 	"github.com/TurtleByte-IN/mailrules/internal/composer"
 )
 
-// spec is api/openapi.yaml, parsed.
+// spec is api/openapi.yaml, parsed. The tests share it and only read it.
 func spec(t *testing.T) map[string]any {
 	t.Helper()
-	data, err := os.ReadFile("../../api/openapi.yaml")
+	doc, err := parsedSpec()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc map[string]any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("api/openapi.yaml is not well-formed YAML: %v", err)
-	}
 	return doc
 }
+
+// parsedSpec parses it once: every test that starts the API needs it (MAI-435).
+var parsedSpec = sync.OnceValues(func() (doc map[string]any, err error) {
+	data, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		return nil, err
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("api/openapi.yaml is not well-formed YAML: %w", err)
+	}
+	return doc, nil
+})
 
 // resolve follows a local reference such as #/components/schemas/Rule.
 func resolve(doc map[string]any, ref string) (any, bool) {
