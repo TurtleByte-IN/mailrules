@@ -379,7 +379,18 @@ func TestSeatsUsedAndChecks(t *testing.T) {
 	if _, err := s.CreateInvitation(ctx, tm.tenant, Invitation{Email: "late@team.test", Role: RoleMember}, nil, 600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Retain(bare, tm.tenant, 600+InvitationDays*day, 30); err != nil {
+	// Not one with a second left: it stays, with its seat.
+	const expires = 600 + InvitationDays*day
+	if _, _, err := s.Retain(bare, tm.tenant, expires-1, 30); err != nil {
+		t.Fatal(err)
+	}
+	if cs := waiting(1 << 40); len(cs) != 0 {
+		t.Errorf("checks a second before an invitation expires = %+v", cs)
+	}
+	if list, err := s.Invitations(ctx, tm.tenant, expires-1); err != nil || !slices.ContainsFunc(list, func(v Invitation) bool { return v.Email == "late@team.test" }) {
+		t.Errorf("invitations a second before one expires = %+v, %v; want it kept", list, err)
+	}
+	if _, _, err := s.Retain(bare, tm.tenant, expires, 30); err != nil {
 		t.Fatal(err)
 	}
 	if cs := waiting(1 << 40); len(cs) != 1 {
