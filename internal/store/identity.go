@@ -208,6 +208,18 @@ func (s *Store) EndIdentitySessions(ctx context.Context, provider, subject strin
 	return nil
 }
 
+// EndIdentitySessionsBefore deletes the sessions of the identity's user that started at before
+// or earlier, and leaves the later ones. An identity nobody has is not an error.
+func (s *Store) EndIdentitySessionsBefore(ctx context.Context, provider, subject string, before int64) error {
+	ctx = s.tenantFor(ctx, ofIdentity, provider, subject)
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE created_at <= ? AND user_id IN (SELECT user_id FROM identities WHERE provider = ? AND subject = ?)`,
+		before, provider, subject); err != nil {
+		return fmt.Errorf("end earlier identity sessions: %w", err)
+	}
+	return nil
+}
+
 // UserIdentity is the identity a user was made from (SignInIdentity): its Provider and
 // Subject, the rest left empty. A user with none, such as the self-host admin, is
 // ErrNotFound.

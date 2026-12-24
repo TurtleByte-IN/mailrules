@@ -573,10 +573,25 @@ func cell(v string) string {
 
 // AcceptInvitation records that the person invited at email accepted (ext.Host).
 func (h host) AcceptInvitation(ctx context.Context, tenantID int64, email string) error {
+	return h.accepted(ctx, func(ctx context.Context, now int64) error {
+		return h.s.store.AcceptInvitation(ctx, tenantID, strings.TrimSpace(email), now)
+	})
+}
+
+// AcceptInvitationSent is AcceptInvitation for the invitation with the module's record
+// (ext.Host).
+func (h host) AcceptInvitationSent(ctx context.Context, tenantID int64, email, record string) error {
+	return h.accepted(ctx, func(ctx context.Context, now int64) error {
+		return h.s.store.AcceptInvitationSent(ctx, tenantID, strings.TrimSpace(email), record, now)
+	})
+}
+
+// accepted runs accept as the sign-in service.
+func (h host) accepted(ctx context.Context, accept func(ctx context.Context, now int64) error) error {
 	if _, ok := store.ActorOf(ctx); !ok {
 		ctx = store.WithActor(ctx, store.Actor{Name: "Sign-in service"})
 	}
-	err := h.s.store.AcceptInvitation(ctx, tenantID, strings.TrimSpace(email), h.s.now().Unix())
+	err := accept(ctx, h.s.now().Unix())
 	if errors.Is(err, store.ErrNotFound) {
 		return ext.ErrNoInvitation
 	}

@@ -59,7 +59,12 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 				}},
 				{Method: http.MethodPost, Path: teamAccept, Public: true, Webhook: true, Handler: func(w http.ResponseWriter, r *http.Request) {
 					tenant, _ := strconv.ParseInt(r.URL.Query().Get("tenant"), 10, 64)
-					if err := h.AcceptInvitation(r.Context(), tenant, r.URL.Query().Get("email")); err != nil {
+					q := r.URL.Query()
+					err := h.AcceptInvitation(r.Context(), tenant, q.Get("email"))
+					if q.Has("record") { // that invitation alone
+						err = h.AcceptInvitationSent(r.Context(), tenant, q.Get("email"), q.Get("record"))
+					}
+					if err != nil {
 						h.WriteJSON(w, http.StatusOK, map[string]string{"failed": err.Error()})
 						return
 					}
