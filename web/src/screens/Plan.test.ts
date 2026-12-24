@@ -15,7 +15,6 @@ const trialEnd = 1792000000;
 const info = (over: Partial<PlanInfo> = {}): PlanInfo => ({
   plan: 'trial',
   interval: null,
-  interval_agreed: over.interval ?? null,
   status: null,
   period_end: null,
   seats: null,
@@ -258,17 +257,12 @@ describe('the Team plan, sold by the seat', () => {
     await waitFor(() => expect(calls.find((c) => c.call === 'POST /api/plan/change')?.body).toEqual({ plan: 'team', interval: 'year', seats: 7 }));
   });
 
-  it('goes by the interval and the seats last agreed to before they are reported', async () => {
-    const current = pro({ plan: 'team', interval_agreed: 'year', seats: 8, seats_agreed: 25, seats_used: 7, plans: [...info().plans, teamTerms] });
+  it('lets a team keep the seats last agreed to, past the most sold, before they are reported', async () => {
+    const current = pro({ plan: 'team', seats: 8, seats_agreed: 25, seats_used: 7, plans: [...info().plans, teamTerms] });
     daemon(() => current);
     render(Plan);
-    const team = await card('Team');
-    expect(within(team).getByRole('button', { name: 'Current plan' })).toBeTruthy();
-    expect(team.textContent).toContain('$80 a year');
-    const seats = within(team).getByLabelText('Seats') as HTMLInputElement;
+    const seats = within(await card('Team')).getByLabelText('Seats') as HTMLInputElement;
     expect([seats.value, seats.max]).toEqual(['25', '25']);
-    await fireEvent.click(screen.getByRole('button', { name: /^Monthly/ }));
-    expect(within(await card('Team')).queryByRole('button', { name: 'Current plan' })).toBeNull();
   });
 
   it('sends no seats for a plan not sold by the seat', async () => {

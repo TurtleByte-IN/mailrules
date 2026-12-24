@@ -15,7 +15,6 @@ const trialEnd = now - 2 * day;
 const info = (over: Partial<PlanInfo> = {}): PlanInfo => ({
   plan: 'trial',
   interval: null,
-  interval_agreed: null,
   status: null,
   period_end: null,
   seats: null,

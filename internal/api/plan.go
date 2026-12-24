@@ -257,7 +257,6 @@ type planJSON struct {
 	Status           *string            `json:"status"`
 	PeriodEnd        *int64             `json:"period_end"`
 	Seats            *int               `json:"seats"`
-	IntervalAgreed   *string            `json:"interval_agreed"`
 	SeatsAgreed      *int               `json:"seats_agreed"`
 	SeatsUsed        *int               `json:"seats_used"` // members and invitations waiting (store.SeatsUsed): with seats, and always to an Owner
 	CompanySignIn    *companySignInJSON `json:"company_sign_in"`
@@ -292,7 +291,6 @@ func (s *server) planJSON(p store.PlanState, full bool) planJSON {
 	}
 	if !p.Ended() && p.Plan.Plan != store.PlanTrial {
 		out.Interval, out.Status, out.PeriodEnd = orNil(p.Interval), orNil(p.Status), unix(p.PeriodEnd)
-		out.IntervalAgreed = orNil(p.IntervalAgreed)
 		if p.Seats > 0 {
 			out.Seats, out.SeatsAgreed = &p.Seats, &p.Seats
 			if p.SeatsAgreed > 0 { // 0: it moved to a plan without seats, not reported yet
@@ -639,12 +637,8 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	switch {
-	case p.Record == "" || p.Ended():
+	if p.Record == "" || p.Ended() {
 		writeError(w, http.StatusConflict, "not_subscribed", "Choose a plan first.", "")
-		return
-	case p.Plan.Plan == c.plan && p.IntervalAgreed == c.interval && p.SeatsAgreed == c.seats:
-		writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
 		return
 	}
 	if err := s.store.ExpireInvitations(ctx, tenantID, s.now().Unix()); err != nil { // the seats they freed are waiting too
@@ -676,11 +670,21 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	// Not cut short by the browser leaving: the turn must not end with a change still under way.
 	seats, err := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: c.plan,
 		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam})
+	// Only the billing service knows whether this is the plan already: an earlier change may not be
+	// reported yet, or its answer was lost. Where it was, the report is still to come, as after a change.
+	same := errors.Is(err, ext.ErrSamePlan)
+	if same && (p.Plan.Plan != c.plan || p.Interval != c.interval || p.SeatsAgreed != c.seats) {
+		same, seats, err = false, c.seats, nil
+	}
 	if err != nil {
-		if keeps && seatsRefused(err) { // it was not made; one asked for before may have been
+		if keeps && (same || seatsRefused(err)) { // it was not made; one asked for before may have been
 			if err := s.store.KeepSeats(context.WithoutCancel(ctx), waiting, waiting.Kept); err != nil {
 				slog.ErrorContext(ctx, "could not forget the seats of a refused change", "error", err.Error())
 			}
+		}
+		if same {
+			writeError(w, http.StatusConflict, "same_plan", "This is your plan already.", "")
+			return
 		}
 		// Seats past what the plan sells can be kept only as far as the billing service sells
 		// them at the other interval's price too. Trying again later changes nothing.
@@ -692,13 +696,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		billingFailed(w, r, "change plan", changeFailed, err)
 		return
 	}
-	agreed := c.interval
-	if c.plan != p.Plan.Plan {
-		agreed = "" // another plan than the one still reported, which may be asked for again
-	}
-	if err := s.store.SetPlanAgreed(context.WithoutCancel(ctx), tenantID, agreed, seats, s.now()); err != nil {
-		slog.ErrorContext(ctx, "could not store the plan the billing service agreed to", "error", err.Error())
-	}
+	s.seatsAgreed(ctx, tenantID, seats)
 	if keeps {
 		if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), waiting); err != nil {
 			slog.ErrorContext(ctx, "could not settle a freed seat after the owner chose the seats", "error", err.Error())

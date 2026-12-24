@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,9 @@ func (s *seatService) change(ctx context.Context, c ext.PlanChange) (int, error)
 			seats = s.seats
 		}
 	default:
+		if s.plan == c.Plan && s.interval == c.Interval && s.seats == c.Seats {
+			return 0, ext.ErrSamePlan
+		}
 		s.plan, s.interval = c.Plan, c.Interval
 	}
 	s.bought += max(0, seats-s.seats)
@@ -1193,47 +1197,118 @@ func TestSeatsShownAreThoseAgreedTo(t *testing.T) {
 	}
 }
 
-// Whether a choice is the plan the team has goes by what was last agreed to, the interval too:
-// the report may be behind.
-func TestSamePlanGoesByWhatWasAgreedTo(t *testing.T) {
+// Whether a choice is the plan the team has already is the billing service's to say, whatever was
+// reported by then, and dated before, at or after its answers: a change is never taken for the plan
+// the team has, and is not made twice. Once the report is there too, asking again is refused.
+func TestSamePlanIsForTheBillingServiceToSay(t *testing.T) {
 	const (
 		month3 = `{"plan":"team","interval":"month","seats":3}`
 		month5 = `{"plan":"team","interval":"month","seats":5}`
 	)
+	switchTo := func(choice string) func(*testing.T, seatWorld) {
+		return func(t *testing.T, w seatWorld) {
+			t.Helper()
+			if r := w.switchTo(choice); r.status != http.StatusAccepted {
+				t.Fatalf("%s = %d %s", choice, r.status, r.raw)
+			}
+		}
+	}
+	lost := func(choice string) func(*testing.T, seatWorld) {
+		return func(t *testing.T, w seatWorld) {
+			t.Helper()
+			w.svc.set(func(s *seatService) { s.lost = true })
+			if r := w.switchTo(choice); r.status != http.StatusServiceUnavailable {
+				t.Fatalf("%s with its answer lost = %d %s", choice, r.status, r.raw)
+			}
+			w.svc.set(func(s *seatService) { s.lost = false })
+		}
+	}
+	leave := func(t *testing.T, w seatWorld) { w.remove("member"); w.seatWorker(t) } // a newer answer, of the seats alone
+	type steps []func(*testing.T, seatWorld)
 	for _, c := range []struct {
-		name    string
-		choices []string // each accepted
-		same    string   // then refused as the plan it has, when set
-		agreed  any      // the interval
+		name  string
+		solo  bool // the plan before is Pro, for one person
+		do    steps
+		last  string // what the subscription is then
+		other string // a real change from there
 	}{
-		{"the other interval, then back", []string{month5, yearlyFor3, month3}, month3, "month"},
-		{"the other interval, twice", []string{yearlyFor3}, yearlyFor3, "year"},
-		{"another plan, then back", []string{toPro, month3}, month3, "month"},
-		{"another plan", []string{toPro}, "", nil},
+		{"the other interval, then back", false, steps{switchTo(month5), switchTo(yearlyFor3), switchTo(month3)}, month3, yearlyFor3},
+		{"the other interval", false, steps{switchTo(yearlyFor3)}, yearlyFor3, month3},
+		{"Pro to Team", true, steps{switchTo(monthlyFor2)}, monthlyFor2, toPro},
+		{"Team to Pro", true, steps{switchTo(monthlyFor2), func(t *testing.T, w seatWorld) {
+			w.reportAt(t, w.owner.ck.t.Add(time.Millisecond))
+		}, switchTo(toPro)}, toPro, monthlyFor2},
+		{"yearly, then monthly with its answer lost", false, steps{switchTo(yearlyFor3), lost(month3)}, month3, yearlyFor3},
+		{"yearly, then monthly with its answer lost, then a seat given back", false, steps{switchTo(yearlyFor3), lost(month3), leave}, monthlyFor2, `{"plan":"team","interval":"year","seats":2}`},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			w := newSeatWorld(t)
-			if slices.Contains(c.choices, toPro) { // which is for one person
-				w.remove("member")
-				w.remove("admin")
-				w.seatWorker(t)
-				w.report(t)
-			}
-			for _, choice := range c.choices {
-				if r := w.switchTo(choice); r.status != http.StatusAccepted {
-					t.Fatalf("%s = %d %s", choice, r.status, r.raw)
+		for _, after := range []time.Duration{-time.Millisecond, 0, time.Millisecond} {
+			t.Run(fmt.Sprintf("%s, the event %v from the answer", c.name, after), func(t *testing.T) {
+				w := newSeatWorld(t)
+				if c.solo {
+					w.remove("member")
+					w.remove("admin")
+					w.seatWorker(t)
+					switchTo(toPro)(t, w)
+					w.reportAt(t, w.owner.ck.t.Add(-time.Minute))
 				}
-			}
-			if c.same != "" {
-				if r := w.switchTo(c.same); r.status != http.StatusConflict || r.body.Error.Code != "same_plan" {
-					t.Errorf("%s again = %d %s, want 409 same_plan", c.same, r.status, r.raw)
+				for _, do := range c.do {
+					do(t, w)
 				}
-			}
-			p := w.owner.call(http.MethodGet, "/api/plan", "", http.StatusOK)
-			if p["interval"] != "month" || p["interval_agreed"] != c.agreed {
-				t.Errorf("interval %v, agreed to %v; want month and %v", p["interval"], p["interval_agreed"], c.agreed)
-			}
-		})
+				asked := func() (plan string, bought int) {
+					w.svc.mu.Lock()
+					defer w.svc.mu.Unlock()
+					return fmt.Sprint(w.svc.plan, w.svc.interval, w.svc.seats), w.svc.bought
+				}
+				plan, bought := asked()
+				w.reportAt(t, w.owner.ck.t.Add(after))
+				if r := w.switchTo(c.last); r.status != http.StatusConflict || r.body.Error.Code != "same_plan" {
+					t.Errorf("%s again, once reported = %d %s, want 409 same_plan", c.last, r.status, r.raw)
+				}
+				if again, b := asked(); again != plan || b != bought {
+					t.Errorf("asking again made it %s with %d seats bought, was %s and %d", again, b, plan, bought)
+				}
+				p := w.owner.call(http.MethodGet, "/api/plan", "", http.StatusOK)
+				if got := fmt.Sprint(p["plan"], p["interval"]); !strings.HasPrefix(plan, got) {
+					t.Errorf("Plan and billing says %s, the subscription is %s", got, plan)
+				}
+				if r := w.switchTo(c.other); r.status != http.StatusAccepted {
+					t.Errorf("%s after it = %d %s, want 202", c.other, r.status, r.raw)
+				}
+			})
+		}
+	}
+}
+
+// A choice the billing service has already and the daemon has no report of is accepted, and not
+// made twice.
+func TestSamePlanNotReportedYet(t *testing.T) {
+	w := newSeatWorld(t)
+	for range 2 {
+		if r := w.switchTo(yearlyFor3); r.status != http.StatusAccepted {
+			t.Errorf("yearly = %d %s, want 202", r.status, r.raw)
+		}
+	}
+	if len(w.svc.asked) != 2 || w.svc.bought != 0 {
+		t.Errorf("asked %d times, %d seats bought; want 2 and none", len(w.svc.asked), w.svc.bought)
+	}
+}
+
+// Asking for the plan the team has says nothing of a freed seat that waits, also when the team has
+// more seats than the plan sells: the seat is still given back.
+func TestSamePlanKeepsNoSeats(t *testing.T) {
+	w := newSeatWorld(t)
+	w.svc.set(func(s *seatService) { s.seats = 25 })
+	w.report(t)
+	w.svc.set(func(s *seatService) { s.err = errLost })
+	w.remove("member")
+	w.tryLower(t)
+	w.svc.set(func(s *seatService) { s.err = nil })
+	if r := w.switchTo(`{"plan":"team","interval":"month","seats":25}`); r.status != http.StatusConflict || r.body.Error.Code != "same_plan" {
+		t.Fatalf("the plan it has = %d %s", r.status, r.raw)
+	}
+	w.seatWorker(t)
+	if _, paid := w.svc.stands(); paid != 2 {
+		t.Errorf("%d seats paid for, want 2", paid)
 	}
 }
 

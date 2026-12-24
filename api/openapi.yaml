@@ -3417,11 +3417,10 @@ components:
             prices: { type: object, additionalProperties: { type: string }, description: 'What the add-on costs a team, as shown, by interval (month, year), billed at the plan''s interval' }
     PlanInfo:
       type: object
-      required: [plan, interval, interval_agreed, status, period_end, seats, seats_agreed, seats_used, company_sign_in, trial_ends_at, trial_days_left, ended_at, secrets_deleted_at, removed_at, read_only, subscribed, note, plans]
+      required: [plan, interval, status, period_end, seats, seats_agreed, seats_used, company_sign_in, trial_ends_at, trial_days_left, ended_at, secrets_deleted_at, removed_at, read_only, subscribed, note, plans]
       properties:
         plan: { type: string, enum: [trial, personal, pro, team, ended] }
         interval: { type: [string, 'null'], enum: [month, year, null] }
-        interval_agreed: { type: [string, 'null'], enum: [month, year, null], description: 'The interval the billing service last agreed to: ahead of `interval` until a change is reported; null when `interval` is, and once another plan was agreed to that is not reported yet' }
         status: { type: [string, 'null'], enum: [active, past_due, cancels_at_period_end, null], description: '`past_due`: a renewal is unpaid and the billing service retries it, the plan runs; `cancels_at_period_end`: it ends at `period_end`' }
         period_end: { type: [integer, 'null'], format: int64, description: 'When the paid period ends (renews, or ends when cancelled)' }
         seats: { type: [integer, 'null'], description: 'The seats bought of a plan sold by the seat (Team), while it runs, as last reported: the limits and company sign-in go by them; null otherwise' }

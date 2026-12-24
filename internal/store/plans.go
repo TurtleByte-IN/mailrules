@@ -75,9 +75,6 @@ type PlanState struct {
 	// SeatsAgreed is how many seats the subscription has as far as is known: what the billing
 	// service last agreed to (Store.SetSeatsAgreed), or Seats, when that was reported since.
 	SeatsAgreed int
-	// IntervalAgreed is, likewise, how the subscription is billed (Store.SetPlanAgreed); "" once
-	// another plan than Plan was agreed to, until that is reported.
-	IntervalAgreed string
 	// TrialEnd is when the tenant's trial ends (or ended): its creation plus TrialDays.
 	TrialEnd int64
 	// EndedAt is when the plan ended; 0 while one runs. A trial ends at TrialEnd, a plan
@@ -120,14 +117,13 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 		endedAt   sql.NullInt64
 		ssoEnds   sql.NullInt64
 		agreed    sql.NullInt64
-		billed    sql.NullString
 	)
 	err = q.QueryRowContext(ctx,
 		`SELECT t.created_at, p.plan, COALESCE(p.interval, ''), COALESCE(p.status, ''), p.period_end, COALESCE(p.record, ''),
 		        p.ended_at, COALESCE(p.warned, 0), COALESCE(p.secrets_deleted, FALSE), COALESCE(p.seats, 0), COALESCE(p.company_sign_in, FALSE),
-		        p.company_sign_in_ends_at, p.seats_agreed, p.interval_agreed
+		        p.company_sign_in_ends_at, p.seats_agreed
 		 FROM tenants t LEFT JOIN plans p ON p.tenant_id = t.id WHERE t.id = ?`, tenantID).
-		Scan(&created, &plan, &st.Interval, &st.Status, &periodEnd, &st.Record, &endedAt, &st.Warned, &st.SecretsDeleted, &st.Seats, &st.CompanySignInAddOn, &ssoEnds, &agreed, &billed)
+		Scan(&created, &plan, &st.Interval, &st.Status, &periodEnd, &st.Record, &endedAt, &st.Warned, &st.SecretsDeleted, &st.Seats, &st.CompanySignInAddOn, &ssoEnds, &agreed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlanState{}, PlanState{}, ErrNotFound
 	}
@@ -136,12 +132,9 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 	}
 	st.TrialEnd = created + TrialDays*day
 	st.PeriodEnd, st.CompanySignInEndsAt = periodEnd.Int64, ssoEnds.Int64
-	st.SeatsAgreed, st.IntervalAgreed = st.Seats, st.Interval
+	st.SeatsAgreed = st.Seats
 	if agreed.Valid {
 		st.SeatsAgreed = int(agreed.Int64)
-	}
-	if billed.Valid {
-		st.IntervalAgreed = billed.String
 	}
 	switch {
 	case !plan.Valid: // never bought: the trial, then ended
@@ -161,7 +154,7 @@ func (s *Store) planAt(ctx context.Context, q querier, tenantID, now int64) (st,
 			end := st.PeriodEnd
 			if s.next != nil {
 				if next, ok := s.next(st.Record, end); ok && next.Check() == nil && !next.over(end) {
-					st.Plan, st.SeatsAgreed, st.IntervalAgreed = next, next.Seats, next.Interval
+					st.Plan, st.SeatsAgreed = next, next.Seats
 					continue
 				}
 			}
@@ -197,9 +190,9 @@ func (p Plan) over(now int64) bool {
 // a report that leaves it ended (a cancelled plan whose period is over, reported again),
 // keeps the time it really ended (the trial's end, or the paid period's) when that is
 // earlier than now, and the end-of-plan job's progress. What a report means for a freed seat
-// still to be given back is reportedSeats'; SeatsAgreed and IntervalAgreed become its
-// own, unless the report is of a moment before the billing service agreed to them (AtMilli), or
-// repeats the plan, the seats and the interval reported before without saying of when it is. A change of plan, interval, status,
+// still to be given back is reportedSeats'; SeatsAgreed becomes its seats, unless the report is of a
+// moment before the billing service agreed to them (AtMilli), or repeats the seats reported before
+// without saying of when it is. A change of plan, interval, status,
 // seats or the company sign-in add-on is recorded in the audit log. ErrBadPlan for a plan,
 // interval or status it does not know, a team plan with no seat or another plan with seats
 // or the add-on; ErrNotFound for a tenant that does not exist.
@@ -249,8 +242,8 @@ func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, 
 		warned, deleted = before.Warned, before.SecretsDeleted
 	}
 	// What the billing service agreed to stays while the report is of an earlier moment, or only
-	// repeats the plan, the seats and the interval it reported before. A plan that followed another starts with its own.
-	keepAgreed := onlyAfter == nil && p.Plan == before.Plan.Plan && p.Seats == before.Seats && p.Interval == before.Interval
+	// repeats the seats it reported before. A plan that followed another starts with its own.
+	keepAgreed := onlyAfter == nil && p.Seats == before.Seats
 	if p.AtMilli != 0 {
 		var agreedAt sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT seats_agreed_at FROM plans WHERE tenant_id = ?`, tenantID).Scan(&agreedAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -270,11 +263,10 @@ func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, 
 		   warned_at = CASE WHEN ? THEN plans.warned_at ELSE NULL END,
 		   secrets_deleted = excluded.secrets_deleted, updated_at = excluded.updated_at, seats = excluded.seats,
 		   company_sign_in = excluded.company_sign_in,
-		   interval_agreed = CASE WHEN ? THEN plans.interval_agreed ELSE NULL END,
 		   seats_agreed = CASE WHEN ? THEN plans.seats_agreed ELSE NULL END,
 		   seats_agreed_at = CASE WHEN ? THEN plans.seats_agreed_at ELSE NULL END
 		 WHERE ? OR plans.record = ?`,
-		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep, keepAgreed, keepAgreed, keepAgreed,
+		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep, keepAgreed, keepAgreed,
 		onlyAfter == nil, expected)
 	if err != nil {
 		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)

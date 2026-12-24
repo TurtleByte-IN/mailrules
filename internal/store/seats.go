@@ -247,16 +247,6 @@ func (s *Store) CoverSeats(ctx context.Context, tenantID, now int64) error {
 	return nil
 }
 
-// SetPlanAgreed is SetSeatsAgreed for a change of plan, interval or seats an Owner asked for, which
-// was agreed to with interval ("" for another plan than the one reported, PlanState.IntervalAgreed).
-func (s *Store) SetPlanAgreed(ctx context.Context, tenantID int64, interval string, seats int, at time.Time) error {
-	if _, err := s.db.ExecContext(WithTenant(ctx, tenantID), `UPDATE plans SET interval_agreed = ?, seats_agreed = ?, seats_agreed_at = ? WHERE tenant_id = ?`,
-		interval, seats, at.UnixMilli(), tenantID); err != nil {
-		return fmt.Errorf("store the plan agreed to: %w", err)
-	}
-	return nil
-}
-
 // SetSeatsAgreed stores that the tenant's subscription had seats seats at the moment at: the
 // billing service's answer to a change, reported only later (PlanState.SeatsAgreed).
 func (s *Store) SetSeatsAgreed(ctx context.Context, tenantID int64, seats int, at time.Time) error {

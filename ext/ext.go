@@ -535,6 +535,9 @@ type Billing struct {
 	// wait, to stay well below what a billing service takes in a minute. Invitations and the
 	// Owners' own changes are not counted in that.
 	//
+	// An Owner's change (no SeatsOnly) to the plan, interval and seats the subscription has already is
+	// ErrSamePlan: the daemon may not have heard of an earlier change, so only the module can tell.
+	//
 	// It returns the seats the subscription has after the call, as the billing service has it: 0
 	// for a plan not sold by the seat. The daemon goes by them until a later moment is reported
 	// (Plan.At). When a change of the seats alone fails with no clear refusal, an invitation is
@@ -728,6 +731,9 @@ var (
 	ErrChargeLimit = errors.New("the subscription was charged too often lately: no change that is charged at once for now")
 	// ErrPaymentDue is Billing.ChangePlan refusing a change because a renewal is unpaid.
 	ErrPaymentDue = errors.New("a payment is due: the subscription cannot be changed until it is paid")
+	// ErrSamePlan is Billing.ChangePlan finding the subscription as an Owner asks for it: nothing was
+	// changed.
+	ErrSamePlan = errors.New("the subscription is on this plan already")
 	// ErrSeatsNotSold is Billing.ChangePlan refusing a number of seats outside what the billing
 	// service sells at the price the change moves to.
 	ErrSeatsNotSold = errors.New("the billing service does not sell that number of seats at this price")
