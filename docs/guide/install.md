@@ -211,9 +211,36 @@ Start `mailrules serve` with `MAILRULES_DATABASE_URL` and `MAILRULES_WORKER_DATA
 
 While `mailrules migrate` runs, copies of the previous version that are already running keep working: they compare the schema only when they start. Their queries on a table being changed wait until the migration is done. From then on a copy of the previous version that stops cannot start again, so replace all of them soon after migrating. An email the previous version gives up on after the migration to 37 has no **Sort again** and waits for an answer.
 
+Four database functions work across teams, such as the one that finds the team an email address belongs to at sign-in. Schema version 38 closes them to everyone but `mailrules_app` and `mailrules_worker`. Before that, every login that could connect to the database could call them, unless a superuser had run the migrations. Version 38 does not take back a right to call them that someone gave another login directly: `\df+ mailrules_*` in `psql` lists who has one.
+
+### Going back from schema version 38
+
+The version before schema 38 does not start on a database at 38 ("it is at version 38, from a newer build than this one (37)"). Version 38 changed only who may call the four functions, and earlier versions work with that, so only the record of it has to go. A running copy compares the schema only when it starts, so the newer version can go on serving meanwhile, which keeps the outage short:
+
+1. While the newer version serves, run this as the owner of the tables, with `psql "$MAILRULES_MIGRATE_DATABASE_URL" -v ON_ERROR_STOP=1 -f back-to-37.sql`:
+
+   ```sql
+   BEGIN;
+   DO $$
+   BEGIN
+     IF (SELECT max(version_id) FROM goose_db_version) <> 38 THEN
+       RAISE EXCEPTION 'the schema is not at version 38: nothing was changed';
+     END IF;
+   END
+   $$;
+   DELETE FROM goose_db_version WHERE version_id = 38;
+   COMMIT;
+   ```
+
+2. Stop the newer version and start the previous one right after.
+
+If `mailrules migrate` of the newer version runs in between, the database is at 38 again: run the SQL again. That also happens when the newer version restarts, where every start migrates first, as in the hosted service. To rule it out, stop every copy of the newer version before step 1; the app is then down until the previous version has started.
+
+Nothing is lost, and the functions stay as version 38 left them. To upgrade again, run `mailrules migrate` with the newer version as before.
+
 ### Going back from schema version 37
 
-The version before schema 37 does not start on a database at 37 ("it is at version 37, from a newer build than this one (36)"), and no `mailrules` command undoes a migration. This takes the database back to 36, in one transaction, without a restore:
+The version before schema 37 does not start on a database at 37 ("it is at version 37, from a newer build than this one (36)"), and no `mailrules` command undoes a migration. This takes the database back to 36, in one transaction, without a restore. A database at 38 goes back to 37 first, as above.
 
 1. Stop every copy of the newer version. It cannot work without what the next step removes.
 2. Take a backup as a login that bypasses row security: a superuser, or the owner after a superuser has run `ALTER ROLE mailrules_owner BYPASSRLS;`. Without that right the owner's `pg_dump` stops with "query would be affected by row-level security policy".
