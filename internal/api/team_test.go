@@ -355,6 +355,15 @@ func TestSeatsAboveTheMost(t *testing.T) {
 		Status: store.StatusActive, Record: "sub_t", Seats: 8}, o.ck.t.Unix()); err != nil {
 		t.Fatal(err)
 	}
+	// Its own seats can all be filled; the next invitation names them, not what the plan sells.
+	for i := range 5 {
+		o.call(http.MethodPost, "/api/invitations", fmt.Sprintf(`{"email":"i%d@team.test","role":"member"}`, i), http.StatusCreated)
+	}
+	r := o.do(http.MethodPost, "/api/invitations", `{"email":"late@team.test","role":"member"}`)
+	if want := "Your plan has 8 seats, and all of them are taken by members and invitations waiting. Revoke an invitation or remove a member first. Need more than 8 seats? Write to support@mailrules.app."; r.status != http.StatusConflict ||
+		r.body.Error.Code != "seat_limit" || r.body.Error.Message != want {
+		t.Errorf("invitation past its seats = %d %s, want %q", r.status, r.raw, want)
+	}
 	change := func(plan, interval string, seats int) reply {
 		return o.do(http.MethodPost, "/api/plan/change", fmt.Sprintf(`{"plan":%q,"interval":%q,"seats":%d}`, plan, interval, seats))
 	}

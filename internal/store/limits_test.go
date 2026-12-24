@@ -108,10 +108,22 @@ func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			had, err := s.PlacedAccounts(ctx, owner.TenantID)
+			if err != nil || len(had) != max {
+				t.Fatalf("their mailboxes = %+v, %v", had, err)
+			}
+			theirs := had[0].ID
 			if _, err := tt.leave(s, ctx, "workos", "leaver", 20); err != nil {
 				t.Fatal(err)
 			}
 
+			// A new password that was on its way when they were deleted is not stored.
+			if err := s.SetAccountSecretWithin(ctx, theirs, "late", NoLimit); !errors.Is(err, ErrNotFound) {
+				t.Errorf("a new password for a deleted person's mailbox = %v, want ErrNotFound", err)
+			}
+			if _, err := s.AccountSecret(ctx, theirs); !errors.Is(err, ErrNoSecret) {
+				t.Errorf("its secret: %v, want none", err)
+			}
 			// Their places are free at once, for the team to use.
 			if placed, err := s.PlacedAccounts(ctx, owner.TenantID); err != nil || len(placed) != 0 {
 				t.Fatalf("places taken = %d, %v; want none", len(placed), err)
@@ -156,6 +168,45 @@ func TestMailboxPlacesOfPeopleWhoLeft(t *testing.T) {
 				t.Errorf("a new password once there is room: %v", err)
 			}
 		})
+	}
+}
+
+// A secret the provider renews is stored only in place of the one the login used: not once the
+// mailbox's secret was deleted, nor over one stored meanwhile.
+func TestRenewAccountSecret(t *testing.T) {
+	s, _ := open(t)
+	ctx := t.Context()
+	u, err := s.SignInIdentity(ctx, Identity{Provider: "workos", Subject: "ana", Email: "ana@example.test", Tenant: "org_a"}, 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.CreateAccount(ctx, Account{UserID: u.ID, Label: "m", Preset: "gmail", Host: "imap.test", Port: 993, TLSMode: "implicit",
+		Username: "m@imap.test", OAuth: true}, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds := func(want string) {
+		t.Helper()
+		if got, err := s.AccountSecret(ctx, a.ID); err != nil || got != want {
+			t.Errorf("secret = %q, %v; want %q", got, err, want)
+		}
+	}
+	if err := s.RenewAccountSecret(ctx, a.ID, "one", "two"); err != nil {
+		t.Fatal(err)
+	}
+	holds("two")
+	if err := s.RenewAccountSecret(ctx, a.ID, "one", "late"); err != nil {
+		t.Errorf("a renewal of a secret replaced since = %v", err)
+	}
+	holds("two")
+	if _, err := s.ForgetIdentity(ctx, "workos", "ana", 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenewAccountSecret(ctx, a.ID, "two", "late"); !errors.Is(err, ErrNoSecret) {
+		t.Errorf("a renewal of a deleted secret = %v, want ErrNoSecret", err)
+	}
+	if _, err := s.AccountSecret(ctx, a.ID); !errors.Is(err, ErrNoSecret) {
+		t.Errorf("the deleted secret = %v, want it still gone", err)
 	}
 }
 

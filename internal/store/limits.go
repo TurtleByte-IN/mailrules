@@ -36,9 +36,11 @@ func (e *MailboxLimitError) Is(target error) bool { return target == ErrMailboxL
 
 // NoPlaceError is a mailbox that lost its secret (Account.SecretGone) and stays stopped, because
 // Others mailboxes of its tenant run and it may have Limit. Its text is the sentence the screen
-// shows; it does not ask to remove a mailbox, since the person may have none that runs. It is an ErrMailboxLimit too.
+// shows: an owner reads what they can do, anyone else whom to ask, since they may have no
+// mailbox of their own that runs to remove. It is an ErrMailboxLimit too.
 type NoPlaceError struct {
 	Limit, Others int
+	Owner         bool // the person may change the plan and remove teammates
 }
 
 func (e *NoPlaceError) Error() string {
@@ -49,8 +51,11 @@ func (e *NoPlaceError) Error() string {
 	if e.Others == 1 {
 		others = "other is"
 	}
-	return fmt.Sprintf("This mailbox stays stopped: your plan allows %d %s, and %d %s connected. Ask an Owner of your team for more room.",
-		e.Limit, mailboxes, e.Others, others)
+	todo := "Ask an Owner of your team for more room."
+	if e.Owner {
+		todo = "Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first."
+	}
+	return fmt.Sprintf("This mailbox stays stopped: your plan allows %d %s, and %d %s connected. %s", e.Limit, mailboxes, e.Others, others, todo)
 }
 
 // ErrNoPlace is what a *NoPlaceError matches with errors.Is, as it does ErrMailboxLimit.
