@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,7 +274,7 @@ func TestPlanTrialCheckoutAndChange(t *testing.T) {
 	e.refuse(http.MethodPost, "/api/plan/checkout", `{"plan":"team","interval":"year"}`, http.StatusBadRequest, "invalid_input", "plan")
 	co := e.call(http.MethodPost, "/api/plan/checkout", `{"plan":"pro","interval":"year"}`, http.StatusOK)
 	if co["script"] != "/api/billing/checkout.js" || co["checkout"].(map[string]any)["price"] != "pri_pro_year" ||
-		len(fb.checkouts) != 1 || fb.checkouts[0] != (ext.CheckoutRequest{TenantID: 1, Email: "me@icloud.com", Plan: "pro", Interval: "year"}) {
+		len(fb.checkouts) != 1 || !reflect.DeepEqual(fb.checkouts[0], ext.CheckoutRequest{TenantID: 1, Email: "me@icloud.com", Plan: "pro", Interval: "year", OwnerEmails: []string{"me@icloud.com"}}) {
 		t.Fatalf("checkout = %v, asked %+v", co, fb.checkouts)
 	}
 
@@ -313,6 +315,39 @@ func TestPlanTrialCheckoutAndChange(t *testing.T) {
 	e.refuse(http.MethodGet, "/api/plan/portal", "", http.StatusBadGateway, "billing_error", "")
 	if len(started) != 0 || len(stopped) != 0 {
 		t.Errorf("a plan that kept running started %v and stopped %v", started, stopped)
+	}
+}
+
+// The module says a payment is made or in progress: the person is told not to pay again, and it
+// is no failure of the billing service. Once the payment is no longer in the way, buying works.
+func TestPlanCheckoutWhilePaymentPending(t *testing.T) {
+	fb := &fakeBilling{err: fmt.Errorf("billing: %w", ext.ErrPaymentPending)}
+	e := newEnvWith(t, nil, billingModule(fb, salePlans()), ext.Module{Name: "suggest"})
+	e.signIn()
+	r := e.do(http.MethodPost, "/api/plan/checkout", `{"plan":"pro","interval":"year"}`)
+	if r.status != http.StatusConflict || r.body.Error.Code != "payment_pending" ||
+		r.body.Error.Message != "A payment for this workspace is already going through. Your plan changes here once it is confirmed, so please don't pay again." {
+		t.Fatalf("checkout = %d %s %q", r.status, r.body.Error.Code, r.body.Error.Message)
+	}
+	fb.err = nil
+	e.call(http.MethodPost, "/api/plan/checkout", `{"plan":"pro","interval":"year"}`, http.StatusOK)
+}
+
+// The module gets what it needs to find a checkout another owner opened: every owner's address,
+// nobody else's, and the record of the subscription that ended.
+func TestPlanCheckoutNamesEveryOwner(t *testing.T) {
+	w := newTeamWorld(t)
+	e := w.owner
+	if err := e.st.SetRole(t.Context(), w.tenant, w.ids["admin"], store.RoleOwner, e.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, e.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	e.call(http.MethodPost, "/api/plan/checkout", `{"plan":"team","interval":"month","seats":3}`, http.StatusOK)
+	want := []string{"owner@team.test", "admin@team.test"}
+	if got := w.fb.checkouts; len(got) != 1 || got[0].Record != "sub_t" || !slices.Equal(got[0].OwnerEmails, want) {
+		t.Fatalf("checkouts = %+v, want the record sub_t and the owners %v", got, want)
 	}
 }
 

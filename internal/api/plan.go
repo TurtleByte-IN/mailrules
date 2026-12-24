@@ -492,6 +492,21 @@ func billingFailed(w http.ResponseWriter, r *http.Request, what string, err erro
 	writeError(w, http.StatusBadGateway, "billing_error", "The billing service could not be reached. Try again in a minute.", "")
 }
 
+// ownerEmails are the addresses of the tenant's owners, the only people who may buy a plan.
+func (s *server) ownerEmails(ctx context.Context, tenantID int64) ([]string, error) {
+	members, err := s.store.Members(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range members {
+		if m.Role == store.RoleOwner {
+			out = append(out, m.Email)
+		}
+	}
+	return out, nil
+}
+
 func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.readChoice(w, r)
 	if !ok {
@@ -509,7 +524,18 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who := user(r)
-	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Email: who.Email, Plan: c.plan, Interval: c.interval, Seats: c.seats})
+	owners, err := s.ownerEmails(r.Context(), who.TenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Email: who.Email, Plan: c.plan, Interval: c.interval,
+		Seats: c.seats, Record: p.Record, OwnerEmails: owners})
+	if errors.Is(err, ext.ErrPaymentPending) {
+		writeError(w, http.StatusConflict, "payment_pending",
+			"A payment for this workspace is already going through. Your plan changes here once it is confirmed, so please don't pay again.", "")
+		return
+	}
 	if err != nil {
 		billingFailed(w, r, "checkout", err)
 		return
