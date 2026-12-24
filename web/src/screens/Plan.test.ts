@@ -152,6 +152,18 @@ describe('a subscribed tenant', () => {
     expect(new Set(calls.slice(before).map((c) => c.call))).toEqual(new Set(['GET /api/plan', 'GET /api/settings', 'GET /api/limits']));
   });
 
+  it.each<[string, () => PlanInfo, string, string, [number, unknown?], string]>([
+    ['a checkout the daemon says failed', info, 'Personal', 'Choose Personal', [503, error('billing_error', 'Checkout could not start.')], 'Checkout could not start.'],
+    ['a checkout answered by a proxy', info, 'Personal', 'Choose Personal', [502], 'Something went wrong on the way to MailRules (error 502). Try again in a few minutes.'],
+    ['a change refused after cancelling', () => pro({ status: 'cancels_at_period_end' }), 'Personal', 'Switch to Personal', [409, error('cancellation_scheduled', 'You cancelled this plan.')], 'You cancelled this plan.'],
+  ])('shows why at the card: %s', async (_name, current, name, button, answer, said) => {
+    daemon(current, () => answer);
+    render(Plan);
+    const c = await card(name);
+    await fireEvent.click(within(c).getByRole('button', { name: button }));
+    expect((await within(c).findByRole('alert')).textContent).toBe(said);
+  });
+
   it('shows a refused downgrade at the card', async () => {
     daemon(() => pro(), () => [409, error('downgrade_refused', 'Remove 2 mailboxes first: Work, Old.')]);
     render(Plan);

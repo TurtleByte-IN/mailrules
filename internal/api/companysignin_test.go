@@ -230,7 +230,7 @@ func TestCompanySignInAddOn(t *testing.T) {
 	// The billing service failing changes nothing and records nothing.
 	w.reportTeam(t, store.IntervalMonth, 4, false)
 	w.fb.err = errors.New("down")
-	w.owner.refuse(http.MethodPost, "/api/plan/company-sign-in", add, http.StatusBadGateway, "billing_error", "")
+	w.owner.refuse(http.MethodPost, "/api/plan/company-sign-in", add, http.StatusServiceUnavailable, "billing_error", "")
 	w.fb.err = nil
 
 	csv := w.owner.do(http.MethodGet, "/api/audit", "").raw

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/TurtleByte-IN/mailrules/internal/api"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -24,7 +25,8 @@ const (
 // seatWorker gives back the seats a team freed (store.SeatCheck): for each check queued, it
 // has the billing module lower the tenant's paid seats to those it uses, never below the
 // plan's least (api.LowerSeats), at least once: a check stays queued, across restarts, until
-// the module agrees. In a build that sells no plans (lower is nil) a check is dropped.
+// the module agrees. One refused for as long as the subscription stands as it does
+// (api.SeatsHeld) waits for that to change instead of being asked over and over. In a build that sells no plans (lower is nil) a check is dropped.
 type seatWorker struct {
 	store *store.Store
 	lower func(ctx context.Context, tenantID int64, now time.Time) error
@@ -83,6 +85,12 @@ func (w *seatWorker) check(ctx context.Context, c store.SeatCheck) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil // stopping: it is handled again after the restart
+			}
+			var held api.SeatsHeld
+			if errors.As(err, &held) {
+				slog.InfoContext(ctx, "a freed seat is kept until the subscription is active again or its paid period ends",
+					"tenant_id", c.TenantID, "until", held.Until.UTC(), "reason", err.Error())
+				return w.store.SeatCheckRetry(ctx, c, held.Until.Unix())
 			}
 			slog.WarnContext(ctx, "the billing module did not give back a freed seat; it is asked again later",
 				"tenant_id", c.TenantID, "attempts", c.Attempts+1, "error", err.Error())

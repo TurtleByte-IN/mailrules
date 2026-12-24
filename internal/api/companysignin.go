@@ -259,7 +259,7 @@ func (s *server) handlePlanCompanySignIn(w http.ResponseWriter, r *http.Request)
 	// Not cut short by the browser leaving: once asked, the request is recorded.
 	ctx := context.WithoutCancel(r.Context())
 	if err := s.billing().CompanySignIn(ctx, ext.CompanySignInChange{TenantID: tenantID, Record: p.Record, Add: add, Interval: p.Interval}); err != nil {
-		billingFailed(w, r, "company sign-in add-on", err)
+		billingFailed(w, r, "company sign-in add-on", changeFailed, err)
 		return
 	}
 	detail := "asked to remove it"
