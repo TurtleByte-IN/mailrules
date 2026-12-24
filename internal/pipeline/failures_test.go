@@ -361,6 +361,57 @@ func TestTypedModelNamesAreNotReported(t *testing.T) {
 	}
 }
 
+// The limit is on lines, not on models: typed models that fail on and off, each failure a new
+// one, stay within it in every hour of a day. The operator's own models are not held to it.
+func TestTheLimitOnTypedModelsIsOnLines(t *testing.T) {
+	for _, operator := range []bool{false, true} {
+		lines := errorLines(t)
+		f, now, seen := &Failures{}, time.Unix(1_800_000_000, 0), 0
+		var at []time.Time
+		for i := range 24 * 60 {
+			for m := range 30 {
+				asked := models.Asked{Decider: "clef", Provider: "cloudflare", Model: fmt.Sprint(m), OperatorModel: operator}
+				if i/11%2 == 0 {
+					f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(401)}, false, now)
+				} else {
+					f.answered(asked, now)
+				}
+			}
+			if i%11 == 0 || i < 5 {
+				for n := len(lines()); seen < n; seen++ {
+					at = append(at, now)
+				}
+			}
+			now = now.Add(time.Minute)
+		}
+		most := 0
+		for i := range at {
+			n := 0
+			for _, a := range at[i:] {
+				if a.Sub(at[i]) < FailureEvery {
+					n++
+				}
+			}
+			most = max(most, n)
+		}
+		if operator && most < 30 || !operator && most != typedLines {
+			t.Errorf("operator's %t: %d lines in one hour", operator, most)
+		}
+	}
+}
+
+// A typed name that is also the operator's model is another failure, reported without the name.
+func TestATypedNameLikeTheOperators(t *testing.T) {
+	lines := errorLines(t)
+	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+	for _, operator := range []bool{true, false} {
+		f.failed(t.Context(), &models.AskError{Asked: models.Asked{Provider: "cloudflare", Model: "clef", OperatorModel: operator}, Err: status(401)}, false, now)
+	}
+	if got := lines(); len(got) != 2 || got[0]["model"] != "clef" || got[1]["model"] != models.OtherModel {
+		t.Errorf("lines = %v", got)
+	}
+}
+
 // Two models with typed names are two: an answer from one is no recovery of the other, and
 // each failure has its own line.
 func TestTypedModelsAreToldApart(t *testing.T) {
@@ -415,7 +466,7 @@ func TestOldFailuresAreForgotten(t *testing.T) {
 		f.failed(t.Context(), &models.AskError{Asked: models.Asked{Provider: "cloudflare", Model: fmt.Sprint(i)}, Err: status(404)}, false, now)
 		now = now.Add(time.Hour)
 	}
-	if n := len(f.known); n > 25 {
+	if n := len(f.known); n != 24 {
 		t.Errorf("%d failures remembered, want a day's", n)
 	}
 }

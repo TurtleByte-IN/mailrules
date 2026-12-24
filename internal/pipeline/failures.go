@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,7 +37,8 @@ const (
 )
 
 // typedLines is how many lines an hour the models whose names the operator did not choose
-// may have, for one provider, role and cause: each has its own, but a customer may type many.
+// may have together, for one provider, role and cause: each is told apart, but a customer may
+// type many.
 const typedLines = 5
 
 // forgetAfter is how long a failure that no longer happens is remembered.
@@ -51,6 +53,7 @@ const forgetAfter = 24 * time.Hour
 type Failures struct {
 	mu    sync.Mutex
 	known map[failure]*course
+	typed map[failure][]time.Time // the last hour's lines about models the operator did not choose, by failure without its model
 }
 
 type failure struct {
@@ -90,13 +93,10 @@ func (s *spells) note(failed bool, now time.Time) (begins bool) {
 
 // tally is count with the spell that goes on.
 func (s *spells) tally() int {
-	switch {
-	case s.bad > s.good:
+	if s.bad > s.good {
 		return min(s.count+1, mostSpells)
-	case s.good > 0:
-		return max(s.count-1, 0)
 	}
-	return s.count
+	return max(s.count-1, 0)
 }
 
 // lasts reports whether the model has failed most of the time for fallbackOutage.
@@ -208,12 +208,12 @@ func (f *Failures) due(k failure, worth bool, now time.Time) (unsaid int, ok boo
 	outage := k.fallback && !k.cause.Permanent()
 	if outage {
 		// Answers now and then do not end this one: it is a new failure only once the model
-		// was well again.
-		if c.answered && quiet >= FailureEvery {
+		// was well again, or did not fail for an hour.
+		if quiet >= FailureEvery {
 			c.spells = spells{}
 		}
 		begins := c.spells.note(true, now)
-		c.fresh = c.fresh || begins && c.worked
+		c.fresh = c.fresh || begins
 	}
 	if c.answered {
 		c.since, c.answered = now, false
@@ -232,7 +232,7 @@ func (f *Failures) due(k failure, worth bool, now time.Time) (unsaid int, ok boo
 		c.unsaid++
 		return 0, false
 	}
-	if !k.operator && f.typedLinesIn(k, now) >= typedLines {
+	if !k.operator && !f.typedLine(k, now) {
 		c.unsaid++
 		return 0, false
 	}
@@ -244,16 +244,18 @@ func (f *Failures) due(k failure, worth bool, now time.Time) (unsaid int, ok boo
 	return unsaid, true
 }
 
-// typedLinesIn is how many other models whose names the operator did not choose had a line
-// in the last FailureEvery, with the role, provider and cause of k.
-func (f *Failures) typedLinesIn(k failure, now time.Time) int {
-	n := 0
-	for o, c := range f.known {
-		like := o
-		like.model = k.model
-		if like == k && o != k && !c.line.IsZero() && now.Sub(c.line) < FailureEvery {
-			n++
-		}
+// typedLine reports whether one more line about a model the operator did not choose is within
+// typedLines, and counts it if so.
+func (f *Failures) typedLine(k failure, now time.Time) bool {
+	k.model = ""
+	last := slices.DeleteFunc(f.typed[k], func(at time.Time) bool { return now.Sub(at) >= FailureEvery })
+	ok := len(last) < typedLines
+	if ok {
+		last = append(last, now)
 	}
-	return n
+	if f.typed == nil {
+		f.typed = map[failure][]time.Time{}
+	}
+	f.typed[k] = last
+	return ok
 }

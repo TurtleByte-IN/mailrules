@@ -123,6 +123,7 @@ func TestFlakyFallbackIsReported(t *testing.T) {
 		{"two emails of three", minute, func(i int, _ time.Duration) bool { return i%3 != 2 }, 36 * minute},
 		{"two emails of three, one every 20 minutes", 20 * minute, func(i int, _ time.Duration) bool { return i%3 != 2 }, 90 * minute},
 		{"every other email", minute, func(i int, _ time.Duration) bool { return i%2 == 0 }, 0},
+		{"every other email, as many in each spell", minute / 2, func(i int, _ time.Duration) bool { return i%2 == 0 }, 0},
 		{"one email of three", minute, func(i int, _ time.Duration) bool { return i%3 == 0 }, 0},
 		{"half of a few emails", 12 * minute, func(i int, _ time.Duration) bool { return i%8 < 2 || i%8 == 3 }, 0},
 		{"down for 10 minutes every hour", minute, func(_ int, at time.Duration) bool { return at%time.Hour < 10*minute }, 0},
@@ -133,12 +134,21 @@ func TestFlakyFallbackIsReported(t *testing.T) {
 			lines := errorLines(t)
 			f, start := &Failures{}, time.Unix(1_800_000_000, 0)
 			const day = 24 * time.Hour
-			var first time.Duration
+			var first, last time.Duration
+			seen := 0
 			for i, at := 0, time.Duration(0); at < day; i, at = i+1, at+tt.every {
 				if tt.fails(i, at) {
 					f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(503)}, false, start.Add(at))
 				} else {
 					f.answered(asked, start.Add(at))
+				}
+				if tt.fails(i, at) && tt.every >= minute {
+					if n := len(lines()); n > seen {
+						if seen > 0 && at-last < FailureEvery {
+							t.Errorf("a line at %s and one at %s", last, at)
+						}
+						seen, last = n, at
+					}
 				}
 				if first == 0 && at <= 2*time.Hour && len(lines()) > 0 {
 					first = at
@@ -184,6 +194,25 @@ func TestBlipsAfterALongFallbackOutage(t *testing.T) {
 	}
 }
 
+// An outage is over once the fallback has answered and not failed for an hour, however little
+// mail there was to show it: one failure after that is no outage.
+func TestOneFailureLongAfterAFallbackOutage(t *testing.T) {
+	lines := errorLines(t)
+	asked := models.Asked{Fallback: true, Decider: "clef", Provider: "cloudflare", Model: "clef", OperatorModel: true}
+	f, now := &Failures{}, time.Unix(1_800_000_000, 0)
+	fail := func() { f.failed(t.Context(), &models.AskError{Asked: asked, Err: status(503)}, false, now) }
+	for range 9 {
+		fail()
+		now = now.Add(5 * time.Minute)
+	}
+	f.answered(asked, now)
+	now = now.Add(2 * time.Hour)
+	fail()
+	if got := lines(); len(got) != 1 {
+		t.Errorf("%d lines, want the outage's own: %v", len(got), got)
+	}
+}
+
 // A failure after the fallback really worked again is a new one, with a line of its own
 // though the last is not an hour old. An unreadable answer shows that it can be asked.
 func TestFallbackFailureAfterARecoveryIsReported(t *testing.T) {
@@ -206,22 +235,35 @@ func TestFallbackFailureAfterARecoveryIsReported(t *testing.T) {
 			}
 		})
 	}
+	// Only an outage is judged by spells: a key refused for a while, and refused again after an
+	// answer, is told again without a wait for the hour.
+	t.Run("a key refused twice", func(t *testing.T) {
+		e, lines := newFallbackEnv(t)
+		for i, err := range []error{status(401), status(401), status(401), status(401), nil, nil, status(401)} {
+			e.unsure(err)
+			e.process("orders@swiggy.example", fmt.Sprintf("order %d", i))
+			e.wait(6 * time.Minute)
+		}
+		if got := lines(); len(got) != 2 {
+			t.Errorf("%d lines, want 2: %v", len(got), got)
+		}
+	})
 	t.Run("two outages", func(t *testing.T) {
 		e, lines := newFallbackEnv(t)
 		outage := func(n int) {
 			e.unsure(status(503))
-			for i := range 8 { // 35 minutes
+			for i := range 7 { // 30 minutes
 				e.process("orders@swiggy.example", fmt.Sprintf("outage %d order %d", n, i))
 				e.wait(5 * time.Minute)
 			}
 		}
 		outage(1)
 		e.unsure(nil)
-		for i := range 6 { // one answer alone may be luck (TestFlakyFallbackIsReported)
+		for i := range 4 { // one answer alone may be luck (TestFlakyFallbackIsReported)
 			e.process(fmt.Sprintf("shop%d@swiggy.example", i), "fine")
 			e.wait(5 * time.Minute)
 		}
-		outage(2)
+		outage(2) // its line comes 55 minutes after the first
 		if got := lines(); len(got) != 2 {
 			t.Errorf("%d lines, want 2: %v", len(got), got)
 		}
