@@ -146,12 +146,153 @@ func TestSignInElsewhereWhileLeaving(t *testing.T) {
 	}
 }
 
-// waitForLock waits until n transactions wait for a tenant's lock.
+// Several people sign in first to an organisation at once (MAI-452): one makes its team and owns it,
+// the others join it as anyone does.
+func TestFirstSignInsAtOnce(t *testing.T) {
+	if pgtest.DSN() == "" {
+		t.Skip("needs Postgres: SQLite has one writer at a time, which finds the team as it is")
+	}
+	type result struct {
+		in  SignedIn
+		err error
+	}
+	// signIns signs ids in, each of which has seen that there is no team before any makes one.
+	signIns := func(t *testing.T, s *Store, db *sql.DB, seats SeatLimit, ids ...Identity) []result {
+		t.Helper()
+		hold, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = hold.Rollback() }()
+		if _, err := hold.ExecContext(t.Context(), `LOCK TABLE tenants IN SHARE MODE`); err != nil { // read, and not written
+			t.Fatal(err)
+		}
+		signed := make(chan result, len(ids))
+		for _, id := range ids {
+			go func() {
+				in, err := s.SignIn(t.Context(), id, 100, seats)
+				signed <- result{in, err}
+			}()
+		}
+		waitForLock(t, db, len(ids))
+		if err := hold.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		var out []result
+		for range ids {
+			out = append(out, <-signed)
+		}
+		return out
+	}
+	person := func(name string) Identity { return identity("user_"+name, name+"@team.test", "org_team") }
+
+	t.Run("four people", func(t *testing.T) {
+		s, db := open(t)
+		made, roles, tenants := 0, map[string]int{}, map[int64]bool{}
+		for _, r := range signIns(t, s, db, nil, person("a"), person("b"), person("c"), person("d")) {
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			if r.in.NewTenant != (r.in.User.Role == RoleOwner) || !r.in.NewUser {
+				t.Errorf("signed in = %+v, want whoever made the team as its owner", r.in)
+			}
+			if r.in.NewTenant {
+				made++
+			}
+			roles[r.in.User.Role]++
+			tenants[r.in.User.TenantID] = true
+		}
+		if made != 1 || roles[RoleOwner] != 1 || roles[RoleMember] != 3 || len(tenants) != 1 {
+			t.Errorf("%d made the team; roles %v in teams %v; want one owner and three members of one", made, roles, tenants)
+		}
+	})
+	t.Run("one seat", func(t *testing.T) {
+		s, db := open(t)
+		in, full := 0, 0
+		var tenant int64
+		for _, r := range signIns(t, s, db, func(PlanState) int { return 1 }, person("a"), person("b"), person("c")) {
+			switch {
+			case r.err == nil:
+				in, tenant = in+1, r.in.User.TenantID
+			case errors.Is(r.err, ErrSeatLimit):
+				full++
+			default:
+				t.Fatal(r.err)
+			}
+		}
+		if ms, err := s.Members(t.Context(), tenant); err != nil || in != 1 || full != 2 || len(ms) != 1 {
+			t.Errorf("%d signed in, %d refused for seats, members %v, %v; want 1, 2 and the owner", in, full, ms, err)
+		}
+	})
+	t.Run("one person twice", func(t *testing.T) {
+		s, db := open(t)
+		rs := signIns(t, s, db, nil, person("a"), person("a"))
+		if rs[0].err != nil || rs[1].err != nil || rs[0].in.User.ID != rs[1].in.User.ID || rs[0].in.NewUser == rs[1].in.NewUser {
+			t.Errorf("signed in = %+v, want one user, made once", rs)
+		}
+	})
+}
+
+// Someone is removed from their team at the moment they sign in under another organisation: the
+// sign-in found them in the team, and starts over when they are gone from it.
+func TestSignInElsewhereAsTheyGo(t *testing.T) {
+	if pgtest.DSN() == "" {
+		t.Skip("needs Postgres: SQLite has one writer at a time, which finds the person as they are")
+	}
+	tm, db := teamOn(t)
+	s, ctx := tm.s, t.Context()
+	if _, err := s.SignIn(ctx, identity("user_member", "member@team.test", "org_team"), 110, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The first look for a person's team, the sign-in's, waits once it has its answer.
+	const held = int64(1) << 40 // no tenant's lock
+	for _, q := range []string{
+		`ALTER FUNCTION mailrules_tenant_of(text, text, text) RENAME TO tenant_of_now`,
+		`CREATE SEQUENCE looks`,
+		`CREATE FUNCTION mailrules_tenant_of(kind text, key text, key2 text) RETURNS bigint
+			LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+			DECLARE t bigint := tenant_of_now(kind, key, key2);
+			BEGIN
+				IF kind = 'identity' AND nextval('looks') = 1 THEN PERFORM pg_advisory_xact_lock(1::bigint << 40); END IF;
+				RETURN t;
+			END $$`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold, err := s.db.BeginTx(WithTenant(ctx, held), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback() }()
+	type result struct {
+		in  SignedIn
+		err error
+	}
+	signed := make(chan result, 1)
+	go func() {
+		in, err := s.SignIn(ctx, identity("user_member", "member@team.test", "org_own"), 201, nil)
+		signed <- result{in, err}
+	}()
+	waitForLock(t, db, 1)
+	if _, err := s.RemoveMember(ctx, "workos", "user_member", 200); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-signed; r.err != nil || !r.in.NewTenant || r.in.User.TenantID == tm.tenant || r.in.User.Role != RoleOwner {
+		t.Errorf("signed in = %+v, %v, want the owner of a team of their own", r.in, r.err)
+	}
+}
+
+// waitForLock waits until n transactions wait for a lock of a tenant or a table.
 func waitForLock(t *testing.T, db *sql.DB, n int) {
 	t.Helper()
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		var got int
-		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_locks WHERE NOT granted
 			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&got); err != nil {
 			t.Fatal(err)
 		}

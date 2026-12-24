@@ -76,7 +76,8 @@ var errMoved = errors.New("sign in identity: the team or the person changed mean
 
 // signIn is SignIn, or errMoved, changing nothing: on Postgres the tenant is found before its lock
 // is held, and its only member may delete their account in between. The tenant then has let go of its
-// organisation, and nobody may join it any more (MAI-415).
+// organisation, and nobody may join it any more (MAI-415). Or there was no tenant yet, and someone
+// else has made it: only one person does, and is its owner (MAI-452).
 func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLimit) (SignedIn, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -141,7 +142,17 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		if err := tx.scope(ctx, tenantID, true); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 		}
-		if !newTenant {
+		if newTenant {
+			// On Postgres createTenant returns the tenant another sign-in made meanwhile. This one
+			// then joins it, starting over.
+			var made bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE tenant_id = ?)`, tenantID).Scan(&made); err != nil {
+				return SignedIn{}, fmt.Errorf("sign in identity: find who made the tenant: %w", err)
+			}
+			if made {
+				return SignedIn{}, errMoved
+			}
+		} else {
 			if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
 				return SignedIn{}, err
 			}
