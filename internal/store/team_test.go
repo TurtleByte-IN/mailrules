@@ -742,7 +742,7 @@ func TestAuditRecordsChanges(t *testing.T) {
 	if err := s.UpdateAccount(ctx, a); err != nil { // the same again: nothing to record
 		t.Fatal(err)
 	}
-	if err := s.SetAccountSecretWithin(ctx, a.ID, "new-app-password", NoLimit); err != nil {
+	if err := s.SetAccountSecretWithin(ctx, a.ID, "new-app-password", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RenewAccountSecret(WithoutActor(ctx), a.ID, "new-app-password", "rotated"); err != nil { // a provider's rotation

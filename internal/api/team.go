@@ -476,9 +476,9 @@ func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitatio
 			slog.ErrorContext(ctx, "could not settle the seat check of an invitation", "kept", kept, "error", serr.Error())
 		}
 	}()
-	confirmed := 0
+	confirmed, record := 0, "" // the seats of the subscription of record
 	for tried := 0; ; tried++ {
-		stored, err = s.store.CreateInvitation(ctx, tenantID, inv, s.seatsConfirmed(confirmed), now)
+		stored, err = s.store.CreateInvitation(ctx, tenantID, inv, s.seatsConfirmed(confirmed, record), now)
 		var full *store.SeatLimitError
 		if !errors.As(err, &full) || tried == 3 {
 			kept = err == nil
@@ -487,6 +487,9 @@ func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitatio
 		p, perr := s.store.TenantPlan(ctx, tenantID, now)
 		if perr != nil {
 			return stored, perr
+		}
+		if !sameSubscription(s.billing(), record, p.Record) {
+			record = p.Record // another took over while the first was asked
 		}
 		need := seatsNeeded(s.billing(), p, full)
 		if need == 0 {
@@ -504,7 +507,7 @@ func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitatio
 		bought = bought || !seatsRefused(cerr)
 		switch {
 		case cerr == nil:
-			s.seatsAgreed(ctx, tenantID, seats)
+			s.seatsAgreed(ctx, tenantID, p.Record, seats)
 			confirmed = max(need, seats)
 		case need <= p.SeatsAgreed && !seatsRefused(cerr):
 			slog.WarnContext(ctx, "the billing service did not confirm the seat of an invitation; it is kept, since the seats last agreed to are enough, and asked about again",

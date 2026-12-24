@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// NoLimit is a limit that does not limit (CreateAccountWithin, and the limits a module sets).
+// NoLimit is a limit that does not limit (MailboxLimit, and the limits a module sets).
 const NoLimit = -1
 
 // ErrMailboxLimit is what CreateAccountWithin returns, as a *MailboxLimitError, when the
@@ -66,25 +66,31 @@ func (e *NoPlaceError) Is(target error) bool {
 	return target == ErrNoPlace || target == ErrMailboxLimit
 }
 
-// CreateAccountWithin is CreateAccount for a tenant that may have at most max mailboxes
-// (NoLimit: any number), counted as PlacedAccounts lists them. The count and the insert are
+// CreateAccountWithin is CreateAccount for a tenant that may have at most limit mailboxes at now,
+// counted as PlacedAccounts lists them. The limit, the count and the insert are
 // one write transaction, which holds the database's write lock (on Postgres, the tenant's)
-// from its start, so two mailboxes added at once cannot both take the last place. A tenant at
-// or over max gets a *MailboxLimitError and nothing is stored.
-func (s *Store) CreateAccountWithin(ctx context.Context, a Account, secret string, max int) (Account, error) {
+// from its start, so two mailboxes added at once cannot both take the last place, and none takes one
+// that a smaller plan, asked for or reported meanwhile, does not have (AskPlan). A tenant at
+// or over its limit gets a *MailboxLimitError and nothing is stored.
+func (s *Store) CreateAccountWithin(ctx context.Context, a Account, secret string, limit MailboxLimit, now int64) (Account, error) {
 	ctx = s.tenantFor(ctx, ofUser, a.UserID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, fmt.Errorf("create account: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
-	if max >= 0 {
+	if limit != nil {
+		var tenantID int64
 		var n int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM accounts WHERE tenant_id = (SELECT tenant_id FROM users WHERE id = ?) AND `+placedAccounts, a.UserID).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT tenant_id, (SELECT COUNT(*) FROM accounts WHERE tenant_id = u.tenant_id AND `+placedAccounts+`) FROM users u WHERE id = ?`,
+			a.UserID).Scan(&tenantID, &n); err != nil {
 			return Account{}, fmt.Errorf("create account: count mailboxes: %w", err)
 		}
-		if n >= max {
+		max, err := s.mailboxLimit(ctx, tx, tenantID, now, limit)
+		if err != nil {
+			return Account{}, fmt.Errorf("create account: %w", err)
+		}
+		if max >= 0 && n >= max {
 			return Account{}, &MailboxLimitError{Limit: max, Connected: n}
 		}
 	}
