@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -74,9 +75,9 @@ func perSeat(b *ext.Billing, p store.PlanState) (ext.PlanTerms, bool) {
 	return t, t.PerSeat
 }
 
-// seatsAgreed is the build's seat limit (seatLimit), but on a plan sold by the seat only the
-// seats the billing module agreed to: those last reported may be behind (MAI-396).
-func (s *server) seatsAgreed(seats int) store.SeatLimit {
+// seatsConfirmed is the build's seat limit (seatLimit), but on a plan sold by the seat only the
+// seats confirmed for this invitation: those last reported may be behind (MAI-396).
+func (s *server) seatsConfirmed(seats int) store.SeatLimit {
 	limit := s.seatLimit()
 	if limit == nil {
 		return nil
@@ -89,6 +90,30 @@ func (s *server) seatsAgreed(seats int) store.SeatLimit {
 	}
 }
 
+// seatsAgreed stores the seats the billing module says the subscription has now.
+func (s *server) seatsAgreed(ctx context.Context, tenantID int64, seats int) {
+	if err := s.store.SetSeatsAgreed(context.WithoutCancel(ctx), tenantID, seats, s.now()); err != nil {
+		slog.ErrorContext(ctx, "could not store the seats the billing service agreed to", "error", err.Error())
+	}
+}
+
+// seatsRefused reports whether err is the billing module's clear refusal of a change of seats: it
+// looked at the subscription, which has too few and gets no more now. Any other error may be
+// silence, that tells nothing of the seats.
+func seatsRefused(err error) bool {
+	for _, refusal := range []error{ext.ErrPaymentDue, ext.ErrNotSoldBySeat, ext.ErrPaused, ext.ErrPauseScheduled, ext.ErrCancellationScheduled, ext.ErrRenewing} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
+// seatBuyingFor is how long a seat may be bought for an invitation before the seat worker takes it
+// for one bought in vain: longer than an invitation can take, so only after the daemon stopped
+// half-way (store.SeatBuying).
+const seatBuyingFor = 10 * time.Minute
+
 // seatsNeeded is how many seats a tenant in p whose invitation was refused by full asks the
 // billing module for, to keep it: one more than it uses, at least the plan's least. 0 when
 // its plan cannot gain seats that way: not sold by the seat, not subscribed, or past the most it
@@ -99,7 +124,7 @@ func seatsNeeded(b *ext.Billing, p store.PlanState, full *store.SeatLimitError) 
 		return 0
 	}
 	need := max(full.Used+1, minSeats(t))
-	if most := max(maxSeats(t), p.Seats); need > most {
+	if most := max(maxSeats(t), p.Seats, p.SeatsAgreed); need > most {
 		full.Limit, full.Most = most, most
 		return 0
 	}
@@ -122,6 +147,9 @@ func (e SeatsHeld) Unwrap() error { return e.Err }
 // period, which a cancellation waits for, is not known or has passed.
 const seatsHeldFor = 24 * time.Hour
 
+// renewingFor is how long a check is held while the subscription is about to renew.
+const renewingFor = 30 * time.Minute
+
 // LowerSeats is, for the seat worker, how a tenant's paid seats come down once a seat is
 // freed (store.SeatCheck), in the tenant's turn (turns, the API's): when its plan is sold by the
 // seat, it asks the billing module for the seats the tenant uses, never fewer than the plan's
@@ -137,7 +165,10 @@ const seatsHeldFor = 24 * time.Hour
 // A cancelled plan whose paid period is over has ended for the daemon by its date alone. The
 // subscription may run on all the same, its cancellation undone and the report of that lost, so
 // the billing module is still asked: only a reported end settles the check (store.SetPlan). A
-// paused one is not asked about while it is reported so, nor is a check settled meanwhile.
+//
+// A check that is to cover the team (store.CoverSeats) then asks for a seat for everyone, when it is
+// not known that they have one: an invitation was kept while the module did not answer. A
+// paused subscription is not asked about while it is reported so, nor is a check settled meanwhile.
 func LowerSeats(st *store.Store, modules []ext.Module, turns *SeatTurns) func(ctx context.Context, tenantID int64, now time.Time) error {
 	b := billingOf(modules)
 	if b == nil {
@@ -149,9 +180,11 @@ func LowerSeats(st *store.Store, modules []ext.Module, turns *SeatTurns) func(ct
 			return err
 		}
 		defer end()
-		if _, err := st.SeatCheck(ctx, tenantID); errors.Is(err, store.ErrNotFound) {
+		check, err := st.SeatCheck(ctx, tenantID)
+		if errors.Is(err, store.ErrNotFound) {
 			return nil // settled while this waited (handlePlanChange)
-		} else if err != nil {
+		}
+		if err != nil {
 			return err
 		}
 		p, err := st.TenantPlan(ctx, tenantID, now.Unix())
@@ -179,11 +212,29 @@ func LowerSeats(st *store.Store, modules []ext.Module, turns *SeatTurns) func(ct
 		if target > maxSeats(t) {
 			return nil
 		}
-		err = b.ChangePlan(ctx, ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan, Interval: p.Interval, Seats: target,
-			CompanySignIn: p.CompanySignInAddOn, SeatsOnly: ext.SeatsFreed})
+		asked := time.Now()
+		ask := func(change ext.SeatChange) (int, error) {
+			seats, err := b.ChangePlan(ctx, ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan, Interval: p.Interval, Seats: target,
+				CompanySignIn: p.CompanySignInAddOn, SeatsOnly: change})
+			if err == nil {
+				err = st.SetSeatsAgreed(context.WithoutCancel(ctx), tenantID, seats, now.Add(time.Since(asked)))
+			}
+			return seats, err
+		}
+		seats := 0
+		if check.Freed > 0 {
+			seats, err = ask(ext.SeatsFreed)
+		}
+		if err == nil && check.Cover && seats < used {
+			if _, err = ask(ext.SeatsAdded); errors.Is(err, ext.ErrNotSoldBySeat) {
+				return nil // its Owner can take people out (teamOrOwner)
+			}
+		}
 		switch {
 		case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaused):
 			return SeatsHeld{Until: now.Add(seatsHeldFor), Err: err}
+		case errors.Is(err, ext.ErrRenewing):
+			return SeatsHeld{Until: now.Add(renewingFor), Err: err}
 		case errors.Is(err, ext.ErrCancellationScheduled), errors.Is(err, ext.ErrPauseScheduled):
 			until := time.Unix(p.PeriodEnd, 0)
 			if !until.After(now) {

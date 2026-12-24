@@ -79,7 +79,7 @@ func TestPlansNeedAMailServer(t *testing.T) {
 		Billing: &ext.Billing{
 			Plans:      map[string]ext.PlanTerms{store.PlanTrial: {Name: "Trial"}, store.PlanPersonal: {Name: "Personal"}, store.PlanPro: {Name: "Pro"}},
 			Checkout:   func(context.Context, ext.CheckoutRequest) (json.RawMessage, error) { return nil, nil },
-			ChangePlan: func(context.Context, ext.PlanChange) error { return nil },
+			ChangePlan: func(context.Context, ext.PlanChange) (int, error) { return 0, nil },
 			Portal:     func(context.Context, int64, string) (string, error) { return "", nil },
 			Script:     "/api/billing/checkout.js",
 		}}

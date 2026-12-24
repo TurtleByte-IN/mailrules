@@ -39,16 +39,16 @@ func TestSeatWorker(t *testing.T) {
 	refuse := 1
 	billing := &ext.Billing{
 		Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
-		ChangePlan: func(_ context.Context, c ext.PlanChange) error {
+		ChangePlan: func(_ context.Context, c ext.PlanChange) (int, error) {
 			if c.TenantID != tenant || c.Record != "sub_t" || c.Plan != store.PlanTeam || c.Interval != store.IntervalMonth {
 				t.Errorf("change = %+v", c)
 			}
 			asked = append(asked, c.Seats)
 			if refuse > 0 {
 				refuse--
-				return errors.New("billing service down")
+				return 0, errors.New("billing service down")
 			}
-			return nil
+			return c.Seats, nil
 		},
 	}
 	now := time.Unix(1000, 0)
@@ -141,9 +141,9 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 			asked, refusal := 0, c.refusal
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
-				ChangePlan: func(context.Context, ext.PlanChange) error {
+				ChangePlan: func(context.Context, ext.PlanChange) (int, error) {
 					asked++
-					return refusal
+					return 3, refusal
 				},
 			}
 			now := time.Unix(1000, 0)
@@ -221,9 +221,9 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 			answer := ext.ErrCancellationScheduled
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
-				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
-					return answer
+					return ch.Seats, answer
 				},
 			}
 			now := time.Unix(1000, 0)
@@ -295,12 +295,12 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 			var asked []ext.PlanChange
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}, store.PlanPro: {Name: "Pro"}},
-				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
 					if ch.Record == "sub_a" {
-						return ext.ErrCancellationScheduled
+						return 0, ext.ErrCancellationScheduled
 					}
-					return nil
+					return ch.Seats, nil
 				},
 			}
 			now := time.Unix(1000, 0)
@@ -392,12 +392,12 @@ func TestSeatWorkerAcrossAPause(t *testing.T) {
 			answer := ext.ErrPauseScheduled
 			billing := &ext.Billing{
 				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
-				ChangePlan: func(_ context.Context, ch ext.PlanChange) error {
+				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked++
 					if answer == nil {
 						seats = min(seats, ch.Seats)
 					}
-					return answer
+					return seats, answer
 				},
 			}
 			w := &seatWorker{store: st, lower: api.LowerSeats(st, []ext.Module{{Name: "plans", Billing: billing}}, &api.SeatTurns{}), now: func() time.Time { return now }}
@@ -449,4 +449,61 @@ func TestSeatWorkerAcrossAPause(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A check that waits, for its team's turn or for the billing service, holds up no other team's, in
+// the same look or a later one.
+func TestSeatWorkerStuckOnOneTeam(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	st, _ := storetest.New(t)
+	var tenants []int64
+	for _, org := range []string{"org_stuck", "org_beside", "org_later"} {
+		u, err := st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: org, Email: org + "@team.test", Tenant: org}, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.SetPlan(ctx, u.TenantID, store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusActive, Record: org, Seats: 3}, 1); err != nil {
+			t.Fatal(err)
+		}
+		tenants = append(tenants, u.TenantID)
+	}
+	free := func(tenant int64) {
+		t.Helper()
+		if err := st.QueueSeatCheck(ctx, tenant, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	started, handled := make(chan struct{}, 10), make(chan int64, 10)
+	w := &seatWorker{store: st, every: 10 * time.Millisecond, lower: func(ctx context.Context, tenant int64, _ time.Time) error {
+		if tenant == tenants[0] {
+			started <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		handled <- tenant
+		return nil
+	}}
+	free(tenants[0])
+	free(tenants[1])
+	ended := make(chan struct{})
+	go func() { defer close(ended); w.Run(ctx) }()
+	for i, tenant := range tenants[1:] {
+		if i == 1 {
+			free(tenant)
+		}
+		select {
+		case got := <-handled:
+			if got != tenant {
+				t.Errorf("handled tenant %d, want %d", got, tenant)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a stuck team held up another's freed seat")
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(started) != 1 {
+		t.Errorf("the stuck check was started %d times, want once", len(started))
+	}
+	stop()
+	<-ended
 }

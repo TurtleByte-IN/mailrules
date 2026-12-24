@@ -354,8 +354,9 @@ func (s *server) handleInvitations(w http.ResponseWriter, r *http.Request) {
 // handleInvitationCreate invites a person by email: the daemon keeps the invitation, which
 // takes a seat, and the module has the sign-in service send it. Only an owner invites an
 // owner. On a plan sold by the seat the billing module is asked for the seats the team then
-// needs first, and the invitation is kept only once it agrees; a seat bought, or perhaps bought,
-// for an invitation that is then not kept is given back (store.QueueSeatCheck).
+// needs first, and the invitation is kept only once it agrees, or when it does not answer and
+// the seats it last agreed to are enough; a seat bought, or perhaps bought, for an invitation that
+// is then not kept is given back (invite).
 func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Email string `json:"email"`
@@ -382,12 +383,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		internalError(w, r, err)
 		return
 	}
-	inv, buying, err := s.invite(ctx, me.TenantID, store.Invitation{Email: in.Email, Role: in.Role, InvitedBy: me.ID}, now)
-	if buying && err != nil {
-		if qerr := s.store.QueueSeatCheck(context.WithoutCancel(ctx), me.TenantID, now); qerr != nil {
-			slog.ErrorContext(ctx, "could not queue giving back a seat bought for an invitation not kept", "error", qerr.Error())
-		}
-	}
+	inv, err := s.invite(ctx, me.TenantID, store.Invitation{Email: in.Email, Role: in.Role, InvitedBy: me.ID}, now)
 	var full *store.SeatLimitError
 	var refused seatRefused
 	switch {
@@ -450,40 +446,74 @@ func (e seatRefused) Unwrap() error { return e.err }
 // plan sold by the seat it is first tried with no seat, which finds what else refuses it and
 // counts the team; the billing module is then asked for the seats the team needs with it, and it
 // is stored once the module agrees, up to three times should people join without an invitation
-// meanwhile. The module is asked also when the seats last reported are enough: the subscription
-// may have fewer by now, which it alone knows (MAI-396).
+// meanwhile. The module is asked also when the seats last agreed to are enough: the subscription
+// may have fewer by now, which it alone knows (MAI-396). When it fails to say, that number decides,
+// and the seat worker asks again later (store.CoverSeats).
 //
-// buying is whether the module was asked for more seats than those reported, so that some may
-// have been bought, also when it answered with an error: it can fail after the change was made. A
-// refusal is a seatRefused, storing nothing.
-func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitation, now int64) (stored store.Invitation, buying bool, err error) {
+// Asking for more seats than it last agreed to may buy one, also when it answers with an error: it
+// can fail after the change was made. That is recorded first (store.SeatBuying), so that the seat is
+// given back when the invitation is not kept, even if the daemon stops half-way. Seats an Owner
+// bought ahead are never asked for that way. A refusal is a seatRefused, storing nothing.
+func (s *server) invite(ctx context.Context, tenantID int64, inv store.Invitation, now int64) (stored store.Invitation, err error) {
 	end, err := s.SeatTurns.take(ctx, tenantID)
 	if err != nil {
-		return stored, false, err
+		return stored, err
 	}
 	defer end()
-	agreed := 0
-	for raised := 0; ; raised++ {
-		stored, err = s.store.CreateInvitation(ctx, tenantID, inv, s.seatsAgreed(agreed), now)
+	buying, kept := false, false
+	defer func() {
+		if !buying {
+			return
+		}
+		// Before the turn ends, and not cut short by the browser leaving.
+		ctx := context.WithoutCancel(ctx)
+		settle := func() error { return s.store.QueueSeatCheck(ctx, tenantID, now) }
+		if kept {
+			settle = func() error { return s.store.SeatBought(ctx, tenantID) }
+		}
+		if serr := settle(); serr != nil { // the check stays, and finds what is so
+			slog.ErrorContext(ctx, "could not settle the seat check of an invitation", "kept", kept, "error", serr.Error())
+		}
+	}()
+	confirmed := 0
+	for tried := 0; ; tried++ {
+		stored, err = s.store.CreateInvitation(ctx, tenantID, inv, s.seatsConfirmed(confirmed), now)
 		var full *store.SeatLimitError
-		if !errors.As(err, &full) || raised == 3 {
-			return stored, buying, err
+		if !errors.As(err, &full) || tried == 3 {
+			kept = err == nil
+			return stored, err
 		}
 		p, perr := s.store.TenantPlan(ctx, tenantID, now)
 		if perr != nil {
-			return stored, buying, perr
+			return stored, perr
 		}
 		need := seatsNeeded(s.billing(), p, full)
 		if need == 0 {
-			return stored, buying, err
+			return stored, err
 		}
-		buying = buying || need > p.Seats
+		if need > p.SeatsAgreed && !buying {
+			if berr := s.store.SeatBuying(ctx, tenantID, now, now+int64(seatBuyingFor/time.Second)); berr != nil {
+				return stored, berr
+			}
+			buying = true
+		}
 		// Not cut short by the browser leaving: a seat bought must be known to be bought.
-		if cerr := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan,
-			Interval: p.Interval, Seats: need, CompanySignIn: p.CompanySignInAddOn, SeatsOnly: ext.SeatsAdded}); cerr != nil {
-			return stored, buying, seatRefused{seats: need, err: cerr}
+		seats, cerr := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: p.Plan.Plan,
+			Interval: p.Interval, Seats: need, CompanySignIn: p.CompanySignInAddOn, SeatsOnly: ext.SeatsAdded})
+		switch {
+		case cerr == nil:
+			s.seatsAgreed(ctx, tenantID, seats)
+			confirmed = max(need, seats)
+		case need <= p.SeatsAgreed && !seatsRefused(cerr):
+			slog.WarnContext(ctx, "the billing service did not confirm the seat of an invitation; it is kept, since the seats last agreed to are enough, and asked about again",
+				"seats", need, "agreed", p.SeatsAgreed, "error", cerr.Error())
+			if qerr := s.store.CoverSeats(context.WithoutCancel(ctx), tenantID, now); qerr != nil {
+				return stored, qerr
+			}
+			confirmed = need
+		default:
+			return stored, seatRefused{seats: need, err: cerr}
 		}
-		agreed = need
 	}
 }
 

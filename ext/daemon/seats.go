@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/internal/api"
@@ -16,8 +17,10 @@ const (
 	// seatsEvery is how often the worker looks for seats to give back: the billing module
 	// hears of a freed seat within about this long.
 	seatsEvery = 5 * time.Second
-	// seatsBatch is how many tenants one look handles at most.
-	seatsBatch = 50
+	// seatsAtOnce is how many tenants' checks run at a time, and seatsBatch how many due ones a
+	// look reads: more, since those running are among them.
+	seatsAtOnce = 20
+	seatsBatch  = 50
 	// seatsTimeout bounds one call to the billing module.
 	seatsTimeout = 30 * time.Second
 )
@@ -28,11 +31,18 @@ const (
 // the module agrees. One refused for as long as the subscription stands as it does
 // (api.SeatsHeld) waits for that to change, asked about once a day at most, instead of being asked
 // over and over. In a build that sells no plans (lower is nil) a check is dropped.
+//
+// Each tenant's check runs beside the others', at most seatsAtOnce at a time: one whose turn or
+// whose billing service takes long holds up no other team, nor the next look.
 type seatWorker struct {
 	store *store.Store
 	lower func(ctx context.Context, tenantID int64, now time.Time) error
 	every time.Duration    // 0 = seatsEvery
 	now   func() time.Time // nil = time.Now
+
+	mu      sync.Mutex
+	busy    map[int64]bool // the tenants whose check runs now
+	running sync.WaitGroup
 }
 
 func (w *seatWorker) clock() time.Time {
@@ -46,9 +56,15 @@ func (w *seatWorker) clock() time.Time {
 func (w *seatWorker) Run(ctx context.Context) {
 	tick := time.NewTicker(cmp.Or(w.every, seatsEvery))
 	defer tick.Stop()
-	for {
-		if err := w.once(ctx); err != nil && ctx.Err() == nil {
+	defer w.running.Wait()
+	failed := func(err error) {
+		if ctx.Err() == nil {
 			slog.ErrorContext(ctx, "giving back freed seats failed", "error", err.Error())
+		}
+	}
+	for {
+		if err := w.start(ctx, failed); err != nil {
+			failed(err)
 		}
 		select {
 		case <-ctx.Done():
@@ -58,23 +74,52 @@ func (w *seatWorker) Run(ctx context.Context) {
 	}
 }
 
-// once handles the checks due, the longest due first. One the module refuses does not hold
-// up the rest; the errors are returned joined.
+// once handles the checks due and waits for them. The errors are returned joined.
 func (w *seatWorker) once(ctx context.Context) error {
+	var mu sync.Mutex
+	var errs []error
+	err := w.start(ctx, func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		errs = append(errs, err)
+	})
+	w.running.Wait()
+	return errors.Join(append(errs, err)...)
+}
+
+// start starts the checks due, the longest due first, without waiting for them: as many as
+// seatsAtOnce leaves room for. The rest are due still at the next look. failed is told of each
+// that failed.
+func (w *seatWorker) start(ctx context.Context, failed func(error)) error {
 	waiting, err := w.store.WaitingSeatChecks(ctx, w.clock().Unix(), seatsBatch)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, c := range waiting {
-		if ctx.Err() != nil {
-			break
-		}
-		if err := w.check(ctx, c); err != nil {
-			errs = append(errs, fmt.Errorf("seat check of tenant %d: %w", c.TenantID, err))
-		}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.busy == nil {
+		w.busy = map[int64]bool{}
 	}
-	return errors.Join(errs...)
+	for _, c := range waiting {
+		if len(w.busy) >= seatsAtOnce || ctx.Err() != nil {
+			return nil
+		}
+		if w.busy[c.TenantID] {
+			continue
+		}
+		w.busy[c.TenantID] = true
+		w.running.Go(func() {
+			defer func() {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				delete(w.busy, c.TenantID)
+			}()
+			if err := w.check(ctx, c); err != nil {
+				failed(fmt.Errorf("seat check of tenant %d: %w", c.TenantID, err))
+			}
+		})
+	}
+	return nil
 }
 
 // check lowers one tenant's seats, then deletes the check; a refusal waits to be tried again.

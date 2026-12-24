@@ -506,10 +506,16 @@ type Billing struct {
 	// not. A cancellation or a payment due is told to the Owner as the reason. A freed seat
 	// waits until the module reports the subscription active (Host.SetPlan), and is asked about
 	// again before that in case the report was lost: once the paid period is over, and with
-	// ErrPaused or ErrPaymentDue about once a day. The module should answer such a repeat from
+	// ErrPaused or ErrPaymentDue about once a day. ErrRenewing is asked again after half an hour. The module should answer such a repeat from
 	// what the subscription is, without having the billing service refuse it again. Any other
 	// error is a failure that may pass.
-	ChangePlan func(ctx context.Context, c PlanChange) error
+	//
+	// It returns the seats the subscription has after the call, as the billing service has it: 0
+	// for a plan not sold by the seat. The daemon goes by them until a later moment is reported
+	// (Plan.At). When a change of the seats alone fails with no clear refusal, an invitation is
+	// still kept if the seats last agreed to are enough, and SeatsAdded is asked again later, for
+	// everyone in the team.
+	ChangePlan func(ctx context.Context, c PlanChange) (seats int, err error)
 	// CompanySignIn adds the company sign-in add-on to a subscribed Team tenant's
 	// subscription, or removes it, at once, as a second item billed at c.Interval (the
 	// plan's): an Owner's choice on Plan and billing (MAI-246). The daemon calls it only for a
@@ -666,9 +672,12 @@ var (
 	// ErrPauseScheduled is Billing.ChangePlan refusing a cheaper plan or fewer seats because the
 	// subscription is about to be paused.
 	ErrPauseScheduled = errors.New("the subscription is about to be paused: no cheaper plan or fewer seats before it is")
-	// ErrPaused is Billing.ChangePlan not giving back a freed seat because the subscription is
-	// paused; it may resume.
+	// ErrPaused is Billing.ChangePlan refusing a change because the subscription is paused; it may
+	// resume.
 	ErrPaused = errors.New("the subscription is paused: its seats cannot be changed until it resumes")
+	// ErrRenewing is Billing.ChangePlan refusing any change for the moment, because the billing
+	// service is about to renew the subscription: the same change can be made later.
+	ErrRenewing = errors.New("the subscription is about to renew: it can be changed once it has")
 	// ErrNotSoldBySeat is Billing.ChangePlan refusing to add a seat because the subscription is
 	// no longer on a plan sold by the seat: an Owner switched, and it is not reported yet.
 	ErrNotSoldBySeat = errors.New("the subscription is not on a plan sold by the seat")
@@ -694,6 +703,10 @@ type Plan struct {
 	// CompanySignInAddOn is whether the company sign-in add-on is on the tenant's Team
 	// subscription (Billing.CompanySignIn); false for any other plan.
 	CompanySignInAddOn bool
+	// At is, in a report (Host.SetPlan), the moment at the billing service it tells of, such as when
+	// its event occurred: reports can arrive late, after a newer answer to Billing.ChangePlan, whose
+	// seats then stand. Zero when not known; Host.Plan leaves it zero.
+	At time.Time
 }
 
 // PlanState is a tenant's plan as the daemon has it (Host.Plan).

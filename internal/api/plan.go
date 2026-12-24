@@ -600,15 +600,17 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	}
 	// The add-on stays on a Team subscription that keeps the Team plan and goes with any other.
 	// Not cut short by the browser leaving: the turn must not end with a change still under way.
-	if err := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: c.plan,
-		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam}); err != nil {
+	seats, err := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: c.plan,
+		Interval: c.interval, Seats: c.seats, CompanySignIn: p.CompanySignInAddOn && c.plan == store.PlanTeam})
+	if err != nil {
 		billingFailed(w, r, "change plan", changeFailed, err)
 		return
 	}
+	s.seatsAgreed(ctx, tenantID, seats)
 	if waiting.TenantID != 0 && c.seats > 0 && c.seats != p.Seats {
 		// The Owner just said how many seats the team is to have, some perhaps for people still
 		// to come: a seat freed before that is no longer to be given back.
-		if err := s.store.SeatCheckDone(context.WithoutCancel(ctx), waiting); err != nil {
+		if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), waiting); err != nil {
 			slog.ErrorContext(ctx, "could not settle a freed seat after the owner chose the seats", "error", err.Error())
 		}
 	}
@@ -658,6 +660,9 @@ func storedPlan(p ext.Plan) store.Plan {
 	out := store.Plan{Plan: p.Plan, Interval: p.Interval, Status: p.Status, Record: p.Record, Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}
 	if !p.PeriodEnd.IsZero() {
 		out.PeriodEnd = p.PeriodEnd.Unix()
+	}
+	if !p.At.IsZero() {
+		out.AtMilli = p.At.UnixMilli()
 	}
 	return out
 }

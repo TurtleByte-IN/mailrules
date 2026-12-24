@@ -77,7 +77,7 @@ func billingModule(fb *fakeBilling, plans map[string]ext.PlanTerms) ext.Module {
 				fb.checkouts = append(fb.checkouts, c)
 				return json.RawMessage(`{"price":"pri_` + c.Plan + `_` + c.Interval + `"}`), fb.err
 			},
-			ChangePlan: func(_ context.Context, c ext.PlanChange) error {
+			ChangePlan: func(_ context.Context, c ext.PlanChange) (int, error) {
 				change := []string{strconv.FormatInt(c.TenantID, 10), c.Record, c.Plan, c.Interval}
 				if c.Seats > 0 {
 					change = append(change, strconv.Itoa(c.Seats))
@@ -87,7 +87,7 @@ func billingModule(fb *fakeBilling, plans map[string]ext.PlanTerms) ext.Module {
 				}
 				fb.changes = append(fb.changes, strings.Join(change, " "))
 				fb.seatsOnly = append(fb.seatsOnly, c.SeatsOnly)
-				return fb.err
+				return c.Seats, fb.err
 			},
 			Portal: func(_ context.Context, _ int64, record string) (string, error) {
 				return "https://billing.example/portal/" + record, fb.err
