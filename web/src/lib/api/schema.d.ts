@@ -1304,6 +1304,11 @@ export interface paths {
          *     is called with `completed` or `closed`. The plan changes when the billing service
          *     reports it (the `plan.changed` event), not when checkout closes. Works while the plan
          *     has ended: it is how a tenant subscribes again.
+         *
+         *     Only the newest checkout of a tenant can be paid: asking for another, in a second tab or
+         *     by another owner, ends the one before, so a checkout closed without paying never stops
+         *     a new one. Once a payment is made or being processed, and until the billing service
+         *     reports the plan, another is refused (409 `payment_pending`).
          */
         post: operations["planCheckout"];
         delete?: never;
