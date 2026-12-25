@@ -11,6 +11,10 @@ var (
 	// ErrTenantMismatch is a returning identity that arrived under a different organisation
 	// than the one it signed up with.
 	ErrTenantMismatch = errors.New("identity belongs to another tenant")
+	// ErrStillLeaving is ErrTenantMismatch for someone who is leaving the team they are in,
+	// while it is not known yet whether the sign-in service has let go of them. It is minutes
+	// until it is, when the service answers.
+	ErrStillLeaving = errors.New("the person's removal from their team is not finished")
 	// ErrEmailInUse is an email another user already has.
 	ErrEmailInUse = errors.New("email in use by another user")
 	// ErrRemovedMember is a person removed from a team (RemoveMember) signing in under its
@@ -31,7 +35,7 @@ type Identity struct {
 // removal called off. One whose person deleted their own account, or was removed from
 // their team, is no longer known (DeleteOwnAccount, RemoveMember), so it gets a new user. It
 // fails, changing nothing, with ErrTenantMismatch when a known identity's user is in another
-// tenant, and with ErrEmailInUse when another user has the email. A new tenant gets its data
+// tenant (ErrStillLeaving while they are leaving that one), and with ErrEmailInUse when another user has the email. A new tenant gets its data
 // key at once, wrapped by the store's key provider (when it has one): a provider that cannot
 // answer fails the sign-in with crypto.ErrKeyUnavailable, and no tenant is made.
 //
@@ -59,6 +63,21 @@ type SignedIn struct {
 
 // SignIn is SignInIdentity, saying also what it made.
 func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLimit) (SignedIn, error) {
+	for tried := 1; ; tried++ {
+		in, err := s.signIn(ctx, id, now, seats)
+		if !errors.Is(err, errMoved) || tried == 3 {
+			return in, err
+		}
+	}
+}
+
+// errMoved is a sign-in whose tenant or user became another one before it had the tenant's lock.
+var errMoved = errors.New("sign in identity: the team or the person changed meanwhile")
+
+// signIn is SignIn, or errMoved, changing nothing: on Postgres the tenant is found before its lock
+// is held, and its only member may delete their account in between. The tenant then has let go of its
+// organisation, and nobody may join it any more (MAI-415).
+func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLimit) (SignedIn, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
@@ -75,7 +94,7 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	}
 	known := userTenant != 0
 	if known && userTenant != tenantID {
-		return SignedIn{}, ErrTenantMismatch
+		return SignedIn{}, s.mismatch(ctx, tx, id, userTenant)
 	}
 	var (
 		u         User
@@ -84,6 +103,9 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	if known {
 		if err := tx.scope(ctx, tenantID, true); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
+		}
+		if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
+			return SignedIn{}, err
 		}
 		if u, err = scanUser(tx.QueryRowContext(ctx, `SELECT u.id, u.email, u.password_hash, u.created_at, u.tenant_id, u.role
 			FROM identities i JOIN users u ON u.id = i.user_id
@@ -119,6 +141,11 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		if err := tx.scope(ctx, tenantID, true); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 		}
+		if !newTenant {
+			if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
+				return SignedIn{}, err
+			}
+		}
 		if newTenant && s.keys != nil {
 			if _, _, err := s.makeTenantKey(ctx, tx, tenantID); err != nil {
 				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
@@ -143,10 +170,62 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		}
 		u = User{ID: uid, Email: id.Email, CreatedAt: now, TenantID: tenantID, Role: role}
 	}
+	// The sign-in service may have deleted everyone in the team before: it had nobody to make its
+	// next owner then.
+	if !newTenant {
+		owner, err := ownerless(ctx, tx, tenantID, now)
+		if err != nil {
+			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
+		}
+		if owner == u.ID {
+			u.Role = RoleOwner
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 	}
 	return SignedIn{User: u, NewUser: !known, NewTenant: newTenant}, nil
+}
+
+// mismatch is why, in tx, id's person may not sign in under another organisation than tenantID's,
+// where their user is: ErrStillLeaving, ErrTenantMismatch, or errMoved when they are gone from there
+// by now.
+func (s *Store) mismatch(ctx context.Context, tx *txn, id Identity, tenantID int64) error {
+	if err := tx.scope(ctx, tenantID, false); err != nil {
+		return fmt.Errorf("sign in identity: %w", err)
+	}
+	userID, _, err := identityUser(ctx, tx, id.Provider, id.Subject)
+	if errors.Is(err, ErrNotFound) {
+		return errMoved
+	}
+	if err != nil {
+		return fmt.Errorf("sign in identity: find user: %w", err)
+	}
+	t, _, err := members(ctx, tx, tenantID)
+	if err != nil {
+		return fmt.Errorf("sign in identity: %w", err)
+	}
+	if m, _ := t.find(userID); m.leaving {
+		return ErrStillLeaving
+	}
+	return ErrTenantMismatch
+}
+
+// unmoved is errMoved unless id's tenant and user are still those of tenantID and userTenant, read
+// in tx, which holds the tenant's lock.
+func (s *Store) unmoved(ctx context.Context, tx *txn, id Identity, tenantID, userTenant int64) error {
+	t, err := s.findTenant(ctx, tx, ofExternal, id.Provider, id.Tenant)
+	if err != nil {
+		return fmt.Errorf("sign in identity: find tenant again: %w", err)
+	}
+	u, err := s.findTenant(ctx, tx, ofIdentity, id.Provider, id.Subject)
+	if err != nil {
+		return fmt.Errorf("sign in identity: find user again: %w", err)
+	}
+	if t != tenantID || u != userTenant {
+		return errMoved
+	}
+	return nil
 }
 
 // sqliteTenantOf is, for SQLite, what mailrules_tenant_of answers for the kinds a sign-in

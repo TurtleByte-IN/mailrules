@@ -368,26 +368,67 @@ func TestAcceptInvitationWhileAnOwnerLeaves(t *testing.T) {
 	}
 }
 
-// The sign-in service deletes an owner while the only other one is leaving: that one may yet
-// stay, so nobody else is made an owner until they have gone.
-func TestNextOwnerWaitsForTheOneLeaving(t *testing.T) {
-	tm, second, admin, member := leavingTeam(t)
-	s, ctx := tm.s, t.Context()
-	if _, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, 200); err != nil {
-		t.Fatal(err)
+// The sign-in service deletes an owner while the only other one is leaving. That one may do nothing
+// as an owner until it is settled, so the team gets another at once (MAI-429).
+func TestNextOwnerWhileTheOtherIsLeaving(t *testing.T) {
+	// deleted is a team whose second owner is leaving, and who else, when the first is deleted.
+	deleted := func(t *testing.T, alsoLeaving func(admin, member User) []User) (tm team, second, admin, member User, l Leaving) {
+		t.Helper()
+		tm, second, admin, member = leavingTeam(t)
+		l, err := tm.s.StartRemoval(t.Context(), tm.tenant, tm.owner.ID, second.ID, 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range alsoLeaving(admin, member) {
+			if _, err := tm.s.StartRemoval(t.Context(), tm.tenant, tm.owner.ID, u.ID, 200); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tm.s.ForgetIdentity(t.Context(), "workos", "user_owner", 201); err != nil {
+			t.Fatal(err)
+		}
+		return tm, second, admin, member, l
 	}
-	if _, err := s.ForgetIdentity(ctx, "workos", "user_owner", 201); err != nil {
-		t.Fatal(err)
+	check := func(t *testing.T, tm team, when string, want map[int64]string) {
+		t.Helper()
+		if got := tm.roles(t); !maps.Equal(got, want) {
+			t.Errorf("%s: roles = %v, want %v", when, got, want)
+		}
 	}
-	if got, want := tm.roles(t), (map[int64]string{second.ID: RoleOwner, admin.ID: RoleAdmin, member.ID: RoleMember}); !maps.Equal(got, want) {
-		t.Errorf("while the other owner is leaving: roles = %v, want %v", got, want)
-	}
-	if _, err := s.RemoveMember(ctx, "workos", "user_second", 202); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := tm.roles(t), (map[int64]string{admin.ID: RoleOwner, member.ID: RoleMember}); !maps.Equal(got, want) {
-		t.Errorf("once they have gone: roles = %v, want %v", got, want)
-	}
+	nobody := func(_, _ User) []User { return nil }
+	t.Run("they go", func(t *testing.T) {
+		tm, second, admin, member, _ := deleted(t, nobody)
+		check(t, tm, "while the other owner is leaving", map[int64]string{second.ID: RoleOwner, admin.ID: RoleOwner, member.ID: RoleMember})
+		if err := tm.s.SetRole(t.Context(), tm.tenant, admin.ID, member.ID, RoleAdmin, 202); err != nil {
+			t.Errorf("the next owner manages the team: %v", err)
+		}
+		if _, err := tm.s.RemoveMember(t.Context(), "workos", "user_second", 203); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tm, "once they have gone", map[int64]string{admin.ID: RoleOwner, member.ID: RoleAdmin})
+	})
+	t.Run("they stay", func(t *testing.T) {
+		tm, second, admin, member, l := deleted(t, nobody)
+		if err := tm.s.StopLeaving(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tm, "they stay", map[int64]string{second.ID: RoleOwner, admin.ID: RoleOwner, member.ID: RoleMember})
+		if err := tm.s.SetRole(t.Context(), tm.tenant, second.ID, admin.ID, RoleAdmin, 202); err != nil {
+			t.Errorf("the owner who stays gives the other their role back: %v", err)
+		}
+	})
+	t.Run("the admin is leaving too", func(t *testing.T) {
+		tm, second, admin, member, _ := deleted(t, func(admin, _ User) []User { return []User{admin} })
+		check(t, tm, "a member stays", map[int64]string{second.ID: RoleOwner, admin.ID: RoleAdmin, member.ID: RoleOwner})
+	})
+	t.Run("everyone is leaving", func(t *testing.T) {
+		tm, second, admin, member, _ := deleted(t, func(admin, member User) []User { return []User{admin, member} })
+		check(t, tm, "an owner is among them", map[int64]string{second.ID: RoleOwner, admin.ID: RoleAdmin, member.ID: RoleMember})
+		if _, err := tm.s.RemoveMember(t.Context(), "workos", "user_second", 202); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tm, "the owner has gone", map[int64]string{admin.ID: RoleOwner, member.ID: RoleMember})
+	})
 }
 
 // While a team has a mark that cannot be read, someone is leaving and it is not known who, so
