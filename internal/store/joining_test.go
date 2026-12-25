@@ -244,28 +244,7 @@ func TestSignInElsewhereAsTheyGo(t *testing.T) {
 	if _, err := s.SignIn(ctx, identity("user_member", "member@team.test", "org_team"), 110, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The first look for a person's team, the sign-in's, waits once it has its answer.
-	const held = int64(1) << 40 // no tenant's lock
-	for _, q := range []string{
-		`ALTER FUNCTION mailrules_tenant_of(text, text, text) RENAME TO tenant_of_now`,
-		`CREATE SEQUENCE looks`,
-		`CREATE FUNCTION mailrules_tenant_of(kind text, key text, key2 text) RETURNS bigint
-			LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-			DECLARE t bigint := tenant_of_now(kind, key, key2);
-			BEGIN
-				IF kind = 'identity' AND nextval('looks') = 1 THEN PERFORM pg_advisory_xact_lock(1::bigint << 40); END IF;
-				RETURN t;
-			END $$`,
-	} {
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	hold, err := s.db.BeginTx(WithTenant(ctx, held), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = hold.Rollback() }()
+	release := holdLook(t, s, db, ofIdentity)
 	type result struct {
 		in  SignedIn
 		err error
@@ -279,11 +258,100 @@ func TestSignInElsewhereAsTheyGo(t *testing.T) {
 	if _, err := s.RemoveMember(ctx, "workos", "user_member", 200); err != nil {
 		t.Fatal(err)
 	}
-	if err := hold.Rollback(); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if r := <-signed; r.err != nil || !r.in.NewTenant || r.in.User.TenantID == tm.tenant || r.in.User.Role != RoleOwner {
 		t.Errorf("signed in = %+v, %v, want the owner of a team of their own", r.in, r.err)
+	}
+}
+
+// One person's first sign-in is sent twice at the same moment, and the second is done between two looks
+// of the first (MAI-458): both get in. What it looked for is not theirs, and it is still refused.
+func TestSignInBesideAnother(t *testing.T) {
+	if pgtest.DSN() == "" {
+		t.Skip("needs Postgres: SQLite has one writer at a time, which finds the person as they are")
+	}
+	me := identity("user_me", "me@team.test", "org_team")
+	for _, c := range []struct {
+		name   string
+		team   bool   // somebody is in the organisation's team already
+		after  string // the look the first sign-in has its answer to when the other is done
+		beside Identity
+		want   error
+	}{
+		{"a new organisation, before the person is looked for", false, ofExternal, me, nil},
+		{"a new organisation, before the email is looked for", false, ofIdentity, me, nil},
+		{"a team, before the person is looked for", true, ofExternal, me, nil},
+		{"a team, before the email is looked for", true, ofIdentity, me, nil},
+		{"another person with the email", false, ofIdentity, identity("user_other", "me@team.test", "org_other"), ErrEmailInUse},
+		{"another person of the team with the email", true, ofIdentity, identity("user_other", "me@team.test", "org_team"), ErrEmailInUse},
+		{"another organisation", false, ofExternal, identity("user_me", "me@team.test", "org_other"), ErrTenantMismatch},
+		{"another organisation than the team's", true, ofExternal, identity("user_me", "me@team.test", "org_other"), ErrTenantMismatch},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, db := open(t)
+			ctx := t.Context()
+			if c.team {
+				if _, err := s.SignIn(ctx, identity("user_owner", "owner@team.test", "org_team"), 90, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release := holdLook(t, s, db, c.after)
+			type result struct {
+				in  SignedIn
+				err error
+			}
+			signed := make(chan result, 1)
+			go func() {
+				in, err := s.SignIn(ctx, me, 100, nil)
+				signed <- result{in, err}
+			}()
+			waitForLock(t, db, 1)
+			beside, err := s.SignIn(ctx, c.beside, 100, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			r := <-signed
+			if !errors.Is(r.err, c.want) {
+				t.Fatalf("signed in = %+v, %v, want error %v", r.in, r.err, c.want)
+			}
+			if c.want == nil && (r.in.User.ID != beside.User.ID || r.in.User.TenantID != beside.User.TenantID || r.in.NewUser || !beside.NewUser) {
+				t.Errorf("signed in = %+v beside %+v, want one user, made once", r.in, beside)
+			}
+		})
+	}
+}
+
+// holdLook has the first look for a tenant of kind (findTenant), the next sign-in's, wait once it has
+// its answer, until release is called. Those after it do not wait.
+func holdLook(t *testing.T, s *Store, db *sql.DB, kind string) (release func()) {
+	t.Helper()
+	const held = int64(1) << 40 // no tenant's lock
+	for _, q := range []string{
+		`ALTER FUNCTION mailrules_tenant_of(text, text, text) RENAME TO tenant_of_now`,
+		`CREATE SEQUENCE looks`,
+		`CREATE FUNCTION mailrules_tenant_of(kind text, key text, key2 text) RETURNS bigint
+			LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+			DECLARE t bigint := tenant_of_now(kind, key, key2);
+			BEGIN
+				IF kind = '` + kind + `' AND nextval('looks') = 1 THEN PERFORM pg_advisory_xact_lock(1::bigint << 40); END IF;
+				RETURN t;
+			END $$`,
+	} {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold, err := s.db.BeginTx(WithTenant(t.Context(), held), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hold.Rollback() }) // a no-op after release
+	return func() {
+		t.Helper()
+		if err := hold.Rollback(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

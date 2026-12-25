@@ -71,13 +71,15 @@ func (s *Store) SignIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	}
 }
 
-// errMoved is a sign-in whose tenant or user became another one before it had the tenant's lock.
+// errMoved is a sign-in whose tenant or user became another one while it looked for them.
 var errMoved = errors.New("sign in identity: the team or the person changed meanwhile")
 
 // signIn is SignIn, or errMoved, changing nothing: on Postgres the tenant is found before its lock
 // is held, and its only member may delete their account in between. The tenant then has let go of its
 // organisation, and nobody may join it any more (MAI-415). Or there was no tenant yet, and someone
-// else has made it: only one person does, and is its owner (MAI-452).
+// else has made it: only one person does, and is its owner (MAI-452). Or the person's own other
+// sign-in, sent at the same moment, made their user between two looks (MAI-458): before it answers
+// that the person or their email belongs elsewhere, it looks again.
 func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLimit) (SignedIn, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -95,7 +97,7 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	}
 	known := userTenant != 0
 	if known && userTenant != tenantID {
-		return SignedIn{}, s.mismatch(ctx, tx, id, userTenant)
+		return SignedIn{}, s.mismatch(ctx, tx, id, tenantID, userTenant)
 	}
 	var (
 		u         User
@@ -120,6 +122,9 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		return SignedIn{}, fmt.Errorf("sign in identity: check email: %w", err)
 	}
 	if inUse {
+		if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
+			return SignedIn{}, err // it may be their own
+		}
 		return SignedIn{}, ErrEmailInUse
 	}
 
@@ -209,11 +214,14 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	return SignedIn{User: u, NewUser: !known, NewTenant: newTenant}, nil
 }
 
-// mismatch is why, in tx, id's person may not sign in under another organisation than tenantID's,
-// where their user is: ErrStillLeaving, ErrTenantMismatch, or errMoved when they are gone from there
-// by now.
-func (s *Store) mismatch(ctx context.Context, tx *txn, id Identity, tenantID int64) error {
-	if err := tx.scope(ctx, tenantID, false); err != nil {
+// mismatch is why, in tx, id's person may not sign in to tenantID, the tenant of id's organisation (0
+// for none), when their user is in userTenant: ErrStillLeaving, ErrTenantMismatch, or errMoved when
+// either is another one by now.
+func (s *Store) mismatch(ctx context.Context, tx *txn, id Identity, tenantID, userTenant int64) error {
+	if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
+		return err
+	}
+	if err := tx.scope(ctx, userTenant, false); err != nil {
 		return fmt.Errorf("sign in identity: %w", err)
 	}
 	userID, _, err := identityUser(ctx, tx, id.Provider, id.Subject)
@@ -223,7 +231,7 @@ func (s *Store) mismatch(ctx context.Context, tx *txn, id Identity, tenantID int
 	if err != nil {
 		return fmt.Errorf("sign in identity: find user: %w", err)
 	}
-	t, _, err := members(ctx, tx, tenantID)
+	t, _, err := members(ctx, tx, userTenant)
 	if err != nil {
 		return fmt.Errorf("sign in identity: %w", err)
 	}
@@ -234,7 +242,7 @@ func (s *Store) mismatch(ctx context.Context, tx *txn, id Identity, tenantID int
 }
 
 // unmoved is errMoved unless id's tenant and user are still those of tenantID and userTenant, read
-// in tx, which holds the tenant's lock.
+// in tx. That stays so only while tx holds the tenant's lock.
 func (s *Store) unmoved(ctx context.Context, tx *txn, id Identity, tenantID, userTenant int64) error {
 	t, err := s.findTenant(ctx, tx, ofExternal, id.Provider, id.Tenant)
 	if err != nil {
