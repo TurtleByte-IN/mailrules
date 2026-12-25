@@ -91,7 +91,7 @@ type folderJSON struct {
 // accountJSON shapes an account as v sees it.
 func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Account) accountJSON {
 	out := accountJSON{ID: a.ID, Label: a.Label, Preset: a.Preset, Host: a.Host, Port: a.Port, TLSMode: a.TLSMode,
-		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: a.LastError,
+		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: s.lastError(ctx, v, a),
 		LastEventAt: ts(a.LastEventAt), Capabilities: append([]string{}, a.Capabilities...), CreatedAt: a.CreatedAt,
 		Shared: a.Shared, Mine: a.UserID == v.UserID, CertFingerprint: a.CertFingerprint, OneClick: a.OAuth, Module: a.Module || a.OAuth}
 	for _, c := range a.Capabilities {
@@ -104,6 +104,24 @@ func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Accoun
 		out.LastMailAt = ts(at)
 	}
 	return out
+}
+
+// lastError is a's LastError as v reads it: only an Owner is told to subscribe, anyone else to ask one.
+// The role is read now, since an event stream outlives a change of it.
+func (s *server) lastError(ctx context.Context, v store.Viewer, a store.Account) string {
+	askOwner, ok := store.PlanEndedError(a)
+	if !ok {
+		return a.LastError
+	}
+	u, err := s.store.User(ctx, v.UserID)
+	if err != nil {
+		slog.WarnContext(ctx, "could not read who sees a mailbox's status; shown as stored", "account", a.ID, "error", err.Error())
+		return a.LastError
+	}
+	if u.Role != store.RoleOwner {
+		return askOwner
+	}
+	return a.LastError
 }
 
 func foldersJSON(folders []store.Folder) []folderJSON {

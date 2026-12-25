@@ -2587,7 +2587,7 @@ components:
         username: { type: string }
         watch_folder: { type: string }
         status: { $ref: '#/components/schemas/AccountStatus' }
-        last_error: { type: string, description: Why the status is what it is; empty when all is well }
+        last_error: { type: string, description: 'Why the status is what it is; empty when all is well. Once the plan ended and the mailbox''s secret was deleted it says what the reader can do: an Owner to subscribe, an Admin or Member to ask an Owner' }
         last_event_at: { type: [integer, 'null'], format: int64, description: 'When `status` last changed (the account went live, started reconnecting, failed, was paused). Not when mail last arrived: that is `last_mail_at`. null until the first status is reported' }
         last_mail_at: { type: [integer, 'null'], format: int64, description: 'When the newest email MailRules has seen in this account arrived (its received date); null when it has seen none' }
         capabilities: { type: array, items: { type: string }, description: What the server advertised at the last login }

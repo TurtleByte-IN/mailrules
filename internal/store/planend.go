@@ -11,11 +11,25 @@ import (
 
 // What a mailbox shows once the end-of-plan job deleted its secret (DeleteTenantSecrets). A
 // mailbox a module connected (oauth or module) shows planEndedOAuthMessage and
-// reconnect_needed instead of auth_failed.
+// reconnect_needed instead of auth_failed. These are what is stored, as an Owner reads it;
+// PlanEndedError gives everyone else theirs, so a change of either leaves the mailboxes that have it
+// stored with the old one: match that too then.
 const (
 	planEndedMessage      = "Your MailRules plan ended, so this mailbox's password was deleted. Subscribe on Plan and billing, then enter a new app password to sort again."
 	planEndedOAuthMessage = "Your MailRules plan ended, so this mailbox's sign-in was deleted. Subscribe on Plan and billing, then reconnect to sort again."
 )
+
+// PlanEndedError reports whether a's LastError is that its secret was deleted after the plan ended, and
+// is it as someone reads it who cannot buy a plan.
+func PlanEndedError(a Account) (askOwner string, ok bool) {
+	switch a.LastError {
+	case planEndedMessage:
+		return "Your MailRules plan ended, so this mailbox's password was deleted. Ask an Owner of your team to subscribe, then enter a new app password to sort again.", true
+	case planEndedOAuthMessage:
+		return "Your MailRules plan ended, so this mailbox's sign-in was deleted. Ask an Owner of your team to subscribe, then reconnect to sort again.", true
+	}
+	return "", false
+}
 
 // ErrPlanNotEnded is what the end-of-plan steps return, changing nothing, for a tenant whose
 // plan no longer ended when the caller saw it end: one bought again meanwhile, or one that

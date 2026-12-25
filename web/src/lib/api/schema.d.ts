@@ -2127,7 +2127,7 @@ export interface components {
             username: string;
             watch_folder: string;
             status: components["schemas"]["AccountStatus"];
-            /** @description Why the status is what it is; empty when all is well */
+            /** @description Why the status is what it is; empty when all is well. Once the plan ended and the mailbox's secret was deleted it says what the reader can do: an Owner to subscribe, an Admin or Member to ask an Owner */
             last_error: string;
             /**
              * Format: int64

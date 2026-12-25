@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
+	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -231,4 +232,73 @@ func TestBillingRefusalsByRole(t *testing.T) {
 			t.Errorf("%v: change = %d %s, want %s %q", c.err, r.status, r.raw, c.code, c.change)
 		}
 	}
+}
+
+// A mailbox whose secret went after the plan ended says so to each reader by the role they have now:
+// also one that stopped before this was told by role, whose stored text is an Owner's (MAI-403).
+func TestDeletedSecretStatusByRole(t *testing.T) {
+	w := newTeamWorld(t)
+	st, ctx := w.owner.st, t.Context()
+	w.mailboxes(t, 1, 2)
+	accounts, err := st.TenantAccounts(ctx, w.tenant)
+	if err != nil || len(accounts) != 2 {
+		t.Fatalf("accounts = %v, %v", accounts, err)
+	}
+	const password, signIn = "Your MailRules plan ended, so this mailbox's password was deleted. ", "Your MailRules plan ended, so this mailbox's sign-in was deleted. "
+	stored := []string{password + "Subscribe on Plan and billing, then enter a new app password to sort again.",
+		signIn + "Subscribe on Plan and billing, then reconnect to sort again."}
+	asks := []string{password + "Ask an Owner of your team to subscribe, then enter a new app password to sort again.",
+		signIn + "Ask an Owner of your team to subscribe, then reconnect to sort again."}
+	for i, a := range accounts {
+		if err := errors.Join(st.SetAccountShared(ctx, a.ID, true), st.SetAccountStatus(ctx, a.ID, "auth_failed", stored[i], w.owner.ck.t.Unix())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := func(who string, e *env, want []string) {
+		t.Helper()
+		for _, path := range []string{"/api/accounts", "/api/stats/summary"} {
+			got := e.call(http.MethodGet, path, "", http.StatusOK)
+			list, _ := got["items"].([]any)
+			if list == nil {
+				list = got["accounts"].([]any)
+			}
+			if len(list) != 2 {
+				t.Fatalf("%s: GET %s has %d mailboxes, want 2", who, path, len(list))
+			}
+			for i, a := range list {
+				if said := a.(map[string]any)["last_error"]; said != want[i] {
+					t.Errorf("%s: GET %s = %q, want %q", who, path, said, want[i])
+				}
+			}
+		}
+	}
+	reads("the owner", w.owner, stored)
+	reads("the admin", w.admin, asks)
+	reads("the member", w.member, asks)
+
+	// An event sent on a stream that was open before the role changed.
+	s := &server{store: st}
+	event := func(who string) string {
+		return s.eventData(ctx, store.Viewer{UserID: w.ids[who], TenantID: w.tenant}, events.Event{Data: store.Account{ID: accounts[0].ID, LastError: stored[0]}}).(accountJSON).LastError
+	}
+	if got := event("admin"); got != asks[0] {
+		t.Errorf("event to the admin = %q", got)
+	}
+	if err := st.SetRole(ctx, w.tenant, w.ids["owner"], w.ids["admin"], store.RoleOwner, w.owner.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	reads("the admin made an owner", w.admin, stored)
+	if got := event("admin"); got != stored[0] {
+		t.Errorf("event to the admin made an owner = %q", got)
+	}
+	if err := st.SetRole(ctx, w.tenant, w.ids["admin"], w.ids["owner"], store.RoleMember, w.owner.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	reads("the owner made a member", w.owner, asks)
+
+	// Any other error reads the same to all.
+	if err := st.SetAccountStatus(ctx, accounts[0].ID, "auth_failed", "login refused", w.owner.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	reads("the member, another error", w.member, []string{"login refused", asks[1]})
 }
