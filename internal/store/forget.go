@@ -54,6 +54,10 @@ type Forget struct {
 	// signing secrets of its notification destinations: the person is the tenant's only
 	// member.
 	Keys bool
+	// Billed is whether the tenant went with the person, its only member, and has a record of
+	// the billing module's (Plan.Record), also of a plan that has ended: what it pays for may
+	// still run there. False when the person was forgotten before.
+	Billed bool
 }
 
 // IdentityMailboxes lists the mailboxes ForgetIdentity would take the secrets of, as things
@@ -200,6 +204,12 @@ func (s *Store) forget(ctx context.Context, provider, subject string, now int64,
 		return Forget{}, fmt.Errorf("forget identity: list mailboxes: %w", err)
 	}
 	out.Keys = alone
+	if alone && !again {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) > 0 FROM plans WHERE tenant_id = ? AND record <> ''`, out.TenantID).
+			Scan(&out.Billed); err != nil {
+			return Forget{}, fmt.Errorf("forget identity: look for a billing record: %w", err)
+		}
+	}
 	if err := s.deleteSecrets(ctx, tx, out.TenantID, out.Accounts, out.Keys, forgottenMessage, forgottenOAuthMessage, now); err != nil {
 		return Forget{}, fmt.Errorf("forget identity: %w", err)
 	}

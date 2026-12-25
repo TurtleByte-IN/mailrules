@@ -316,6 +316,11 @@ func (s *server) forgetIdentity(ctx context.Context, provider, subject string,
 		slog.InfoContext(ctx, "forgot a deleted person", "user_id", f.UserID, "tenant_id", f.TenantID,
 			"mailbox_secrets_deleted", len(f.Accounts), "model_keys_deleted", f.Keys)
 	}
+	if f.Billed {
+		// Nothing ends its subscription yet (MAI-412), so a person must. The number is in the
+		// message: an error tracker tells nobody of a message it has already.
+		slog.ErrorContext(ctx, fmt.Sprintf("team %d was deleted and has a billing record; look whether its subscription still runs at the billing service, and cancel it there (what to do: MAI-412)", f.TenantID))
+	}
 	return nil
 }
 
