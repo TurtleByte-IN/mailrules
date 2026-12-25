@@ -570,6 +570,9 @@ func (s *server) ownerEmails(ctx context.Context, tenantID int64) ([]string, err
 }
 
 func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
+	if !s.managesPlan(w, r) {
+		return
+	}
 	var asked choiceAsked
 	if !readJSON(w, r, &asked) {
 		return
@@ -609,15 +612,27 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"checkout": json.RawMessage(checkout), "script": s.billing().Script})
 }
 
-// ownerNow reports whether v is an Owner of their team at this moment, not when the request came.
-func (s *server) ownerNow(ctx context.Context, v store.Viewer) (bool, error) {
-	members, err := s.store.Members(ctx, v.TenantID)
-	if err != nil {
-		return false, err
+// managesPlan reports whether whoever asks may manage the plan and billing at this moment, not when
+// the request came, and answers when they may not: they are no Owner any more, or they are leaving
+// the team, which has another Owner (MAI-459).
+func (s *server) managesPlan(w http.ResponseWriter, r *http.Request) bool {
+	v := viewer(r)
+	err := s.store.MayManagePlan(r.Context(), v.TenantID, v.UserID)
+	var role *store.RoleError
+	var leaving *store.PlanLeavingError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &role):
+		roleRequired(w, role.Need, toManagePlan)
+	case errors.As(err, &leaving) && leaving.Own:
+		writeError(w, http.StatusForbidden, "role_required", "Your account is being deleted, so you can't manage the plan and billing. Ask another Owner.", "")
+	case errors.As(err, &leaving):
+		writeError(w, http.StatusForbidden, "role_required", "You are being removed from this team, so you can't manage its plan and billing. Ask another Owner.", "")
+	default:
+		internalError(w, r, err)
 	}
-	return slices.ContainsFunc(members, func(m store.Member) bool {
-		return m.UserID == v.UserID && m.Role == store.RoleOwner
-	}), nil
+	return false
 }
 
 func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
@@ -633,12 +648,9 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
-	// The one before may have waited long for the billing service: whoever asked may be no Owner now.
-	if owner, err := s.ownerNow(ctx, viewer(r)); err != nil {
-		internalError(w, r, err)
-		return
-	} else if !owner {
-		roleRequired(w, store.RoleOwner, toManagePlan)
+	// The one before may have waited long for the billing service: whoever asked may be no Owner now,
+	// or be leaving.
+	if !s.managesPlan(w, r) {
 		return
 	}
 	// A plan that followed another by the clock is stored first: what is asked for is about it.
@@ -788,6 +800,9 @@ func (s *server) settleSeats(ctx context.Context, check store.SeatCheck) {
 }
 
 func (s *server) handlePlanPortal(w http.ResponseWriter, r *http.Request) {
+	if !s.managesPlan(w, r) {
+		return
+	}
 	p, ok := s.currentPlan(w, r)
 	if !ok {
 		return

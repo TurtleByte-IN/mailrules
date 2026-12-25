@@ -581,6 +581,10 @@ func TestPlanChangeByAFormerOwner(t *testing.T) {
 			_, err := w.owner.st.RemoveMember(t.Context(), testProvider, "user_o", w.owner.ck.t.Unix())
 			return err
 		}},
+		{"being removed", func(t *testing.T, w seatWorld) error {
+			_, err := w.owner.st.StartRemoval(t.Context(), w.tenant, w.ids["admin"], w.ids["owner"], w.owner.ck.t.Unix())
+			return err
+		}},
 		{"still an Owner", func(*testing.T, seatWorld) error { return nil }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -615,6 +619,91 @@ func TestPlanChangeByAFormerOwner(t *testing.T) {
 			}
 			if r.status != http.StatusForbidden || r.body.Error.Code != "role_required" || len(w.svc.asked) != 0 {
 				t.Errorf("change = %d %s, asked for %v; want 403 role_required and nothing", r.status, r.raw, w.svc.asked)
+			}
+		})
+	}
+}
+
+// An Owner who is leaving the team manages no plan while another Owner stays (MAI-459); the only one
+// who stays, and all of them when nobody does, manages it as before.
+func TestPlanOfALeavingOwner(t *testing.T) {
+	const (
+		removed  = "You are being removed from this team, so you can't manage its plan and billing. Ask another Owner."
+		deleting = "Your account is being deleted, so you can't manage the plan and billing. Ask another Owner."
+	)
+	for _, c := range []struct {
+		name  string
+		leave func(t *testing.T, w seatWorld, start func(by, who string) store.Leaving)
+		want  string // the refusal of the first Owner; "" = none
+	}{
+		{"removed", func(_ *testing.T, _ seatWorld, start func(by, who string) store.Leaving) { start("admin", "owner") }, removed},
+		{"deleting their account", func(_ *testing.T, _ seatWorld, start func(by, who string) store.Leaving) { start("owner", "owner") }, deleting},
+		{"both", func(_ *testing.T, _ seatWorld, start func(by, who string) store.Leaving) {
+			start("owner", "owner")
+			start("admin", "owner")
+		}, removed},
+		{"they stay after all", func(t *testing.T, w seatWorld, start func(by, who string) store.Leaving) {
+			if err := w.owner.st.StopLeaving(t.Context(), start("admin", "owner")); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		{"the other is leaving", func(_ *testing.T, _ seatWorld, start func(by, who string) store.Leaving) { start("owner", "admin") }, ""},
+		{"the other went meanwhile", func(t *testing.T, w seatWorld, start func(by, who string) store.Leaving) {
+			start("admin", "owner")
+			// The next Owner is made at once, so there is one to ask only until they step down.
+			if _, err := w.owner.db.ExecContext(t.Context(), `UPDATE users SET role = 'admin' WHERE id = ?`, w.ids["admin"]); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		{"a mark that cannot be read", func(t *testing.T, w seatWorld, start func(by, who string) store.Leaving) {
+			start("admin", "owner")
+			if _, err := w.owner.db.ExecContext(t.Context(), `INSERT INTO settings (tenant_id, key, value) VALUES (?, 'leaving.x', 'x')`, w.tenant); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newSeatWorld(t)
+			now := w.owner.ck.t.Unix()
+			if err := w.owner.st.SetRole(t.Context(), w.tenant, w.ids["owner"], w.ids["admin"], store.RoleOwner, now); err != nil {
+				t.Fatal(err)
+			}
+			c.leave(t, w, func(by, who string) store.Leaving {
+				t.Helper()
+				start := func() (store.Leaving, error) {
+					return w.owner.st.StartRemoval(t.Context(), w.tenant, w.ids[by], w.ids[who], now)
+				}
+				if by == who {
+					start = func() (store.Leaving, error) { return w.owner.st.StartLeaving(t.Context(), w.tenant, w.ids[who], now) }
+				}
+				l, err := start()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return l
+			})
+			for _, call := range []struct{ method, path, body string }{
+				{http.MethodPost, "/api/plan/checkout", `{"plan":"team","interval":"month","seats":3}`},
+				{http.MethodPost, "/api/plan/change", yearlyFor3},
+				{http.MethodPost, "/api/plan/change", `{"plan":"team","interval":"month","seats":4}`},
+				{http.MethodGet, "/api/plan/portal", ""},
+				{http.MethodPost, "/api/plan/company-sign-in", `{"add_on":true}`},
+			} {
+				r := w.owner.do(call.method, call.path, call.body)
+				if refused := r.status == http.StatusForbidden; refused != (c.want != "") || refused && (r.body.Error.Code != "role_required" || r.body.Error.Message != c.want) {
+					t.Errorf("%s %s = %d %s, want refused with %q", call.path, call.body, r.status, r.raw, c.want)
+				}
+			}
+			if asked := len(w.svc.asked) + len(w.fb.checkouts) + len(w.fb.addOns); (asked > 0) != (c.want == "") {
+				t.Errorf("the billing service was asked for %d things", asked)
+			}
+			if r := w.owner.do(http.MethodGet, "/api/plan", ""); r.status != http.StatusOK {
+				t.Errorf("seeing the plan = %d %s", r.status, r.raw)
+			}
+			if c.want != "" { // the one to ask
+				if r := w.admin.do(http.MethodPost, "/api/plan/change", yearlyFor3); r.status != http.StatusAccepted {
+					t.Errorf("the other Owner's change = %d %s", r.status, r.raw)
+				}
 			}
 		})
 	}

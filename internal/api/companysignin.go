@@ -217,6 +217,9 @@ func (s *server) handleCompanySignInPortal(w http.ResponseWriter, r *http.Reques
 // tenant's Team subscription or remove it (ext.Billing.CompanySignIn), and records that the
 // Owner asked. The add-on changes when the module reports it (Host.SetPlan).
 func (s *server) handlePlanCompanySignIn(w http.ResponseWriter, r *http.Request) {
+	if !s.managesPlan(w, r) {
+		return
+	}
 	var in struct {
 		AddOn *bool `json:"add_on"`
 	}
