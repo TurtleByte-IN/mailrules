@@ -128,6 +128,9 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 			return SignedIn{}, fmt.Errorf("sign in identity: update email: %w", err)
 		}
 		u.Email = id.Email
+		if err := unwarn(ctx, tx, tenantID); err != nil {
+			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
+		}
 		// A forgotten identity signing in again keeps its data: its removal is called off.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM forgotten WHERE user_id = ?`, u.ID); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: cancel removal: %w", err)
@@ -165,6 +168,9 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		role, how := RoleOwner, "made the team"
 		if !newTenant {
 			if role, how, err = s.joinRole(ctx, tx, tenantID, id, now, seats); err != nil {
+				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
+			}
+			if err := unwarn(ctx, tx, tenantID); err != nil {
 				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 			}
 		}

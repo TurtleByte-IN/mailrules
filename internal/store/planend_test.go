@@ -144,6 +144,9 @@ func TestDeleteTenantSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretsAt := end + EndedSecretsDays*day
+	if err := s.PlanWarned(ctx, team, end, 2, secretsAt-EndedNoticeDays*day); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name    string
 		tenant  int64
