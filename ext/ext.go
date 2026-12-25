@@ -1455,6 +1455,11 @@ var (
 	// ErrTenantMismatch is what Host.SignIn returns for a returning person who arrived
 	// under a different organisation than the one they signed up with. Nothing changed.
 	ErrTenantMismatch = store.ErrTenantMismatch
+	// ErrStillLeaving is what Host.SignIn returns instead of ErrTenantMismatch for a person
+	// who is being removed from their team, or is deleting their account, while the daemon
+	// does not know yet whether the sign-in service has let go of them. Trying again in a few
+	// minutes is the answer: SignInUnavailable says so. Nothing changed.
+	ErrStillLeaving = store.ErrStillLeaving
 	// ErrEmailInUse is what Host.SignIn returns when another user of the daemon already
 	// has the email. Nothing changed.
 	ErrEmailInUse = store.ErrEmailInUse
@@ -1474,7 +1479,8 @@ const ForgetDays = store.ForgetDays
 
 // The codes Host.SignInFailed sends the browser back to the sign-in screen with.
 const (
-	// SignInUnavailable: the sign-in service could not be reached.
+	// SignInUnavailable: the sign-in service could not be reached, or Host.SignIn returned
+	// ErrStillLeaving.
 	SignInUnavailable = "unavailable"
 	// SignInRefused: the service refused the sign-in (a bad or expired code, a state
 	// mismatch).
@@ -1545,9 +1551,10 @@ type Host interface {
 	// (Provider, Subject), or makes one in that tenant who has no password, sets the user's
 	// email to id.Email, and starts the browser's session as a password sign-in does. The
 	// person who makes a tenant is its owner; one who joins a tenant that exists gets the
-	// role of the invitation waiting for their email (Team), or joins as a member. It
-	// fails, changing nothing, with ErrTenantMismatch, ErrEmailInUse, ErrSeatLimit or
-	// ErrRemovedMember (answer those with SignInFailed and the matching code), or with an
+	// role of the invitation waiting for their email (Team), or joins as a member; when
+	// nobody is left in it who is an owner, one of its members is made one. It
+	// fails, changing nothing, with ErrTenantMismatch, ErrStillLeaving, ErrEmailInUse,
+	// ErrSeatLimit or ErrRemovedMember (answer those with SignInFailed and the matching code), or with an
 	// error of the database. Whoever signed in, it takes the visitor's source out of the
 	// browser, and when it made a user it tells the modules that ask (Module.SignedUp), which
 	// is the exact word on whether this sign-in made the user or the tenant.

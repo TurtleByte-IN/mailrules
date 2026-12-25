@@ -53,6 +53,8 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 						h.SignInFailed(w, r, ext.SignInSeatsFull)
 					case errors.Is(err, ext.ErrRemovedMember):
 						h.SignInFailed(w, r, ext.SignInRemoved)
+					case errors.Is(err, ext.ErrStillLeaving):
+						h.SignInFailed(w, r, ext.SignInUnavailable)
 					case errors.Is(err, ext.ErrTenantMismatch):
 						h.SignInFailed(w, r, ext.SignInTenantMismatch)
 					case err != nil:
