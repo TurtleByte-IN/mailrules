@@ -166,3 +166,28 @@ func TestPlanNoticeGoesWithThePerson(t *testing.T) {
 		t.Errorf("notices = %v, %v; want the teammate's alone", got, err)
 	}
 }
+
+// A warning about a plan that ended before says nothing of the one that ended since.
+func TestPlanNoticeIsOfOneEnd(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+	end := teamEnd(t, w)
+	if err := warnAll(s, team, end, 3, end+83*day); err != nil {
+		t.Fatal(err)
+	}
+	again := end + 100*day
+	for _, p := range []Plan{{Plan: PlanPersonal, Status: StatusActive}, {Plan: PlanEnded}} {
+		if _, _, err := s.SetPlan(ctx, team, p, again); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, again, again+EndedRemovalDays*day); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("removed after the second end = %v, want ErrNotWarned", err)
+	}
+	if err := warnAll(s, team, again, 3, again+83*day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, again, again+EndedRemovalDays*day); err != nil {
+		t.Errorf("once warned of it: %v", err)
+	}
+}
