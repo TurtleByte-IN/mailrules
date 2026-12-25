@@ -275,6 +275,222 @@ func TestPlanEndBackBeforeTheNextRun(t *testing.T) {
 	}
 }
 
+// mailsTo is how many emails went to addr.
+func (w *planWorld) mailsTo(addr string) (n int) {
+	for _, m := range w.sender.Sent() {
+		if m.To == addr {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *planWorld) forget(t *testing.T, sub string, at int64) {
+	t.Helper()
+	if _, err := w.st.ForgetIdentity(t.Context(), "workos", sub, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Whoever was away as the last warning went out and comes back is sent it, they alone, and has the
+// notice in full, though the teammate who had it before leaves. Leaving and coming back again after
+// that puts nothing off (MAI-453).
+func TestPlanEndBackAfterTheWarning(t *testing.T) {
+	w := newPlanWorld(t)
+	j := w.job(w.sender)
+	for _, d := range []float64{0, 23, 30} {
+		w.at(t, j, d)
+	}
+	w.forget(t, "user_owner", w.end+80*day)
+	w.at(t, j, 83)
+	before := len(w.sender.Sent())
+	w.comeBack(t, 84)
+	w.at(t, j, 84)
+	want := []string{"owner@example.com: MailRules will delete your data on " + date(w.end+91*day)}
+	if got := subjects(w.sender)[before:]; !slices.Equal(got, want) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+	// The owner had it now: away and back while the teammate is there.
+	w.forget(t, "user_owner", w.end+85*day)
+	w.comeBack(t, 86)
+	w.forget(t, "user_mate", w.end+87*day)
+	w.at(t, j, 90.9)
+	if n := len(w.sender.Sent()) - before; n != 1 || !w.teamExists(t) {
+		t.Fatalf("%d emails, team there %v; want no more emails and the team kept until day 91", n, w.teamExists(t))
+	}
+	w.at(t, j, 91)
+	if w.teamExists(t) {
+		t.Error("the deletion was put off again")
+	}
+}
+
+// hookSender runs hook before each email.
+type hookSender struct {
+	next mailer.Sender
+	hook func()
+}
+
+func (s hookSender) Send(ctx context.Context, m mailer.Message) error {
+	s.hook()
+	return s.next.Send(ctx, m)
+}
+
+// Someone who comes back while a warning is being sent to the others, or leaves just before the job
+// lists whom to send it to, is sent it, and nothing goes sooner than the notice it gives: neither the
+// passwords nor everything else (MAI-453, the two gaps its check found).
+func TestPlanEndComesAndGoesAsTheJobRuns(t *testing.T) {
+	for _, warned := range []int64{23, 83} {
+		for _, mateLeaves := range []bool{false, true} {
+			t.Run(fmt.Sprintf("back during the sending on day %d, the teammate leaves %v", warned, mateLeaves), func(t *testing.T) {
+				w := newPlanWorld(t)
+				armed := false
+				j := w.job(hookSender{w.sender, func() {
+					if armed {
+						armed = false
+						w.comeBack(t, warned)
+						if mateLeaves {
+							w.forget(t, "user_mate", w.end+warned*day)
+						}
+					}
+				}})
+				w.untilDay(t, j, warned)
+				w.forget(t, "user_owner", w.end+(warned-3)*day)
+				before := w.mailsTo("owner@example.com")
+				armed = true
+				w.at(t, j, float64(warned))
+				w.toldInTime(t, j, warned, warned, before)
+			})
+		}
+		t.Run(fmt.Sprintf("gone just before the list on day %d", warned), func(t *testing.T) {
+			w := newPlanWorld(t)
+			j := w.job(w.sender)
+			w.untilDay(t, j, warned)
+			before := w.mailsTo("owner@example.com")
+			stop, armed := j.Stop, true
+			j.Stop = func(id int64) {
+				if armed {
+					armed = false
+					w.forget(t, "user_owner", w.now.Unix()+1)
+				}
+				stop(id)
+			}
+			w.at(t, j, float64(warned))
+			w.comeBack(t, warned+1)
+			w.toldInTime(t, j, warned, warned+1, before)
+		})
+	}
+}
+
+// untilDay runs the job on the days of the schedule before day.
+func (w *planWorld) untilDay(t *testing.T, j PlanEnd, day int64) {
+	t.Helper()
+	for _, d := range []int64{0, 23, 30} {
+		if d < day {
+			w.at(t, j, float64(d))
+		}
+	}
+}
+
+// toldInTime checks that the owner, back on day back, gets one email more than before, and that what
+// the warning of day warned announces goes NoticeDays after it and not sooner.
+func (w *planWorld) toldInTime(t *testing.T, j PlanEnd, warned, back int64, before int) {
+	t.Helper()
+	kept := func() bool {
+		if warned == 83 {
+			return w.teamExists(t)
+		}
+		return !w.plan(t).SecretsDeleted
+	}
+	w.at(t, j, float64(back))
+	if n := w.mailsTo("owner@example.com") - before; n != 1 {
+		t.Errorf("%d emails to the owner, want the warning", n)
+	}
+	w.at(t, j, float64(back+NoticeDays)-0.1)
+	if !kept() {
+		t.Fatal("deleted within the owner's notice")
+	}
+	w.at(t, j, float64(back+NoticeDays))
+	if kept() {
+		t.Error("not deleted after the notice")
+	}
+}
+
+// An address that refuses a warning for the moment is tried again, though a teammate has it: the
+// deletion waits for them, and not for ever. One that takes no email is not tried again (MAI-453).
+func TestPlanEndOneAddressRefusesTheWarning(t *testing.T) {
+	const owner = "owner@example.com"
+	start := func(t *testing.T, err error) (w *planWorld, tries *int, bad PlanEnd) {
+		t.Helper()
+		w, tries = newPlanWorld(t), new(int)
+		for _, d := range []float64{0, 23, 30} {
+			w.at(t, w.job(w.sender), d)
+		}
+		bad = w.job(countFor{brokenFor{w.sender, owner, err}, owner, tries})
+		w.at(t, bad, 83)
+		return w, tries, bad
+	}
+	t.Run("taken on day 88", func(t *testing.T) {
+		w, tries, bad := start(t, nil)
+		w.at(t, bad, 83.02) // half an hour later
+		if *tries != 1 {
+			t.Errorf("tried %d times within the hour, want 1", *tries)
+		}
+		w.at(t, bad, 83.05)
+		if *tries != 2 {
+			t.Errorf("tried %d times after the hour, want 2", *tries)
+		}
+		before := w.mailsTo(owner)
+		w.at(t, w.job(w.sender), 88)
+		if w.mailsTo(owner) != before+1 || w.mailsTo("mate@example.com") != 3 {
+			t.Errorf("sent %q, want the owner's last and nothing twice", subjects(w.sender))
+		}
+		w.at(t, w.job(w.sender), 94.9)
+		if !w.teamExists(t) {
+			t.Fatal("removed within the owner's notice")
+		}
+		w.at(t, w.job(w.sender), 95)
+		if w.teamExists(t) {
+			t.Error("not removed after it")
+		}
+	})
+	t.Run("never taken", func(t *testing.T) {
+		w, _, bad := start(t, nil)
+		w.at(t, bad, 90+store.RefusedNoticeDays-0.1)
+		if !w.teamExists(t) {
+			t.Fatal("removed before the time given to the address")
+		}
+		w.at(t, bad, 90+store.RefusedNoticeDays)
+		if w.teamExists(t) {
+			t.Error("a full mailbox holds the deletion for ever")
+		}
+	})
+	t.Run("takes no email", func(t *testing.T) {
+		w, tries, bad := start(t, errNoSuchUser)
+		w.at(t, bad, 89.9)
+		if *tries != 1 || !w.teamExists(t) {
+			t.Fatalf("tried %d times, team there %v; want 1 and true", *tries, w.teamExists(t))
+		}
+		w.at(t, bad, 90)
+		if w.teamExists(t) {
+			t.Error("not removed on its day")
+		}
+	})
+}
+
+// countFor counts the emails tried to one address.
+type countFor struct {
+	mailer.Sender
+	addr string
+	n    *int
+}
+
+func (s countFor) Send(ctx context.Context, m mailer.Message) error {
+	if m.To == s.addr {
+		*s.n++
+	}
+	return s.Sender.Send(ctx, m)
+}
+
 // Passwords that went with the last sign-in are not announced again to whoever comes back, whether
 // they left in the trial or after it (MAI-389).
 func TestPlanEndPasswordsWentWithTheSignIn(t *testing.T) {

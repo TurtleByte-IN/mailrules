@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -106,12 +107,16 @@ func TestPlanWarned(t *testing.T) {
 		{"another end", end + 1, 3, end + 83*day, ErrPlanNotEnded, 2, end + 23*day},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if err := s.PlanWarned(ctx, team, c.endedAt, c.n, c.at); !errors.Is(err, c.err) {
+			if err := s.PlanWarned(ctx, team, c.endedAt, c.n, w.mate.ID, c.at); !errors.Is(err, c.err) {
 				t.Fatalf("PlanWarned = %v, want %v", err, c.err)
 			}
 			p, err := s.EndedPlan(ctx, team, c.at)
-			if err != nil || p.EndedAt != end || p.Warned != c.wantWarned || p.WarnedAt != c.wantAt {
-				t.Errorf("EndedPlan = %+v, %v; want warned %d at %d", p, err, c.wantWarned, c.wantAt)
+			if err != nil || p.EndedAt != end || p.Warned != c.wantWarned {
+				t.Errorf("EndedPlan = %+v, %v; want warned %d", p, err, c.wantWarned)
+			}
+			want := map[int64]PlanNotice{w.mate.ID: {End: end, Warning: c.wantWarned, At: c.wantAt}}
+			if got, err := s.PlanNotices(ctx, team, end); err != nil || !maps.Equal(got, want) {
+				t.Errorf("notices = %v, %v; want %v", got, err, want)
 			}
 		})
 	}
@@ -119,10 +124,10 @@ func TestPlanWarned(t *testing.T) {
 	if _, _, err := s.SetPlan(ctx, team, Plan{Plan: PlanPersonal, Status: StatusActive}, end+30*day); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PlanWarned(ctx, team, end, 3, end+83*day); !errors.Is(err, ErrPlanNotEnded) {
+	if err := s.PlanWarned(ctx, team, end, 3, w.mate.ID, end+83*day); !errors.Is(err, ErrPlanNotEnded) {
 		t.Errorf("warning a running plan: %v, want ErrPlanNotEnded", err)
 	}
-	if p, _ := s.EndedPlan(ctx, team, end+83*day); p.Warned != 0 || p.WarnedAt != 0 || p.Ended() {
+	if p, _ := s.EndedPlan(ctx, team, end+83*day); p.Warned != 0 || p.Ended() {
 		t.Errorf("after buying again = %+v", p)
 	}
 }
@@ -144,7 +149,7 @@ func TestDeleteTenantSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretsAt := end + EndedSecretsDays*day
-	if err := s.PlanWarned(ctx, team, end, 2, secretsAt-EndedNoticeDays*day); err != nil {
+	if err := warnAll(s, team, end, 2, secretsAt-EndedNoticeDays*day); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -261,7 +266,7 @@ func TestRemoveEndedTenant(t *testing.T) {
 	end := teamEnd(t, w)
 	team := w.leaver.TenantID
 	removeAt := end + EndedRemovalDays*day
-	if err := s.PlanWarned(ctx, team, end, 3, end+83*day); err != nil {
+	if err := warnAll(s, team, end, 3, end+83*day); err != nil {
 		t.Fatal(err)
 	}
 	others := map[int64]map[string]int{}
@@ -329,8 +334,8 @@ func TestPlanReaders(t *testing.T) {
 		owners []string
 	}{
 		// The forgotten leaver is neither written to nor named; who took over is.
-		{w.leaver.TenantID, []PlanReader{{"mate@example.com", true}}, []string{"mate@example.com"}},
-		{w.solo.TenantID, []PlanReader{{"solo@example.com", true}}, []string{"solo@example.com"}},
+		{w.leaver.TenantID, []PlanReader{{w.mate.ID, "mate@example.com", true}}, []string{"mate@example.com"}},
+		{w.solo.TenantID, []PlanReader{{w.solo.ID, "solo@example.com", true}}, []string{"solo@example.com"}},
 		{9999, nil, nil},
 	} {
 		if got, owners, err := s.PlanReaders(ctx, c.tenant); err != nil || !slices.Equal(got, c.want) || !slices.Equal(owners, c.owners) {
@@ -356,7 +361,7 @@ func TestPlanReadersOwnerLeaving(t *testing.T) {
 	if err := s.SetRole(ctx, tenant, ids[0], ids[1], RoleOwner, fNow); err != nil {
 		t.Fatal(err)
 	}
-	all := []PlanReader{{"ana@example.com", true}, {"bo@example.com", true}, {"cy@example.com", false}}
+	all := []PlanReader{{ids[0], "ana@example.com", true}, {ids[1], "bo@example.com", true}, {ids[2], "cy@example.com", false}}
 	check := func(when string, want ...string) {
 		t.Helper()
 		if got, owners, err := s.PlanReaders(ctx, tenant); err != nil || !slices.Equal(got, all) || !slices.Equal(owners, want) {
