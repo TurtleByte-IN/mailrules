@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1147,6 +1148,115 @@ func TestSeatsChosenOutliveALostAnswer(t *testing.T) {
 				t.Errorf("the check is still there: %v", err)
 			}
 		})
+	}
+}
+
+// With no freed seat waiting, more seats an Owner chose whose answer was lost outlive an invitation
+// that fails before anyone knows of them (MAI-438). The check that says so is gone whenever it is
+// known whether the choice was made.
+func TestSeatsChosenOutliveAFailedInvitation(t *testing.T) {
+	const month5 = `{"plan":"team","interval":"month","seats":5}`
+	fails := func(t *testing.T, w seatWorld) { // the invitation, not the seat worker after it
+		w.svc.set(func(s *seatService) { s.err = errLost })
+		if r := w.invite("d"); r.status != http.StatusServiceUnavailable {
+			t.Errorf("invitation = %d %s, want 503", r.status, r.raw)
+		}
+		w.svc.set(func(s *seatService) { s.err = nil })
+	}
+	waits := func(want bool) func(*testing.T, seatWorld) {
+		return func(t *testing.T, w seatWorld) {
+			t.Helper()
+			if _, err := w.owner.st.SeatCheck(t.Context(), w.tenant); errors.Is(err, store.ErrNotFound) == want {
+				t.Errorf("seat check: %v, want one waiting %t", err, want)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		made bool  // the choice, whose answer is lost
+		err  error // the clear refusal of it instead
+		then []func(*testing.T, seatWorld)
+		paid int
+	}{
+		{"made", true, nil, []func(*testing.T, seatWorld){waits(true), fails}, 5},
+		{"not made", false, nil, []func(*testing.T, seatWorld){waits(true), fails}, 3},
+		{"made, and the seat worker first", true, nil, []func(*testing.T, seatWorld){func(t *testing.T, w seatWorld) { w.seatWorker(t) }, waits(true), fails}, 5},
+		{"refused", false, ext.ErrPaymentDeclined, []func(*testing.T, seatWorld){waits(false), fails}, 3},
+		{"made, then a member leaves", true, nil, []func(*testing.T, seatWorld){func(_ *testing.T, w seatWorld) { w.remove("member") }}, 2},
+		{"made, then an invitation kept", true, nil, []func(*testing.T, seatWorld){func(t *testing.T, w seatWorld) {
+			if r := w.invite("d"); r.status != http.StatusCreated {
+				t.Errorf("invitation = %d %s", r.status, r.raw)
+			}
+		}, waits(false)}, 5},
+		{"made, and reported", true, nil, []func(*testing.T, seatWorld){func(t *testing.T, w seatWorld) { w.report(t); w.seatWorker(t) }, waits(false)}, 5},
+		{"made, and nothing for a day", true, nil, []func(*testing.T, seatWorld){func(t *testing.T, w seatWorld) {
+			asked := len(w.svc.asked)
+			w.owner.ck.t = w.owner.ck.t.Add(seatsHeldFor)
+			w.seatWorker(t)
+			if len(w.svc.asked) != asked {
+				t.Error("the billing service was asked, with nothing to ask")
+			}
+		}, waits(false)}, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newSeatWorld(t)
+			w.svc.set(func(s *seatService) {
+				if s.lost = c.made; !c.made {
+					s.err = cmp.Or(c.err, errLost)
+				}
+			})
+			if r := w.switchTo(month5); r.status == http.StatusAccepted {
+				t.Fatalf("5 seats = %d %s", r.status, r.raw)
+			}
+			w.svc.set(func(s *seatService) { s.lost, s.err = false, nil })
+			for _, then := range c.then {
+				then(t, w)
+			}
+			w.seatWorker(t)
+			waits(false)(t, w)
+			if _, paid := w.svc.stands(); paid != c.paid {
+				t.Errorf("%d seats paid for in the end, want %d", paid, c.paid)
+			}
+		})
+	}
+	// Answered, a choice leaves no check; a seat freed while it was made is given back.
+	t.Run("answered", func(t *testing.T) {
+		w := newSeatWorld(t)
+		if r := w.switchTo(month5); r.status != http.StatusAccepted {
+			t.Fatalf("5 seats = %d %s", r.status, r.raw)
+		}
+		waits(false)(t, w)
+		w.svc.set(func(s *seatService) { s.during = func(ext.PlanChange) { w.remove("member") } })
+		if r := w.switchTo(`{"plan":"team","interval":"month","seats":6}`); r.status != http.StatusAccepted {
+			t.Fatalf("6 seats = %d %s", r.status, r.raw)
+		}
+		w.seatWorker(t)
+		if _, paid := w.svc.stands(); paid != 2 {
+			t.Errorf("%d seats paid for, want 2: a seat was freed while the Owner chose 6", paid)
+		}
+	})
+}
+
+// A choice that could not be stored was never asked of the billing service, so nothing counts it as
+// asked for (MAI-407).
+func TestSeatsChosenNotStored(t *testing.T) {
+	w := newSeatWorld(t)
+	if _, err := w.owner.db.ExecContext(t.Context(), `ALTER TABLE seat_checks ADD COLUMN refuse INTEGER DEFAULT 1 CHECK (refuse = 0)`); err != nil {
+		t.Fatal(err)
+	}
+	asked := len(w.svc.asked)
+	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusInternalServerError {
+		t.Fatalf("5 seats that could not be stored = %d %s, want 500", r.status, r.raw)
+	}
+	if len(w.svc.asked) != asked {
+		t.Error("the billing service was asked for them")
+	}
+	p, err := w.owner.st.MailboxPlan(t.Context(), w.tenant, w.owner.ck.t.Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Asked) != 0 {
+		t.Errorf("asked for still: %+v", p.Asked)
 	}
 }
 
