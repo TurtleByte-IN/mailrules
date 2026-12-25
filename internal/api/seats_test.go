@@ -553,6 +553,178 @@ func TestJoiningAfterALostAnswer(t *testing.T) {
 	})
 }
 
+// The seat worker asks for a freed seat to be given back and the answer is lost, and someone joins
+// without an invitation before the subscription is reported (MAI-457): they are held to the seats asked
+// for, until it is known. A seat that was not asked about, or was clearly refused, is there to take.
+func TestJoiningAfterAFreedSeatsLostAnswer(t *testing.T) {
+	try := func(t *testing.T, w seatWorld, answer func(*seatService)) error {
+		t.Helper()
+		w.svc.set(answer)
+		err := lowerOnly(w.owner.st, w.modules, w.owner.turns)(t.Context(), w.tenant, w.owner.ck.t)
+		w.svc.set(func(s *seatService) { s.lost, s.err = false, nil })
+		return err
+	}
+	made := func(s *seatService) { s.lost = true }
+	notMade := func(s *seatService) { s.err = errLost }
+	for _, c := range []struct {
+		name string
+		do   func(t *testing.T, w seatWorld) // the freed seat waits to be given back
+		to   string
+	}{
+		{"not asked about yet", func(*testing.T, seatWorld) {}, "/"},
+		{"made", func(t *testing.T, w seatWorld) { _ = try(t, w, made) }, seatsFull},
+		{"not made", func(t *testing.T, w seatWorld) { _ = try(t, w, notMade) }, seatsFull},
+		{"made, and reported", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, made)
+			w.reportAt(t, w.owner.ck.t.Add(time.Minute))
+		}, seatsFull},
+		{"not made, and reported", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, notMade)
+			w.reportAt(t, w.owner.ck.t.Add(time.Minute))
+		}, "/"},
+		{"made, and a report from before", func(t *testing.T, w seatWorld) {
+			w.svc.set(func(s *seatService) {
+				s.during = func(ext.PlanChange) { w.reportAt(t, w.owner.ck.t.Add(-time.Second)) }
+			})
+			_ = try(t, w, made)
+		}, seatsFull},
+		{"not made, an hour later", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, notMade)
+			w.owner.ck.t = w.owner.ck.t.Add(store.AskedFor + time.Minute)
+		}, "/"},
+		{"made, and the next answer comes", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, made)
+			w.seatWorker(t)
+		}, seatsFull},
+		// The first may have been made: only an answer about the seats, or a report, says so.
+		{"made, and the next try refused", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, made)
+			_ = try(t, w, func(s *seatService) { s.err = ext.ErrPaymentDue })
+		}, seatsFull},
+		{"refused, a payment is due", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, func(s *seatService) { s.err = ext.ErrPaymentDue })
+		}, "/"},
+		{"refused, about to renew", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, func(s *seatService) { s.err = ext.ErrRenewing })
+		}, "/"},
+		{"refused, cancelled", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, func(s *seatService) { s.err = ext.ErrCancellationScheduled })
+		}, "/"},
+		// An invitation asks the billing service, which has the seat bought again.
+		{"made, and a seat bought since", func(t *testing.T, w seatWorld) {
+			_ = try(t, w, made)
+			if r := w.invite("third"); r.status != http.StatusCreated {
+				t.Fatalf("invitation = %d %s", r.status, r.raw)
+			}
+			w.owner.call(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(w.invitation(t, "third"), 10), "", http.StatusNoContent)
+		}, "/"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newSeatWorld(t)
+			w.remove("member") // two people on 3 seats
+			c.do(t, w)
+			if to := w.join("new"); to != c.to {
+				t.Errorf("joining led to %q, want %q", to, c.to)
+			}
+			w.covered(t)
+		})
+	}
+	// Someone who joins while the answer is on its way waits for it, and finds it lost.
+	t.Run("beside it", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		var to string
+		wait := w.beside(func() { to = w.join("new") })
+		if err := try(t, w, made); !errors.Is(err, errLost) {
+			t.Fatalf("the seat worker = %v, want the answer lost", err)
+		}
+		wait()
+		if to != seatsFull {
+			t.Errorf("joining led to %q, want %q", to, seatsFull)
+		}
+		w.covered(t)
+	})
+	// The worker waited for its turn while a change was made: the report of that change is older than
+	// what the worker asks for after it, and settles nothing of it.
+	t.Run("after a long wait for the turn", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		end, err := w.owner.turns.take(t.Context(), w.tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.svc.set(made)
+		ctx := &toldDone{Context: t.Context(), asked: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() {
+			done <- lowerOnly(w.owner.st, w.modules, w.owner.turns)(ctx, w.tenant, w.owner.ck.t)
+		}()
+		<-ctx.asked // it waits
+		time.Sleep(10 * time.Millisecond)
+		end()
+		if err := <-done; !errors.Is(err, errLost) {
+			t.Fatalf("the seat worker = %v, want the answer lost", err)
+		}
+		w.svc.set(func(s *seatService) { s.seats, s.lost = 3, false }) // as it was then
+		w.reportAt(t, w.owner.ck.t.Add(5*time.Millisecond))
+		w.svc.set(func(s *seatService) { s.seats = 2 })
+		if to := w.join("new"); to != seatsFull {
+			t.Errorf("joining led to %q, want %q", to, seatsFull)
+		}
+		w.covered(t)
+	})
+}
+
+// toldDone tells when it is first asked for what ends it: whoever does waits from then on.
+type toldDone struct {
+	context.Context
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (c *toldDone) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.asked) })
+	return c.Context.Done()
+}
+
+// It is written down that a freed seat is asked to be given back before the billing service is asked,
+// for a daemon that stops before the answer; if it cannot be, the service is not asked.
+func TestFreedSeatIsWrittenDownFirst(t *testing.T) {
+	asked := func(t *testing.T, w seatWorld) []store.PlanAsked {
+		t.Helper()
+		p, err := w.owner.st.MailboxPlan(t.Context(), w.tenant, w.owner.ck.t.Unix())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Asked
+	}
+	t.Run("written first, and settled by the answer", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		var during []store.PlanAsked
+		w.svc.set(func(s *seatService) { s.during = func(ext.PlanChange) { during = asked(t, w) } })
+		w.seatWorker(t)
+		if len(during) != 1 || during[0].Seats != 2 || during[0].Plan != store.PlanTeam || !during[0].Freed || during[0].Agreed {
+			t.Errorf("asked for while the billing service is asked: %+v, want the 2 seats", during)
+		}
+		if after := asked(t, w); len(after) != 0 {
+			t.Errorf("asked for once it answered: %+v, want none", after)
+		}
+	})
+	t.Run("not written", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		if _, err := w.owner.db.ExecContext(t.Context(), `ALTER TABLE plans ADD COLUMN refuse INTEGER DEFAULT 0 CHECK (refuse = 1 OR asked = '')`); err != nil {
+			t.Fatal(err)
+		}
+		before := len(w.svc.asked)
+		w.tryLower(t)
+		if len(w.svc.asked) != before {
+			t.Error("the billing service was asked")
+		}
+	})
+}
+
 // onRead does before once, when the body is first read.
 type onRead struct {
 	io.ReadCloser

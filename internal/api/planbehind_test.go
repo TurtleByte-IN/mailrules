@@ -392,6 +392,8 @@ func TestMailboxesOf(t *testing.T) {
 	ended := on(store.PlanEnded, 0)
 	ended.EndedAt = 1
 	small := []store.PlanAsked{{Plan: store.PlanPersonal}}
+	due := on(store.PlanTeam, 5)
+	due.Status = store.StatusPastDue
 	for _, c := range []struct {
 		name string
 		p    store.MailboxPlan
@@ -400,6 +402,8 @@ func TestMailboxesOf(t *testing.T) {
 		{"a freed seat", store.MailboxPlan{PlanState: on(store.PlanTeam, 5), SeatFreed: true, SeatsUsed: 3}, 6},
 		{"the least number of seats", store.MailboxPlan{PlanState: on(store.PlanTeam, 3), SeatFreed: true, SeatsUsed: 1}, 4},
 		{"more people than the plan sells seats", store.MailboxPlan{PlanState: on(store.PlanTeam, 9), SeatFreed: true, SeatsUsed: 7}, 18},
+		{"a freed seat asked to be given back, which stays", store.MailboxPlan{PlanState: due, SeatFreed: true, SeatsUsed: 3,
+			Asked: []store.PlanAsked{{Plan: store.PlanTeam, Seats: 3, Freed: true}}}, 10},
 		{"an ended plan, whatever was asked for", store.MailboxPlan{PlanState: ended, Asked: small}, 4},
 		{"no limit", store.MailboxPlan{PlanState: on(store.PlanPro, 0)}, store.NoLimit},
 		{"no limit, on the way to one", store.MailboxPlan{PlanState: on(store.PlanPro, 0), Asked: small}, 3},
