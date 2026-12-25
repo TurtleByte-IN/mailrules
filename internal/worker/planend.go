@@ -32,7 +32,7 @@ const (
 // tenant but the self-host one whose plan has ended (store.TenantPlan) it keeps its
 // mailboxes stopped, emails its members the three warnings (an owner is told to subscribe,
 // everyone else whom to ask), deletes its mailbox passwords and tokens and its model keys after store.EndedSecretsDays, and removes the tenant after
-// store.EndedRemovalDays. Each step is recorded on the tenant's plan, so it is taken once,
+// store.EndedRemovalDays. Each step is recorded, so it is taken once,
 // across ticks and restarts; a plan bought again clears them, and stops the schedule. One that
 // another plan followed (store.WithNextPlan) has not ended: the job stores the plan it is on now.
 // Before that, it emails the owners of a tenant still in its trial, once,
@@ -41,19 +41,23 @@ const (
 // A warning missed (the daemon was down) is sent late only while no later one is due:
 // only the latest due warning goes, so a tenant first seen 25 days after its end gets
 // warning 2, not 1 then 2. And a deletion never comes sooner than NoticeDays after the
-// warning that announces it was sent (warning 2 for the secrets, 3 for the removal; 3
-// announces both when 2 was skipped): a tenant first seen late is warned first, and its
-// deletions wait the notice the warning gives. The dates each warning states are the ones
-// the job will keep to.
+// warning that announces it reached everyone who is in the team as it is made (warning 2 for the
+// secrets, 3 for the removal; 3 announces both when 2 was skipped), which the store looks at in the
+// deletion's own transaction (store.PlanNotice). So a tenant first seen late is warned first, and so
+// is whoever comes to the team later, or back to it, without having had the warning: they alone are
+// sent it, and the deletions wait the notice it gives. Nothing goes before the date any of the
+// warnings states.
+//
+// A member whose address refuses a warning for the moment is sent it again, every refusedEvery once
+// a teammate has it; the deletions wait for them until store.RefusedNoticeDays past the planned day.
+// One whose address clearly takes no email holds up nothing once a teammate has it.
 //
 // A tenant with nobody left to tell (every member deleted their sign-in, store.PlanReaders)
 // is no failure, and this job does nothing more to it: nothing is sent and nothing deleted.
 // Its passwords and keys went with the last sign-in, and the rest goes store.ForgetDays after
 // it (Removal), because until then whoever signs in again gets everything back. When one does,
-// the latest warning due goes to them, though it was sent before, and the deletions wait its
-// notice (store.Store.SignIn takes the earlier warnings back). The same goes for whoever comes to a
-// team that has members without having had its latest warning, away as it was sent or new: everyone
-// there is sent it again.
+// the latest warning due goes to them, though they had it before, and the deletions wait its
+// notice.
 //
 // A tenant with members none of whose addresses can take an email is different: they were
 // never warned, so nothing of theirs is deleted. That is reported once (unreachable), and the
@@ -111,8 +115,8 @@ func (j PlanEnd) Once(ctx context.Context) (steps int, err error) {
 }
 
 // tenant takes one tenant's steps due by now. A plan bought again meanwhile
-// (store.ErrPlanNotEnded), or its last member gone (store.ErrNobodyLeft), or back
-// without having had the warning (store.ErrNotWarned), ends it, with nothing more done.
+// (store.ErrPlanNotEnded), or its last member gone (store.ErrNobodyLeft), or a member
+// without their notice in full (store.ErrNotWarned), ends it, with nothing more done.
 func (j PlanEnd) tenant(ctx context.Context, tenantID int64, now time.Time) (int, error) {
 	n, err := j.steps(ctx, tenantID, now)
 	if errors.Is(err, store.ErrPlanNotEnded) || errors.Is(err, store.ErrNobodyLeft) || errors.Is(err, store.ErrNotWarned) || errors.Is(err, store.ErrNotFound) {
@@ -156,18 +160,16 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 	if due == 2 && p.SecretsDeleted {
 		due = 1 // what warning 2 announces is done already
 	}
-	if p.Warned < due {
-		ok, err := j.warn(ctx, tenantID, to, owners, p.PlanState, due, now)
-		if err != nil || !ok {
+	if due > 1 || p.Warned == 0 { // warning 1 announces no deletion soon: whoever comes later gets the next
+		told, sent, err := j.warn(ctx, tenantID, to, owners, p.PlanState, due)
+		if sent {
+			steps++
+		}
+		if err != nil || !told {
 			return steps, err // no deletion either: one waits for the warning
 		}
-		if err := j.Store.PlanWarned(ctx, tenantID, p.EndedAt, due, at); err != nil {
-			return steps, err
-		}
-		p.Warned, p.WarnedAt = due, at
-		steps++
 	}
-	if !p.SecretsDeleted && at >= secretsAt(p.EndedAt) && p.Warned >= 2 && at >= p.WarnedAt+NoticeDays*day {
+	if !p.SecretsDeleted && at >= secretsAt(p.EndedAt) {
 		if err := j.stopAll(ctx, tenantID); err != nil {
 			return steps, err
 		}
@@ -184,7 +186,7 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		slog.InfoContext(ctx, "deleted the secrets of a tenant whose plan ended", "tenant_id", tenantID, "mailboxes", len(ids))
 		steps++
 	}
-	if at >= removeAt(p.EndedAt) && p.Warned >= 3 && at >= p.WarnedAt+NoticeDays*day {
+	if at >= removeAt(p.EndedAt) {
 		if err := j.stopAll(ctx, tenantID); err != nil {
 			return steps, err
 		}
@@ -241,35 +243,64 @@ func dueWarning(endedAt, now int64) int {
 	return 0
 }
 
-// warn sends warning n to to, the tenant's members (at least one), naming owners to those who
-// cannot buy a plan themselves, and reports whether at least one got it, which is when it counts as given. When none of their addresses can take
-// it, that is reported once (unreachable) and is no error. When nobody got it for any other
-// reason (no mail server, a send that failed), it returns an error. Either way the warning is
-// tried again next tick and the schedule waits: no deletion comes before a delivered warning.
-func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []store.PlanReader, owners []string, p store.PlanState, n int, now time.Time) (bool, error) {
-	if j.Sender == nil {
-		return false, fmt.Errorf("send end-of-plan warning %d: no mail server is set (MAILRULES_SMTP_*)", n)
+// refusedEvery is how often a warning is sent again to a member whose address refused it for the
+// moment, once a teammate has it. Until one has, it is tried again every tick.
+const refusedEvery = time.Hour
+
+// warn sends warning n to those of to, the tenant's members (at least one), that it has not reached,
+// naming owners to those who cannot buy a plan themselves, and records what came of each
+// (store.PlanWarned, store.PlanWarningRefused). told is whether it has reached one of them, now or
+// before; sent, whether now. While it has reached none of them the schedule waits, and it is tried
+// again next tick: when none of their addresses can take it, that is reported once (unreachable) and
+// is no error; when nobody got it for any other reason (no mail server, a send that failed), it is.
+func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []store.PlanReader, owners []string, p store.PlanState, n int) (told, sent bool, err error) {
+	notices, err := j.Store.PlanNotices(ctx, tenantID, p.EndedAt)
+	if err != nil {
+		return false, false, err
+	}
+	for _, r := range to {
+		told = told || notices[r.ID].Warning >= n
 	}
 	var got, unusable int
 	var errs []error
 	for _, r := range to {
-		msg, err := warning(p, n, now, j.PublicURL, r.Owner, owners)
+		had := notices[r.ID]
+		if had.Warning >= n || told && had.Refused >= n && (had.Lasting || j.now().Unix() < had.Tried+int64(refusedEvery/time.Second)) {
+			continue
+		}
+		if j.Sender == nil {
+			return told, false, fmt.Errorf("send end-of-plan warning %d: no mail server is set (MAILRULES_SMTP_*)", n)
+		}
+		msg, err := warning(p, n, j.now(), j.PublicURL, r.Owner, owners)
 		if err != nil {
-			return false, err
+			return told, got > 0, err
 		}
 		g, u, e := j.sendAll(ctx, []string{r.Email}, msg)
+		if ctx.Err() != nil && g == 0 {
+			return told, got > 0, ctx.Err() // stopping says nothing of the address
+		}
 		got, unusable, errs = got+g, unusable+u, append(errs, e...)
+		if g > 0 {
+			err = j.Store.PlanWarned(ctx, tenantID, p.EndedAt, n, r.ID, j.now().Unix())
+		} else {
+			err = j.Store.PlanWarningRefused(ctx, tenantID, p.EndedAt, n, r.ID, r.Email, u > 0, j.now().Unix())
+		}
+		if err != nil {
+			return told, got > 0, err
+		}
 	}
+	told = told || got > 0
 	switch {
-	case got > 0:
-		// Some got it: the rest are not sent the same warning again and again.
+	case told && got+unusable+len(errs) > 0:
 		slog.InfoContext(ctx, "sent an end-of-plan warning", "tenant_id", tenantID, "warning", n, "members", got,
 			"unusable_addresses", unusable, "failed", len(errs))
-		return true, nil
+	case told:
 	case len(errs) > 0:
-		return false, fmt.Errorf("send end-of-plan warning %d: %w", n, errors.Join(errs...))
+		return false, false, fmt.Errorf("send end-of-plan warning %d: %w", n, errors.Join(errs...))
+	default:
+		return false, false, j.unreachable(ctx, tenantID, p.EndedAt)
 	}
-	return false, j.unreachable(ctx, tenantID, p.EndedAt)
+	return told, got > 0, nil
 }
 
 // sendAll sends msg to each address, and returns how many got it, how many addresses cannot

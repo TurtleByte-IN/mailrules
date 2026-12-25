@@ -14,7 +14,7 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
 	end := teamEnd(t, w)
 	now := end + EndedRemovalDays*day
-	if err := s.PlanWarned(ctx, team, end, 3, now-EndedNoticeDays*day); err != nil {
+	if err := warnAll(s, team, end, 3, now-EndedNoticeDays*day); err != nil {
 		t.Fatal(err)
 	}
 	for _, sub := range []string{"user_mate", "user_leaver"} {
@@ -41,7 +41,7 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	if _, err := s.RemoveEndedTenant(ctx, team, end, now); !errors.Is(err, ErrNotWarned) {
 		t.Errorf("RemoveEndedTenant with a member back = %v, want ErrNotWarned", err)
 	}
-	if err := s.PlanWarned(ctx, team, end, 3, now); err != nil {
+	if err := warnAll(s, team, end, 3, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RemoveEndedTenant(ctx, team, end, now+EndedNoticeDays*day-1); !errors.Is(err, ErrNotWarned) {
@@ -49,49 +49,6 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	}
 	if _, err := s.RemoveEndedTenant(ctx, team, end, now+EndedNoticeDays*day); err != nil {
 		t.Errorf("after the notice: %v", err)
-	}
-}
-
-// The warnings are taken back for whoever comes to a team with nobody left, and for whoever comes to
-// the others without having had the latest: they were away as it was sent, or are new (MAI-453).
-// Someone who had it changes nothing, however often they leave and come back.
-func TestSignInTakesWarningsBack(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		left   []string
-		after  int64 // seconds from the warning to their leaving
-		sub    string
-		warned int
-	}{
-		{"the last one comes back", []string{"user_leaver", "user_mate"}, day, "user_mate", 1},
-		{"a new person joins with nobody left", []string{"user_leaver", "user_mate"}, day, "user_new", 1},
-		{"one who had it comes back to the others", []string{"user_leaver"}, 1, "user_leaver", 3},
-		{"one away as it was sent comes back to the others", []string{"user_leaver"}, -day, "user_leaver", 1},
-		{"one who left at that moment comes back", []string{"user_leaver"}, 0, "user_leaver", 1},
-		{"a member signs in while another is away", []string{"user_leaver"}, -day, "user_mate", 3},
-		{"a member signs in", nil, 0, "user_mate", 3},
-		{"a new person joins the others", nil, 0, "user_new", 1},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			w := forgetWorld(t)
-			s, ctx, team := w.s, t.Context(), w.leaver.TenantID
-			end := teamEnd(t, w)
-			at := end + 85*day
-			if err := s.PlanWarned(ctx, team, end, 3, at-day); err != nil {
-				t.Fatal(err)
-			}
-			for _, sub := range c.left {
-				if _, err := s.ForgetIdentity(ctx, "workos", sub, at-day+c.after); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := s.SignInIdentity(ctx, identity(c.sub, c.sub+"@example.com", "org_team"), at, nil); err != nil {
-				t.Fatal(err)
-			}
-			if p, err := s.EndedPlan(ctx, team, at); err != nil || p.Warned != c.warned {
-				t.Errorf("warned = %d, %v; want %d", p.Warned, err, c.warned)
-			}
-		})
 	}
 }
 
@@ -151,7 +108,7 @@ func TestReportUnreachableRemovedTenant(t *testing.T) {
 	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
 	end := teamEnd(t, w)
 	now := end + EndedRemovalDays*day
-	if err := s.PlanWarned(ctx, team, end, 3, now-EndedNoticeDays*day); err != nil {
+	if err := warnAll(s, team, end, 3, now-EndedNoticeDays*day); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RemoveEndedTenant(ctx, team, end, now); err != nil {
@@ -230,7 +187,7 @@ func TestReportUnreachable(t *testing.T) {
 	}{
 		{nil, end, 1},
 		{nil, end, 0},
-		{func() error { return s.PlanWarned(ctx, team, end, 1, end) }, end, 1},
+		{func() error { return warnAll(s, team, end, 1, end) }, end, 1},
 		{nil, end, 0},
 		{func() error { return s.TrialReminded(ctx, team, end) }, end, 1},
 		{nil, end + day, 1},

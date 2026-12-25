@@ -878,14 +878,29 @@ func TestEndedTeamLetsNobodyJoinTheOthers(t *testing.T) {
 	warn := func(at int64) {
 		t.Helper()
 		e.ck.t = time.Unix(at, 0)
-		if err := st.PlanWarned(ctx, w.tenant, end, 3, at); err != nil {
+		to, _, err := st.PlanReaders(ctx, w.tenant)
+		if err != nil {
 			t.Fatal(err)
 		}
+		for _, r := range to {
+			if err := st.PlanWarned(ctx, w.tenant, end, 3, r.ID, at); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	warned := func(want int, when string) {
+	// warned checks whether everyone in the team was warned, so that the deletion waits for nobody.
+	warned := func(want bool, when string) {
 		t.Helper()
-		if p, err := st.EndedPlan(ctx, w.tenant, e.ck.t.Unix()); err != nil || p.Warned != want {
-			t.Errorf("%s: warned = %d, %v; want %d", when, p.Warned, err, want)
+		to, _, err := st.PlanReaders(ctx, w.tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		had, err := st.PlanNotices(ctx, w.tenant, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if all := !slices.ContainsFunc(to, func(r store.PlanReader) bool { return had[r.ID].Warning < 3 }); all != want {
+			t.Errorf("%s: everyone was warned: %v, want %v", when, all, want)
 		}
 	}
 	forget := func(sub string) {
@@ -899,7 +914,7 @@ func TestEndedTeamLetsNobodyJoinTheOthers(t *testing.T) {
 		if loc := e.browser().teamSignIn(sub, sub+"@team.test"); loc != "/?signin_error=seats_full" {
 			t.Errorf("%s joining the others was sent to %q, want seats_full", sub, loc)
 		}
-		warned(3, sub+" refused")
+		warned(true, sub+" refused")
 	}
 
 	warn(end + 83*day)
@@ -913,7 +928,7 @@ func TestEndedTeamLetsNobodyJoinTheOthers(t *testing.T) {
 		if loc := e.browser().teamSignIn(sub, sub+"@team.test"); loc != "/" {
 			t.Fatalf("%s joining an empty team was sent to %q", sub, loc)
 		}
-		warned(1, sub+" joined")
+		warned(false, sub+" joined")
 		warn(end + int64(84+i)*day)
 		refused("new")
 		forget(sub)
