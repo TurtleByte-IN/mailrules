@@ -533,6 +533,40 @@ func TestSeatWorkerStuckOnOneTeam(t *testing.T) {
 	<-ended
 }
 
+// A check that ends while a look begins is not started again (MAI-454).
+func TestSeatWorkerStartsAnEndedCheckOnce(t *testing.T) {
+	ctx := t.Context()
+	st, _ := storetest.New(t)
+	seatTeams(t, st, 1, false)
+	waiting, err := st.WaitingSeatChecks(ctx, 1, 1)
+	if err != nil || len(waiting) != 1 {
+		t.Fatalf("waiting = %v, %v", waiting, err)
+	}
+	c := waiting[0]
+	var started atomic.Int32
+	w := &seatWorker{store: st, lower: func(context.Context, int64, time.Time, func(store.SeatCheck, error) error) error {
+		started.Add(1)
+		return nil
+	}}
+	// The check runs, and the look waits for the lock that its end takes.
+	w.busy = map[int64]bool{c.TenantID: true}
+	w.mu.Lock()
+	looked := make(chan error, 1)
+	go func() { looked <- w.once(ctx) }()
+	time.Sleep(200 * time.Millisecond)
+	if err := st.SeatCheckDone(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	delete(w.busy, c.TenantID)
+	w.mu.Unlock()
+	if err := <-looked; err != nil {
+		t.Fatal(err)
+	}
+	if n := started.Load(); n != 0 {
+		t.Errorf("the ended check was started %d times more", n)
+	}
+}
+
 // doneOnce settles the tenant's check as handled.
 func doneOnce(ctx context.Context, st *store.Store, tenant int64, settle func(store.SeatCheck, error) error) error {
 	c, err := st.SeatCheck(ctx, tenant)
