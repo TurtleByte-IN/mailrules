@@ -477,6 +477,61 @@ func TestPlanEndOneAddressRefusesTheWarning(t *testing.T) {
 	})
 }
 
+// refuses takes no email to addrs for the moment.
+type refuses struct {
+	mailer.Sender
+	addrs []string
+}
+
+func (s refuses) Send(ctx context.Context, m mailer.Message) error {
+	if slices.Contains(s.addrs, m.To) {
+		return errors.New("connection refused for " + m.To)
+	}
+	return s.Sender.Send(ctx, m)
+}
+
+// A warning that members do not get for days is reported as the deletion begins to wait for them, 14
+// days before it goes on without them: once for the team, and naming nobody (MAI-453).
+func TestPlanEndReportsAWarningThatDoesNotArrive(t *testing.T) {
+	const says = "an end-of-plan warning has not reached a member"
+	for _, delivered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delivered in time %v", delivered), func(t *testing.T) {
+			w := newPlanWorld(t)
+			for _, d := range []float64{0, 23, 30} {
+				w.at(t, w.job(w.sender), d)
+			}
+			log := captureLog(t)
+			bad := w.job(refuses{w.sender, []string{"owner@example.com", "third@example.com"}})
+			w.at(t, bad, 83)
+			if _, err := w.st.SignInIdentity(t.Context(), store.Identity{Provider: "workos", Subject: "user_third",
+				Email: "third@example.com", Tenant: "org_team"}, w.end+84*day, nil); err != nil {
+				t.Fatal(err)
+			}
+			for d := 84.0; d < 90; d += 0.5 {
+				w.at(t, bad, d)
+			}
+			if strings.Contains(log.String(), says) {
+				t.Fatalf("reported before the planned day: %s", log)
+			}
+			if delivered {
+				w.at(t, w.job(w.sender), 89.9)
+			}
+			for d := 90.0; d <= 104; d += 0.5 {
+				w.at(t, bad, d)
+				if n := strings.Count(log.String(), says); (n == 1) == delivered || n > 1 {
+					t.Fatalf("day %v: reported %d times, delivered %v: %s", d, n, delivered, log)
+				}
+			}
+			for line := range strings.Lines(log.String()) {
+				if strings.Contains(line, says) && (!strings.Contains(line, "level=ERROR") || strings.Contains(line, "example.com") ||
+					!strings.Contains(line, "waits_until="+time.Unix(w.end+104*day, 0).UTC().Format(time.DateOnly))) {
+					t.Errorf("reported as %s", line)
+				}
+			}
+		})
+	}
+}
+
 // countFor counts the emails tried to one address.
 type countFor struct {
 	mailer.Sender

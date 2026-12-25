@@ -253,13 +253,20 @@ const refusedEvery = time.Hour
 // before; sent, whether now. While it has reached none of them the schedule waits, and it is tried
 // again next tick: when none of their addresses can take it, that is reported once (unreachable) and
 // is no error; when nobody got it for any other reason (no mail server, a send that failed), it is.
+// An address that has refused it for NoticeDays is logged as an error, once for the tenant and the
+// warning: from then the deletion waits store.RefusedNoticeDays, then goes on without that member.
 func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []store.PlanReader, owners []string, p store.PlanState, n int) (told, sent bool, err error) {
 	notices, err := j.Store.PlanNotices(ctx, tenantID, p.EndedAt)
 	if err != nil {
 		return false, false, err
 	}
+	overdue := func(h store.PlanNotice, at int64) bool {
+		return h.Refused >= n && !h.Lasting && at >= h.Since+NoticeDays*day
+	}
+	reported := false
 	for _, r := range to {
 		told = told || notices[r.ID].Warning >= n
+		reported = reported || overdue(notices[r.ID], notices[r.ID].Tried)
 	}
 	var got, unusable int
 	var errs []error
@@ -287,6 +294,11 @@ func (j PlanEnd) warn(ctx context.Context, tenantID int64, to []store.PlanReader
 		}
 		if err != nil {
 			return told, got > 0, err
+		}
+		if g == 0 && u == 0 && !reported && overdue(had, j.now().Unix()) {
+			reported = true
+			slog.ErrorContext(ctx, "an end-of-plan warning has not reached a member for days: their data will be deleted without it unless the mail server delivers it in time",
+				"tenant_id", tenantID, "warning", n, "waits_until", time.Unix(had.Since+(NoticeDays+store.RefusedNoticeDays)*day, 0).UTC().Format(time.DateOnly))
 		}
 	}
 	told = told || got > 0
