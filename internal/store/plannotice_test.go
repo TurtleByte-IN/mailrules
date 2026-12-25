@@ -1,0 +1,193 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+// warnAll records that warning n reached everyone in the tenant at at.
+func warnAll(s *Store, tenant, end int64, n int, at int64) error {
+	to, _, err := s.PlanReaders(context.Background(), tenant)
+	for _, r := range to {
+		err = errors.Join(err, s.PlanWarned(context.Background(), tenant, end, n, r.ID, at))
+	}
+	return err
+}
+
+// The rule at the moment of deletion: everyone in the team then was told of it EndedNoticeDays
+// before, but for an address that takes no email, and one that refuses it past the time given for
+// that (MAI-453).
+func TestDeletionNeedsEveryMemberWarned(t *testing.T) {
+	const due = EndedRemovalDays // days from the plan's end
+	type world struct {
+		fworld
+		end int64
+	}
+	in := func(t *testing.T, sub string, w world, d int64) {
+		t.Helper()
+		if _, err := w.s.SignInIdentity(t.Context(), identity(sub, sub+"@example.com", "org_team"), w.end+d*day, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := func(t *testing.T, sub string, w world, d int64) {
+		t.Helper()
+		if _, err := w.s.ForgetIdentity(t.Context(), "workos", sub, w.end+d*day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func(t *testing.T, w world, who User, n int, d int64) {
+		t.Helper()
+		if err := w.s.PlanWarned(t.Context(), who.TenantID, w.end, n, who.ID, w.end+d*day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(t *testing.T, w world, email string, lasting bool, d int64) {
+		t.Helper()
+		if err := w.s.PlanWarningRefused(t.Context(), w.leaver.TenantID, w.end, 3, w.leaver.ID, email, lasting, w.end+d*day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const leaver = "leaver@example.com"
+	for _, c := range []struct {
+		name string
+		do   func(t *testing.T, w world)
+		from int64 // the first day it may be deleted, in days from the end; 0 for never
+	}{
+		{"nobody told", func(*testing.T, world) {}, 0},
+		{"both told", func(t *testing.T, w world) { told(t, w, w.mate, 3, 83); told(t, w, w.leaver, 3, 83) }, due},
+		{"one told later", func(t *testing.T, w world) { told(t, w, w.mate, 3, 83); told(t, w, w.leaver, 3, 86) }, 93},
+		{"told twice, the first counts", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			told(t, w, w.leaver, 3, 83)
+			told(t, w, w.leaver, 3, 88)
+		}, due},
+		{"one not told", func(t *testing.T, w world) { told(t, w, w.mate, 3, 83) }, 0},
+		{"one told only of the passwords", func(t *testing.T, w world) { told(t, w, w.mate, 3, 83); told(t, w, w.leaver, 2, 23) }, 0},
+		{"the one not told is gone", func(t *testing.T, w world) { told(t, w, w.mate, 3, 83); out(t, "user_leaver", w, 84) }, due},
+		{"and back", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			out(t, "user_leaver", w, 84)
+			in(t, "user_leaver", w, 85)
+		}, 0},
+		{"one told leaves and is back", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			told(t, w, w.leaver, 3, 83)
+			out(t, "user_leaver", w, 84)
+			in(t, "user_leaver", w, 85)
+		}, due},
+		{"both told leave, and one is back", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			told(t, w, w.leaver, 3, 83)
+			out(t, "user_leaver", w, 84)
+			out(t, "user_mate", w, 84)
+			in(t, "user_leaver", w, 85)
+		}, 0},
+		{"and both are", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			told(t, w, w.leaver, 3, 83)
+			out(t, "user_leaver", w, 84)
+			out(t, "user_mate", w, 84)
+			in(t, "user_leaver", w, 85)
+			told(t, w, w.leaver, 3, 85)
+			in(t, "user_mate", w, 86)
+		}, 0},
+		{"a new person", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			told(t, w, w.leaver, 3, 83)
+			in(t, "user_new", w, 85)
+		}, 0},
+		{"one address takes no email", func(t *testing.T, w world) { told(t, w, w.mate, 3, 83); refused(t, w, leaver, true, 83) }, due},
+		{"they have another address since", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			refused(t, w, leaver, true, 83)
+			in(t, "user_leaver", w, 84)
+		}, 0},
+		{"that refusal is of the address before", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			refused(t, w, "old@example.com", true, 83)
+		}, 0},
+		{"no address takes email", func(t *testing.T, w world) { refused(t, w, leaver, true, 83); out(t, "user_mate", w, 84) }, 0},
+		{"one refuses it for the moment", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			for d := int64(83); d < 104; d++ {
+				refused(t, w, leaver, false, d)
+			}
+		}, due + RefusedNoticeDays},
+		{"the same, first tried late", func(t *testing.T, w world) { told(t, w, w.mate, 3, 83); refused(t, w, leaver, false, 88) }, 95 + RefusedNoticeDays},
+		{"refused, then taken", func(t *testing.T, w world) {
+			told(t, w, w.mate, 3, 83)
+			refused(t, w, leaver, false, 83)
+			told(t, w, w.leaver, 3, 100)
+		}, 107},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := world{fworld: forgetWorld(t)}
+			w.end = teamEnd(t, w.fworld)
+			c.do(t, w)
+			remove := func(at int64) error {
+				_, err := w.s.RemoveEndedTenant(t.Context(), w.leaver.TenantID, w.end, at)
+				return err
+			}
+			if c.from == 0 {
+				if err := remove(w.end + 400*day); !errors.Is(err, ErrNotWarned) {
+					t.Errorf("removed long after = %v, want ErrNotWarned", err)
+				}
+				return
+			}
+			if err := remove(w.end + c.from*day - 1); !errors.Is(err, ErrNotWarned) && !errors.Is(err, ErrPlanNotEnded) {
+				t.Errorf("a second before day %d = %v, want it refused", c.from, err)
+			}
+			if err := remove(w.end + c.from*day); err != nil {
+				t.Errorf("on day %d: %v", c.from, err)
+			}
+		})
+	}
+}
+
+// What is known of a person goes with them, and is not written after: their id may be another's.
+func TestPlanNoticeGoesWithThePerson(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+	end := teamEnd(t, w)
+	if err := warnAll(s, team, end, 1, end); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ForgetIdentity(ctx, "workos", "user_leaver", end); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveForgotten(ctx, w.leaver.ID, end+ForgetDays*day); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PlanWarned(ctx, team, end, 1, w.leaver.ID, end+ForgetDays*day); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.PlanNotices(ctx, team, end); err != nil || len(got) != 1 || got[w.mate.ID].Warning != 1 {
+		t.Errorf("notices = %v, %v; want the teammate's alone", got, err)
+	}
+}
+
+// A warning about a plan that ended before says nothing of the one that ended since.
+func TestPlanNoticeIsOfOneEnd(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+	end := teamEnd(t, w)
+	if err := warnAll(s, team, end, 3, end+83*day); err != nil {
+		t.Fatal(err)
+	}
+	again := end + 100*day
+	for _, p := range []Plan{{Plan: PlanPersonal, Status: StatusActive}, {Plan: PlanEnded}} {
+		if _, _, err := s.SetPlan(ctx, team, p, again); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, again, again+EndedRemovalDays*day); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("removed after the second end = %v, want ErrNotWarned", err)
+	}
+	if err := warnAll(s, team, again, 3, again+83*day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, again, again+EndedRemovalDays*day); err != nil {
+		t.Errorf("once warned of it: %v", err)
+	}
+}

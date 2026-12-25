@@ -529,6 +529,9 @@ func removeMember(ctx context.Context, tx *txn, userID, tenantID int64, accounts
 	if err := handOver(ctx, tx, userID, tenantID); err != nil {
 		return nil, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE tenant_id = ? AND key = ?`, tenantID, noticeKey(userID)); err != nil {
+		return nil, fmt.Errorf("forget who was warned: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID); err != nil {
 		return nil, fmt.Errorf("delete user: %w", err)
 	}
