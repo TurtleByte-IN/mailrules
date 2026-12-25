@@ -43,7 +43,8 @@ func TestSeatWorker(t *testing.T) {
 	var asked []int
 	refuse := 1
 	billing := &ext.Billing{
-		Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+		Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+		Subscription: func(record string) string { return record },
 		ChangePlan: func(_ context.Context, c ext.PlanChange) (int, error) {
 			if c.TenantID != tenant || c.Record != "sub_t" || c.Plan != store.PlanTeam || c.Interval != store.IntervalMonth {
 				t.Errorf("change = %+v", c)
@@ -151,7 +152,8 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 			report(plan)
 			asked, refusal := 0, c.refusal
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(context.Context, ext.PlanChange) (int, error) {
 					asked++
 					return 3, refusal
@@ -229,7 +231,8 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 			var asked []ext.PlanChange
 			answer := ext.ErrCancellationScheduled
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
 					return ch.Seats, answer
@@ -313,7 +316,8 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 			}
 			var asked []ext.PlanChange
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}, store.PlanPro: {Name: "Pro"}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}, store.PlanPro: {Name: "Pro"}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
 					if ch.Record == "sub_a" {
@@ -410,7 +414,8 @@ func TestSeatWorkerAcrossAPause(t *testing.T) {
 			seats, asked := 5, 0
 			answer := ext.ErrPauseScheduled
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked++
 					if answer == nil {
@@ -576,7 +581,8 @@ func TestSeatWorkerManyTeams(t *testing.T) {
 			seatTeams(t, st, c.teams, c.cover)
 			var calls atomic.Int32
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					calls.Add(1)
 					if ch.SeatsOnly == ext.SeatsFreed && c.cover {

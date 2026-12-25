@@ -60,7 +60,11 @@ type env struct {
 	mail    *mailertest.Sender // what the summary email sent
 	logins  *atomic.Int64      // how many times a supervisor logged in to a mailbox
 	starts  *atomic.Int64      // how many times a request started a mailbox, which then logs in
+	dialing *atomic.Value      // a func() run inside each login that a request tries (onDial)
 }
+
+// onDial has f run inside each login that a request tries.
+func (e *env) onDial(f func()) { e.dialing.Store(f) }
 
 // Live, RouterFor and Composer make env the daemon's source of models (ModelSource), with
 // scripted fakes in place of the providers.
@@ -105,7 +109,7 @@ func newEnvWith(t *testing.T, tweak func(*Options), modules ...ext.Module) *env 
 	}
 	e := &env{t: t, db: db, st: st, ck: &clock{t: time.Unix(1_800_000_000, 0)}, hub: events.NewHub(),
 		mb: mailtest.New(1), boxes: map[string]*mailtest.Mailbox{}, mgr: &worker.Manager{}, decider: &models.Fake{NameValue: "fake"}, doc: spec(t),
-		logins: &atomic.Int64{}, starts: &atomic.Int64{}, turns: &SeatTurns{}}
+		logins: &atomic.Int64{}, starts: &atomic.Int64{}, dialing: new(atomic.Value), turns: &SeatTurns{}}
 	for name, role := range map[string]string{"Trash": mail.RoleTrash, "Archive": mail.RoleArchive, "Sent": mail.RoleSent} {
 		e.mb.AddFolder(name, role)
 	}
@@ -137,6 +141,9 @@ func newEnvWith(t *testing.T, tweak func(*Options), modules ...ext.Module) *env 
 		StartCheck: e.mgr.StartCheck, Checks: e.mgr.Checks(), SortAll: e.mgr.SortAll,
 		Connect: func(_ context.Context, acct store.Account, _ string) (mail.Mailbox, string, error) {
 			e.dialed = acct
+			if f, ok := e.dialing.Load().(func()); ok {
+				f()
+			}
 			if e.connectErr != nil {
 				return nil, "", e.connectErr
 			}

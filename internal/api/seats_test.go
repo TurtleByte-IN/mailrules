@@ -977,7 +977,7 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 	if err := st.SeatCheckRetry(t.Context(), c, now.Add(seatsHeldFor).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetSeatsAgreed(t.Context(), w.tenant, 3, now); err != nil {
+	if _, err := st.SetSeatsAgreed(t.Context(), w.tenant, func(string) bool { return true }, 3, now); err != nil {
 		t.Fatal(err)
 	}
 	w.svc.set(func(s *seatService) { s.err = ext.ErrPaymentDeclined })

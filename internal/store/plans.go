@@ -192,7 +192,7 @@ func (p Plan) over(now int64) bool {
 // earlier than now, and the end-of-plan job's progress. What a report means for a freed seat
 // still to be given back is reportedSeats'; SeatsAgreed becomes its seats, unless the report is of a
 // moment before the billing service agreed to them (AtMilli), or repeats the seats reported before
-// without saying of when it is. A change of plan, interval, status,
+// without saying of when it is; so it is with each plan asked for (PlanAsked). A change of plan, interval, status,
 // seats or the company sign-in add-on is recorded in the audit log. ErrBadPlan for a plan,
 // interval or status it does not know, a team plan with no seat or another plan with seats
 // or the add-on; ErrNotFound for a tenant that does not exist.
@@ -242,14 +242,28 @@ func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, 
 		warned, deleted = before.Warned, before.SecretsDeleted
 	}
 	// What the billing service agreed to stays while the report is of an earlier moment, or only
-	// repeats the seats it reported before. A plan that followed another starts with its own.
+	// repeats the seats it reported before. A plan that followed another starts with its own. So does
+	// each plan asked for.
+	var agreedAt sql.NullInt64
+	var asked string
+	if err := tx.QueryRowContext(ctx, `SELECT seats_agreed_at, asked FROM plans WHERE tenant_id = ?`, tenantID).Scan(&agreedAt, &asked); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
+	}
 	keepAgreed := onlyAfter == nil && p.Seats == before.Seats
 	if p.AtMilli != 0 {
-		var agreedAt sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT seats_agreed_at FROM plans WHERE tenant_id = ?`, tenantID).Scan(&agreedAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
-		}
 		keepAgreed = p.AtMilli <= agreedAt.Int64
+	}
+	plans, err := parseAsked(asked)
+	if err != nil {
+		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
+	}
+	if asked, err = askedColumn(slices.DeleteFunc(plans, func(a PlanAsked) bool {
+		if p.AtMilli != 0 {
+			return p.AtMilli > a.At
+		}
+		return onlyAfter != nil || p.Plan != before.Plan.Plan || p.Seats != before.Seats
+	})); err != nil {
+		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)
 	}
 	var expected string
 	if onlyAfter != nil {
@@ -264,9 +278,10 @@ func (s *Store) setPlan(ctx context.Context, tenantID int64, p Plan, now int64, 
 		   secrets_deleted = excluded.secrets_deleted, updated_at = excluded.updated_at, seats = excluded.seats,
 		   company_sign_in = excluded.company_sign_in,
 		   seats_agreed = CASE WHEN ? THEN plans.seats_agreed ELSE NULL END,
-		   seats_agreed_at = CASE WHEN ? THEN plans.seats_agreed_at ELSE NULL END
+		   seats_agreed_at = CASE WHEN ? THEN plans.seats_agreed_at ELSE NULL END,
+		   asked = ?
 		 WHERE ? OR plans.record = ?`,
-		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep, keepAgreed, keepAgreed,
+		tenantID, p.Plan, p.Interval, p.Status, null(p.PeriodEnd), p.Record, endedAt, warned, deleted, now, p.Seats, p.CompanySignInAddOn, keep, keepAgreed, keepAgreed, asked,
 		onlyAfter == nil, expected)
 	if err != nil {
 		return PlanState{}, PlanState{}, fmt.Errorf("set plan: %w", err)

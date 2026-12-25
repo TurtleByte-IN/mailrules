@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // Seat checks (MAI-247). The paid seats of a plan sold by the seat follow the team: an
@@ -243,16 +242,6 @@ func (s *Store) CoverSeats(ctx context.Context, tenantID, now int64) error {
 		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT), 0, TRUE FROM plans WHERE tenant_id = ? AND seats > 0
 		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, cover = TRUE, attempts = 0, next_at = excluded.next_at`, now, now, tenantID); err != nil {
 		return fmt.Errorf("queue a check that seats cover the team: %w", err)
-	}
-	return nil
-}
-
-// SetSeatsAgreed stores that the tenant's subscription had seats seats at the moment at: the
-// billing service's answer to a change, reported only later (PlanState.SeatsAgreed).
-func (s *Store) SetSeatsAgreed(ctx context.Context, tenantID int64, seats int, at time.Time) error {
-	if _, err := s.db.ExecContext(WithTenant(ctx, tenantID), `UPDATE plans SET seats_agreed = ?, seats_agreed_at = ? WHERE tenant_id = ?`,
-		seats, at.UnixMilli(), tenantID); err != nil {
-		return fmt.Errorf("store the seats agreed to: %w", err)
 	}
 	return nil
 }
