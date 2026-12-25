@@ -622,6 +622,13 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
+	// A plan that followed another by the clock is stored first: what is asked for is about it.
+	if changed, err := s.store.FollowPlan(store.WithActor(ctx, store.Actor{Name: "Billing service"}), tenantID, s.now().Unix()); err != nil {
+		internalError(w, r, err)
+		return
+	} else if changed {
+		s.Hub.Publish(tenantID, 0, events.PlanChanged, nil)
+	}
 	p, ok := s.currentPlan(w, r)
 	if !ok {
 		return
@@ -647,7 +654,19 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	// Written before the mailboxes are counted: one started from here on fits the new plan too.
+	wish := store.PlanAsked{Plan: c.plan, Seats: c.seats, At: s.now().UnixMilli()}
+	if err := s.store.AskPlan(ctx, tenantID, wish); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	notMade := func() {
+		if err := s.store.PlanRefused(context.WithoutCancel(ctx), tenantID, wish); err != nil { // it counts for store.AskedFor
+			slog.ErrorContext(ctx, "could not forget a change of plan that was not made", "error", err.Error())
+		}
+	}
 	if s.downgradeRefused(w, r, c, false) {
+		notMade()
 		return
 	}
 	// Whether the Owner says how many seats the team is to have, some perhaps for people still to
@@ -659,6 +678,7 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 	if chosen := (store.SeatsChosen{Record: p.Record, Interval: c.interval, Seats: c.seats}); keeps && !slices.Contains(waiting.Kept, chosen) {
 		// Written first: the answer may be lost, or the daemon stop before it has one.
 		if err := s.store.KeepSeats(ctx, waiting, append(slices.Clone(waiting.Kept), chosen)); err != nil {
+			notMade()
 			internalError(w, r, err)
 			return
 		}
@@ -674,6 +694,9 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		same, seats, err = false, c.seats, nil
 	}
 	if err != nil {
+		if same || seatsRefused(err) {
+			notMade()
+		}
 		if keeps && (same || seatsRefused(err)) { // it was not made; one asked for before may have been
 			if err := s.store.KeepSeats(context.WithoutCancel(ctx), waiting, waiting.Kept); err != nil {
 				slog.ErrorContext(ctx, "could not forget the seats of a refused change", "error", err.Error())
@@ -693,7 +716,13 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		billingFailed(w, r, "plan change", changeFailed, err)
 		return
 	}
-	s.seatsAgreed(ctx, tenantID, seats)
+	still, err := s.store.SetPlanAgreed(context.WithoutCancel(ctx), tenantID, about(s.billing(), p.Record), c.plan, seats, s.now())
+	if err != nil {
+		slog.ErrorContext(ctx, "could not store the plan the billing service agreed to", "error", err.Error())
+	} else if !still {
+		billingFailed(w, r, "plan change", changeFailed, errOtherSubscription)
+		return
+	}
 	if keeps {
 		if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), waiting); err != nil {
 			slog.ErrorContext(ctx, "could not settle a freed seat after the owner chose the seats", "error", err.Error())
@@ -859,12 +888,12 @@ func contentPolicy(b *ext.Billing) string {
 // checkBilling refuses a Billing the daemon cannot serve: a plan the build sells missing or
 // unnamed, a feature that is not one of the build's, a Team plan not sold by the seat or
 // another plan that is, a MaxSeats below its MinSeats or past seatCeiling, no Checkout,
-// ChangePlan or Portal, a Script that is not one of the module's Public GET routes, a source that is not an https origin, or company sign-in
+// ChangePlan, Portal or Subscription, a Script that is not one of the module's Public GET routes, a source that is not an https origin, or company sign-in
 // terms it cannot serve (checkCompanySignIn).
 func checkBilling(m ext.Module, publicGet map[string]bool, built map[string]bool) error {
 	b := m.Billing
-	if b.Checkout == nil || b.ChangePlan == nil || b.Portal == nil {
-		return fmt.Errorf("module %s: Billing needs Checkout, ChangePlan and Portal", m.Name)
+	if b.Checkout == nil || b.ChangePlan == nil || b.Portal == nil || b.Subscription == nil {
+		return fmt.Errorf("module %s: Billing needs Checkout, ChangePlan, Portal and Subscription", m.Name)
 	}
 	if err := checkCompanySignIn(m, built[companySignInFeature]); err != nil {
 		return err
