@@ -686,6 +686,48 @@ func TestKeptSeatsOutliveASeatFreedBefore(t *testing.T) {
 	}
 }
 
+// The billing service does not sell the extra seats an Owner keeps at the other interval, and the
+// Owner is told to write to support to keep them: a seat freed before does not lower them meanwhile,
+// at either interval and however often it is tried, and one freed later does (MAI-425).
+func TestExtraSeatsStayWhenTheSwitchIsNotSold(t *testing.T) {
+	for _, c := range []struct{ has, asks string }{{store.IntervalMonth, store.IntervalYear}, {store.IntervalYear, store.IntervalMonth}} {
+		for _, later := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s to %s, a seat freed later %t", c.has, c.asks, later), func(t *testing.T) {
+				svc := &seatService{plan: store.PlanTeam, interval: c.has, seats: 8}
+				w := seatWorld{svc: svc, teamWorld: newTeamWorldOf(t, func(ft *fakeTeam, fb *fakeBilling) []ext.Module {
+					ms := sixSeatModules(ft, fb)
+					ms[1].Billing.ChangePlan = svc.change
+					return ms
+				})}
+				svc.set(func(s *seatService) { s.plan, s.interval, s.seats = store.PlanTeam, c.has, 8 })
+				w.report(t)
+				svc.set(func(s *seatService) { s.err = errLost })
+				w.remove("member")
+				w.tryLower(t)
+				svc.set(func(s *seatService) { s.err = ext.ErrSeatsNotSold })
+				for range 2 {
+					if r := w.switchTo(`{"plan":"team","interval":"` + c.asks + `","seats":8}`); r.status != http.StatusConflict || r.body.Error.Code != "seats_not_sold" {
+						t.Fatalf("switch = %d %s, want 409 seats_not_sold", r.status, r.raw)
+					}
+				}
+				svc.set(func(s *seatService) { s.err = nil })
+				want := 8
+				if later {
+					w.remove("admin")
+					want = 2
+				}
+				w.seatWorker(t)
+				if _, paid := svc.stands(); paid != want {
+					t.Errorf("%d seats paid for after the seat worker, want %d", paid, want)
+				}
+				if _, err := w.owner.st.SeatCheck(t.Context(), w.tenant); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("the check is still there: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // A browser that is slow to send its change does not hold the team's turn: others may invite.
 func TestSlowChangeDoesNotHoldTheTurn(t *testing.T) {
 	w := newSeatWorld(t)
