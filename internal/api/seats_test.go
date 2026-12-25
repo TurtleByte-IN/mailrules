@@ -492,6 +492,50 @@ func TestJoiningAfterALostAnswer(t *testing.T) {
 		}
 		w.covered(t)
 	})
+	// More seats asked for are none until the billing service says so.
+	t.Run("more seats, not made", func(t *testing.T) {
+		w := newSeatWorld(t) // three people on 3 seats
+		w.svc.set(func(s *seatService) { s.err = errLost })
+		if r := w.switchTo(`{"plan":"team","interval":"month","seats":4}`); r.status != http.StatusServiceUnavailable {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+		if to := w.join("new"); to != seatsFull {
+			t.Errorf("joining led to %q, want %q", to, seatsFull)
+		}
+		w.covered(t)
+	})
+	// A plan asked for that has no limit of people does not lift the one of the plan it is on.
+	t.Run("a move to a plan without a limit, not made", func(t *testing.T) {
+		w := newSeatWorld(t)
+		plans := billingOf(w.modules).Plans
+		pro := plans[store.PlanPro]
+		pro.Limits.Seats = ext.NoLimit
+		plans[store.PlanPro] = pro
+		w.svc.set(func(s *seatService) { s.err = errLost })
+		if r := w.switchTo(toPro); r.status != http.StatusServiceUnavailable {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+		if to := w.join("new"); to != seatsFull {
+			t.Errorf("joining led to %q, want %q", to, seatsFull)
+		}
+		w.covered(t)
+	})
+	// The billing service agreed to fewer seats, and to one more since: that one is there to take.
+	t.Run("fewer seats, agreed to, and a seat bought since", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		if r := w.switchTo(monthlyFor2); r.status != http.StatusAccepted {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+		if r := w.invite("third"); r.status != http.StatusCreated {
+			t.Fatalf("invitation = %d %s", r.status, r.raw)
+		}
+		w.owner.call(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(w.invitation(t, "third"), 10), "", http.StatusNoContent)
+		if to := w.join("new"); to != "/" {
+			t.Errorf("joining led to %q, want %q", to, "/")
+		}
+		w.covered(t)
+	})
 	// An invitation asks the billing service, and buys the seat that is missing.
 	t.Run("with an invitation", func(t *testing.T) {
 		w := newSeatWorld(t)
