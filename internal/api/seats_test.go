@@ -642,6 +642,10 @@ func TestPlanOfALeavingOwner(t *testing.T) {
 			start("owner", "owner")
 			start("admin", "owner")
 		}, removed},
+		{"deleting their account while someone else is removed", func(_ *testing.T, _ seatWorld, start func(by, who string) store.Leaving) {
+			start("owner", "owner")
+			start("admin", "member")
+		}, deleting},
 		{"they stay after all", func(t *testing.T, w seatWorld, start func(by, who string) store.Leaving) {
 			if err := w.owner.st.StopLeaving(t.Context(), start("admin", "owner")); err != nil {
 				t.Fatal(err)
