@@ -111,6 +111,36 @@ func TestSeatsAgreedToForAnotherSubscription(t *testing.T) {
 	}
 }
 
+// An answer about the subscription's seats settles the freed seats asked to be given back, and says
+// nothing of the plan an Owner asked for (MAI-457).
+func TestSeatsAnswerSettlesFreedSeats(t *testing.T) {
+	owner := PlanAsked{Plan: PlanPro, At: 2000}
+	freed := PlanAsked{Plan: PlanTeam, Seats: 2, At: 3000, Freed: true}
+	for _, c := range []struct {
+		name, sub string
+		want      []PlanAsked
+	}{
+		{"of the plan's subscription", "sub_1", []PlanAsked{owner}},
+		{"of another", "sub_2", []PlanAsked{owner, freed}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := open(t)
+			id, err := s.CreateTenant(t.Context(), "workos", "org", 0)
+			must(t, err)
+			report(t, s, id, Plan{Plan: PlanTeam, Status: StatusActive, Record: "sub_1@1", Seats: 3, AtMilli: 1000})
+			must(t, s.AskPlan(t.Context(), id, owner))
+			must(t, s.AskPlan(t.Context(), id, freed))
+			_, err = s.SetSeatsAgreed(t.Context(), id, ofSub(c.sub), 2, time.UnixMilli(4000))
+			must(t, err)
+			p, err := s.MailboxPlan(t.Context(), id, 5)
+			must(t, err)
+			if !slices.Equal(p.Asked, c.want) {
+				t.Errorf("the plans asked for = %+v, want %+v", p.Asked, c.want)
+			}
+		})
+	}
+}
+
 // ofSub recognises the records "sub@…" of a subscription.
 func ofSub(sub string) func(string) bool {
 	return func(record string) bool { return strings.HasPrefix(record+"@", sub+"@") }
