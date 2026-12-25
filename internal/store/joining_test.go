@@ -322,6 +322,86 @@ func TestSignInBesideAnother(t *testing.T) {
 	}
 }
 
+// Two sign-ins store the same address at the same moment, each having found it free (MAI-461, MAI-462):
+// one gets in, and the other is told why not, as it would be a moment later. Nobody gets into an
+// account that is not theirs.
+func TestSignInsWithOneAddress(t *testing.T) {
+	if pgtest.DSN() == "" {
+		t.Skip("needs Postgres: SQLite has one writer at a time, which finds the other's address")
+	}
+	ana := identity("user_ana", "Ana@team.test", "org_ana")
+	for _, c := range []struct {
+		name   string
+		before []Identity // signed in long ago
+		a, b   Identity
+		want   error // the later one's
+	}{
+		{"spelled in another case", nil, ana, identity("user_other", "ana@team.test", "org_other"), ErrEmailInUse},
+		{"spelled in another case, in one team", []Identity{identity("user_owner", "owner@team.test", "org_ana")}, ana, identity("user_other", "ana@team.test", "org_ana"), ErrEmailInUse},
+		{"spelled the same", nil, ana, identity("user_other", "Ana@team.test", "org_other"), ErrEmailInUse},
+		{"one person under two organisations", nil, ana, identity("user_ana", "Ana@team.test", "org_other"), ErrTenantMismatch},
+		{"one person under two organisations, with another address", nil, ana, identity("user_ana", "new@team.test", "org_other"), ErrTenantMismatch},
+		{"someone who has changed theirs to it", []Identity{identity("user_other", "other@team.test", "org_other")}, ana, identity("user_other", "ana@team.test", "org_other"), ErrEmailInUse},
+		{"two who have changed theirs to it", []Identity{identity("user_ana", "old@team.test", "org_ana"), identity("user_other", "other@team.test", "org_other")},
+			ana, identity("user_other", "ana@team.test", "org_other"), ErrEmailInUse},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, db := open(t)
+			ctx := t.Context()
+			for _, id := range c.before {
+				if _, err := s.SignIn(ctx, id, 90, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hold, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hold.Rollback() }()
+			if _, err := hold.ExecContext(ctx, `LOCK TABLE users IN SHARE MODE`); err != nil { // read, and not written
+				t.Fatal(err)
+			}
+			type result struct {
+				id  Identity
+				in  SignedIn
+				err error
+			}
+			signed := make(chan result, 2)
+			for i, id := range []Identity{c.a, c.b} {
+				go func() {
+					in, err := s.SignIn(ctx, id, 100, nil)
+					signed <- result{id, in, err}
+				}()
+				waitForLock(t, db, i+1)
+			}
+			if err := hold.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			in, out := <-signed, <-signed
+			if in.err != nil {
+				in, out = out, in
+			}
+			if in.err != nil || !errors.Is(out.err, c.want) {
+				t.Fatalf("signed in = %v and %v, want one in and the other %v", in.err, out.err, c.want)
+			}
+			if in.in.User.Email != in.id.Email {
+				t.Errorf("%s got into the account of %s", in.id.Email, in.in.User.Email)
+			}
+			again, err := s.SignIn(ctx, in.id, 101, nil)
+			if err != nil || again.User.ID != in.in.User.ID || again.NewUser {
+				t.Errorf("the one who got in signs in again = %+v, %v, want the same user", again, err)
+			}
+			if _, err := s.SignIn(ctx, out.id, 101, nil); !errors.Is(err, c.want) {
+				t.Errorf("the other tries again = %v, want %v still", err, c.want)
+			}
+			var twice int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM users GROUP BY lower(email) HAVING COUNT(*) > 1) d`).Scan(&twice); err != nil || twice != 0 {
+				t.Errorf("%d addresses of more than one user, %v, want none", twice, err)
+			}
+		})
+	}
+}
+
 // holdLook has the first look for a tenant of kind (findTenant), the next sign-in's, wait once it has
 // its answer, until release is called. Those after it do not wait.
 func holdLook(t *testing.T, s *Store, db *sql.DB, kind string) (release func()) {
