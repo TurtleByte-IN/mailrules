@@ -212,7 +212,7 @@ func ownerless(ctx context.Context, tx *txn, tenantID, now int64) (int64, error)
 // recorded under MailRules.
 //
 // An owner who is leaving does not count as one, though they may turn out to stay: until that is
-// settled they may do nothing as one, and the sign-in service may not say for long (MAI-429). The
+// settled they decide nothing about its people, and the sign-in service may not say for long (MAI-429). The
 // team then has two. For the same reason someone leaving is made one only when nobody else remains,
 // and not while an owner is among them, who goes on being one if they stay. A mark that cannot be
 // read keeps nobody from being forgotten: whoever it is of counts as staying.

@@ -368,8 +368,8 @@ func TestAcceptInvitationWhileAnOwnerLeaves(t *testing.T) {
 	}
 }
 
-// The sign-in service deletes an owner while the only other one is leaving. That one may do nothing
-// as an owner until it is settled, so the team gets another at once (MAI-429).
+// The sign-in service deletes an owner while the only other one is leaving. That one decides
+// nothing about its people until it is settled, so the team gets another at once (MAI-429).
 func TestNextOwnerWhileTheOtherIsLeaving(t *testing.T) {
 	// deleted is a team whose second owner is leaving, and who else, when the first is deleted.
 	deleted := func(t *testing.T, alsoLeaving func(admin, member User) []User) (tm team, second, admin, member User, l Leaving) {
