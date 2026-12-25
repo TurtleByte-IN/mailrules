@@ -683,6 +683,18 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// With no check waiting, more seats could still be taken for a seat bought in vain, once an
+	// invitation fails before anyone knows of them (MAI-438).
+	fresh := waiting.TenantID == 0 && c.seats > p.SeatsAgreed
+	if fresh {
+		now := s.now()
+		if err := s.store.ChooseSeats(ctx, tenantID, now.Unix(), now.Add(seatsHeldFor).Unix(), store.SeatsChosen{Record: p.Record, Interval: c.interval, Seats: c.seats}); err != nil {
+			notMade()
+			internalError(w, r, err)
+			return
+		}
+		waiting.TenantID = tenantID
+	}
 	// The add-on stays on a Team subscription that keeps the Team plan and goes with any other.
 	// Not cut short by the browser leaving: the turn must not end with a change still under way.
 	seats, err := s.billing().ChangePlan(context.WithoutCancel(ctx), ext.PlanChange{TenantID: tenantID, Record: p.Record, Plan: c.plan,
@@ -700,6 +712,9 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		// Seats past what the plan sells can be kept only as far as the billing service sells
 		// them at the other interval's price too. Trying again later changes nothing.
 		extraNotSold := errors.Is(err, ext.ErrSeatsNotSold) && c.seats > maxSeats(s.billing().Plans[c.plan])
+		if fresh && seatsRefused(err) {
+			s.settleSeats(ctx, waiting)
+		}
 		if keeps && (same || seatsRefused(err)) { // it was not made; one asked for before may have been
 			kept := waiting.Kept
 			if extraNotSold {
@@ -736,12 +751,17 @@ func (s *server) handlePlanChange(w http.ResponseWriter, r *http.Request) {
 		billingFailed(w, r, "plan change", changeFailed, errOtherSubscription)
 		return
 	}
-	if keeps {
-		if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), waiting); err != nil {
-			slog.ErrorContext(ctx, "could not settle a freed seat after the owner chose the seats", "error", err.Error())
-		}
+	if keeps || fresh {
+		s.settleSeats(ctx, waiting)
 	}
 	s.writePlan(w, r, http.StatusAccepted, p, true)
+}
+
+// settleSeats is store.SettleSeatCheck; a check it could not delete the worker looks at later.
+func (s *server) settleSeats(ctx context.Context, check store.SeatCheck) {
+	if err := s.store.SettleSeatCheck(context.WithoutCancel(ctx), check); err != nil {
+		slog.ErrorContext(ctx, "could not settle a seat check after the owner chose the seats", "error", err.Error())
+	}
 }
 
 func (s *server) handlePlanPortal(w http.ResponseWriter, r *http.Request) {
