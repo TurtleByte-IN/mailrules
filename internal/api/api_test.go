@@ -326,10 +326,12 @@ func TestMetricsEndpointClosed(t *testing.T) {
 
 func TestOpsAndSecurityHeaders(t *testing.T) {
 	e := newEnv(t)
-	r := e.do(http.MethodGet, "/api/auth/me", "")
-	for header, want := range map[string]string{"Content-Security-Policy": "default-src 'self'", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"} {
-		if got := r.header.Get(header); got != want {
-			t.Errorf("%s = %q, want %q", header, got, want)
+	for _, path := range []string{"/", "/api/auth/me"} { // the page a visitor who is not signed in gets, and an API answer
+		r := e.do(http.MethodGet, path, "")
+		for header, want := range map[string]string{"Content-Security-Policy": "default-src 'self'", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "X-Robots-Tag": "noindex"} {
+			if got := r.header.Get(header); got != want {
+				t.Errorf("GET %s: %s = %q, want %q", path, header, got, want)
+			}
 		}
 	}
 	e.do(http.MethodGet, "/api/accounts/123", "")
