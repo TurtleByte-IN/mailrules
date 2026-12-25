@@ -18,7 +18,7 @@ import (
 // or the mailbox finds the move.
 
 // PlanAsked is a plan an Owner asked to move to that is not reported yet, or that was reported with
-// nothing newer since.
+// nothing newer since. Or it is the plan as it is with a freed seat given back (Freed).
 type PlanAsked struct {
 	Plan  string `json:"plan"`
 	Seats int    `json:"seats,omitempty"` // of a plan sold by the seat; 0 for any other
@@ -26,6 +26,9 @@ type PlanAsked struct {
 	// milliseconds.
 	At     int64 `json:"at"`
 	Agreed bool  `json:"agreed,omitempty"`
+	// Freed is whether the seat worker asked for it, not an Owner: for fewer seats of the plan the
+	// tenant is on, and nothing else. So any later answer about its seats settles it (SetSeatsAgreed).
+	Freed bool `json:"freed,omitempty"`
 }
 
 // AskedFor is how long a move counts whose answer was lost and that no report settles: it was not
@@ -92,10 +95,10 @@ func (s *Store) changeAsked(ctx context.Context, tenantID int64, change func([]P
 	return nil
 }
 
-// AskPlan writes down that the billing service is about to be asked for a: before the tenant's
-// mailboxes are counted for it. It then counts (MailboxPlan) until the service agrees
-// (SetPlanAgreed), clearly refuses (PlanRefused), a report tells of a later moment (SetPlan), or
-// AskedFor is over.
+// AskPlan writes down that the billing service is about to be asked for a: for an Owner, before the
+// tenant's mailboxes are counted for it. It then counts (MailboxPlan) until the service agrees
+// (SetPlanAgreed, or SetSeatsAgreed for a freed seat), clearly refuses (PlanRefused), a report tells
+// of a later moment (SetPlan), or AskedFor is over.
 func (s *Store) AskPlan(ctx context.Context, tenantID int64, a PlanAsked) error {
 	return s.changeAsked(ctx, tenantID, func(asked []PlanAsked) []PlanAsked { return append(standing(asked, a.At), a) })
 }
@@ -114,24 +117,25 @@ func (s *Store) PlanRefused(ctx context.Context, tenantID int64, a PlanAsked) er
 // recognises by the plan's record was on plan with seats seats at the moment at. It reports whether
 // the tenant's plan is from that subscription still; if not, nothing is stored.
 func (s *Store) SetPlanAgreed(ctx context.Context, tenantID int64, about func(record string) bool, plan string, seats int, at time.Time) (bool, error) {
-	column, err := askedColumn([]PlanAsked{{Plan: plan, Seats: seats, At: at.UnixMilli(), Agreed: true}})
-	if err != nil {
-		return false, err
-	}
-	return s.setAgreed(ctx, tenantID, about, seats, at, &column)
+	return s.setAgreed(ctx, tenantID, about, seats, at, func([]PlanAsked) []PlanAsked {
+		return []PlanAsked{{Plan: plan, Seats: seats, At: at.UnixMilli(), Agreed: true}}
+	})
 }
 
 // SetSeatsAgreed stores that the tenant's subscription had seats seats at the moment at: the
 // billing service's answer to a change, reported only later (PlanState.SeatsAgreed). about recognises
 // the subscription the answer is about by the plan's record. The plan may be another one's by now,
 // of which the answer says nothing (MAI-413): then nothing is stored and it returns false. The record
-// itself changes with every report, so that it is another says nothing.
+// itself changes with every report, so that it is another says nothing. The answer also tells what
+// became of the freed seats asked to be given back before it (PlanAsked.Freed): they count no longer.
 func (s *Store) SetSeatsAgreed(ctx context.Context, tenantID int64, about func(record string) bool, seats int, at time.Time) (bool, error) {
-	return s.setAgreed(ctx, tenantID, about, seats, at, nil)
+	return s.setAgreed(ctx, tenantID, about, seats, at, func(asked []PlanAsked) []PlanAsked {
+		return slices.DeleteFunc(asked, func(a PlanAsked) bool { return a.Freed })
+	})
 }
 
-// setAgreed is SetSeatsAgreed, and sets asked when given.
-func (s *Store) setAgreed(ctx context.Context, tenantID int64, about func(record string) bool, seats int, at time.Time, asked *string) (bool, error) {
+// setAgreed stores the seats agreed to, and has change make the plans asked for what it returns.
+func (s *Store) setAgreed(ctx context.Context, tenantID int64, about func(record string) bool, seats int, at time.Time, change func([]PlanAsked) []PlanAsked) (bool, error) {
 	ctx = WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -151,8 +155,19 @@ func (s *Store) setAgreed(ctx context.Context, tenantID int64, about func(record
 	if now != stored {
 		return true, nil // it followed the stored one by the clock, and is stored with its own seats soon (FollowPlan)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE plans SET seats_agreed = ?, seats_agreed_at = ?, asked = COALESCE(?, asked) WHERE tenant_id = ?`,
-		seats, at.UnixMilli(), asked, tenantID); err != nil {
+	var column string
+	if err := tx.QueryRowContext(ctx, `SELECT asked FROM plans WHERE tenant_id = ?`, tenantID).Scan(&column); err != nil {
+		return false, fmt.Errorf("store the seats agreed to: %w", err)
+	}
+	asked, err := parseAsked(column)
+	if err != nil {
+		return false, err
+	}
+	if column, err = askedColumn(change(asked)); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE plans SET seats_agreed = ?, seats_agreed_at = ?, asked = ? WHERE tenant_id = ?`,
+		seats, at.UnixMilli(), column, tenantID); err != nil {
 		return false, fmt.Errorf("store the seats agreed to: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -165,7 +180,7 @@ func (s *Store) setAgreed(ctx context.Context, tenantID int64, about func(record
 // may be on already. Someone joining without an invitation is held to the seats of Asked too.
 type MailboxPlan struct {
 	PlanState
-	Asked []PlanAsked // plans an Owner asked for that may be in force
+	Asked []PlanAsked // plans asked for that may be in force
 	// SeatFreed is whether a seat is still to be given back (SeatCheck.Freed): the plan is then about to
 	// have no more seats than SeatsUsed, or the plan's least.
 	SeatFreed bool

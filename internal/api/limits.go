@@ -110,6 +110,9 @@ func mailboxesOf(b *ext.Billing, p store.MailboxPlan) int {
 		}
 	}
 	for _, a := range p.Asked {
+		if a.Freed {
+			continue // the seat waits to be given back until the answer comes, and is counted above
+		}
 		least(store.Plan{Plan: a.Plan, Seats: a.Seats})
 	}
 	return n
