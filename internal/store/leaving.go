@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -249,6 +250,42 @@ func (s *Store) StartLeaving(ctx context.Context, tenantID, userID, now int64) (
 		}
 		return nil
 	})
+}
+
+// PlanLeavingError is the plan and billing refused to an owner who is leaving their team, while it
+// has another owner who is not.
+type PlanLeavingError struct {
+	Own bool // they are deleting their own account; else someone removes them
+}
+
+func (e *PlanLeavingError) Error() string { return "an owner who is leaving manages no plan" }
+
+// MayManagePlan is nil when userID may manage the tenant's plan and billing at this moment, else a
+// *RoleError when they are not its owner (any more), or a *PlanLeavingError. The only owner who stays
+// may always, or nobody could cancel the plan; so while a leaving mark cannot be read, which may be
+// the other owner's, everyone who is an owner may.
+func (s *Store) MayManagePlan(ctx context.Context, tenantID, userID int64) error {
+	tx, err := s.db.BeginTx(WithTenant(ctx, tenantID), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("may manage the plan: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	t, unreadable, err := members(ctx, tx, tenantID)
+	if err != nil {
+		return fmt.Errorf("may manage the plan: %w", err)
+	}
+	m, _ := t.find(userID)
+	if m.role != RoleOwner {
+		return &RoleError{Need: RoleOwner}
+	}
+	if _, another := t.without(userID); !m.leaving || !another || len(unreadable) > 0 {
+		return nil
+	}
+	marks, _, err := leavings(ctx, tx, tenantID)
+	if err != nil {
+		return fmt.Errorf("may manage the plan: %w", err)
+	}
+	return &PlanLeavingError{Own: !slices.ContainsFunc(marks, func(l Leaving) bool { return l.UserID == userID && !l.Own() })}
 }
 
 // startLeaving sets the leaving mark l when may, asked in the same transaction, allows it.

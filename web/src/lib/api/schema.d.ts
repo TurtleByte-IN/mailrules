@@ -3673,7 +3673,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description `csrf_failed`: missing or wrong X-CSRF-Token header. `role_required`: the route needs the role its `x-role` names, or one above it, and the message says who may. `plan_required`: the tenant's plan does not include the feature */
+        /** @description `csrf_failed`: missing or wrong X-CSRF-Token header. `role_required`: the route needs the role its `x-role` names, or one above it, and the message says who may. The plan and billing routes also answer it to an owner who is being removed or is deleting their account, while the team has another owner. `plan_required`: the tenant's plan does not include the feature */
         Forbidden: {
             headers: {
                 [name: string]: unknown;
