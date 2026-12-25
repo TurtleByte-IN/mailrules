@@ -136,3 +136,33 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// An answer about the subscription that took over by the clock is of the plan now, and is not put on
+// the one still stored: that one's follower is stored with its own.
+func TestAnswerAfterATakeoverByTheClock(t *testing.T) {
+	s, db := open(t)
+	s = s.WithNextPlan(func(record string, _ int64) (Plan, bool) {
+		return Plan{Plan: PlanTeam, Status: StatusActive, Record: "sub_2", Seats: 5}, record == "sub_1"
+	})
+	id, err := s.CreateTenant(t.Context(), "workos", "org", 0)
+	must(t, err)
+	report(t, s, id, Plan{Plan: PlanTeam, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 100, Record: "sub_1", Seats: 3})
+	for sub, want := range map[string]bool{"sub_1": false, "sub_2": true} {
+		same, err := s.SetPlanAgreed(t.Context(), id, ofSub(sub), PlanTeam, 7, time.Unix(101, 0))
+		if must(t, err); same != want {
+			t.Errorf("an answer about %s is about the plan: %t, want %t", sub, same, want)
+		}
+		var agreed *int
+		var asked string
+		must(t, db.QueryRowContext(WithTenant(t.Context(), id), `SELECT seats_agreed, asked FROM plans WHERE tenant_id = ?`, id).Scan(&agreed, &asked))
+		if agreed != nil || asked != "" {
+			t.Errorf("after an answer about %s, the ended subscription has %v seats agreed to and %q asked for", sub, agreed, asked)
+		}
+	}
+	if _, err := s.FollowPlan(t.Context(), id, 101); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.TenantPlan(t.Context(), id, 101); err != nil || p.Record != "sub_2" || p.SeatsAgreed != 5 {
+		t.Errorf("then %+v, %v; want the second one with its 5 seats", p, err)
+	}
+}

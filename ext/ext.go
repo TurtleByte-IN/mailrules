@@ -382,7 +382,7 @@ type Limits struct {
 	// mailboxes it has already are left alone when the number goes down, but the tenant
 	// cannot move to a plan that allows fewer than it has (409 downgrade_refused). A smaller plan
 	// an Owner asked for counts from then on, and a freed seat gives no mailboxes any more, before the
-	// billing service has reported either.
+	// billing service has reported either; one that a cancelled or past-due subscription keeps for now still does.
 	Mailboxes int
 	// AIEmails is how many emails a month (a calendar month in UTC) a model may decide for
 	// the tenant on keys the operator holds (MAILRULES_MODE=cloud, the tenant has no key of
