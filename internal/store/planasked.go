@@ -162,7 +162,7 @@ func (s *Store) setAgreed(ctx context.Context, tenantID int64, about func(record
 }
 
 // MailboxPlan is what a tenant's mailbox limit follows from: the plan last reported, and what it
-// may be on already.
+// may be on already. Someone joining without an invitation is held to the seats of Asked too.
 type MailboxPlan struct {
 	PlanState
 	Asked []PlanAsked // plans an Owner asked for that may be in force
