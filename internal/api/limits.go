@@ -83,7 +83,8 @@ func (s *server) mailboxLimit() store.MailboxLimit {
 }
 
 // mailboxesOf is how many mailboxes a tenant in p may have: what the smallest plan it may be on
-// allows, the one reported, one an Owner asked for, or this one with a freed seat given back. What
+// allows, the one reported, one an Owner asked for, or this one with a freed seat given back, unless
+// that cannot be done yet (seatsStay): the seat is paid for until then, places and all. What
 // the billing service agreed to is reported only later, and a mailbox started meanwhile would run on
 // past the smaller plan's limit (MAI-407).
 func mailboxesOf(b *ext.Billing, p store.MailboxPlan) int {
@@ -103,7 +104,7 @@ func mailboxesOf(b *ext.Billing, p store.MailboxPlan) int {
 			seats.Seats = p.SeatsAgreed
 			least(seats)
 		}
-		if target := max(minSeats(t), p.SeatsUsed); p.SeatFreed && target <= maxSeats(t) { // as LowerSeats has it
+		if target := max(minSeats(t), p.SeatsUsed); p.SeatFreed && !seatsStay(p.PlanState) && target <= maxSeats(t) { // as LowerSeats has it
 			seats.Seats = target
 			least(seats)
 		}
@@ -112,6 +113,14 @@ func mailboxesOf(b *ext.Billing, p store.MailboxPlan) int {
 		least(store.Plan{Plan: a.Plan, Seats: a.Seats})
 	}
 	return n
+}
+
+// seatsStay reports whether the subscription keeps a freed seat as it stands: the billing service
+// lowers none that is cancelled for the end of its period, or whose payment is due. Once it is
+// active again the seat goes, and mailboxes connected meanwhile are left alone, as those of any team
+// whose seats go down (MAI-455).
+func seatsStay(p store.PlanState) bool {
+	return p.Status == store.StatusCancelsAtPeriodEnd || p.Status == store.StatusPastDue
 }
 
 // mailboxes is how many mailboxes the tenant may have now.
