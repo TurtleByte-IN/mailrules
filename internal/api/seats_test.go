@@ -441,6 +441,73 @@ func TestJoiningBesideAChangeOfSeats(t *testing.T) {
 	})
 }
 
+// onRead does before once, when the body is first read.
+type onRead struct {
+	io.ReadCloser
+	before func()
+}
+
+func (b *onRead) Read(p []byte) (int, error) {
+	if b.before != nil {
+		b.before()
+		b.before = nil
+	}
+	return b.ReadCloser.Read(p)
+}
+
+// An Owner's change of plan waits for its turn, and they stop being one meanwhile (MAI-449): the
+// billing service is asked for nothing.
+func TestPlanChangeByAFormerOwner(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		lose func(t *testing.T, w seatWorld) error
+	}{
+		{"made an Admin", func(t *testing.T, w seatWorld) error {
+			return w.owner.st.SetRole(t.Context(), w.tenant, w.ids["admin"], w.ids["owner"], store.RoleAdmin, w.owner.ck.t.Unix())
+		}},
+		{"removed", func(t *testing.T, w seatWorld) error {
+			_, err := w.owner.st.RemoveMember(t.Context(), testProvider, "user_o", w.owner.ck.t.Unix())
+			return err
+		}},
+		{"still an Owner", func(*testing.T, seatWorld) error { return nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newSeatWorld(t)
+			if err := w.owner.st.SetRole(t.Context(), w.tenant, w.ids["owner"], w.ids["admin"], store.RoleOwner, w.owner.ck.t.Unix()); err != nil {
+				t.Fatal(err)
+			}
+			end, err := w.owner.turns.take(t.Context(), w.tenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, reading := w.owner.h, make(chan struct{})
+			w.owner.h = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				// The body is read once they were let in as an Owner, and before the turn.
+				r.Body = &onRead{r.Body, func() { close(reading) }}
+				h.ServeHTTP(rw, r)
+			})
+			changed := make(chan reply, 1)
+			go func() { changed <- w.switchTo(yearlyFor3) }()
+			<-reading
+			err = c.lose(t, w)
+			end()
+			r := <-changed
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.name == "still an Owner" {
+				if r.status != http.StatusAccepted || len(w.svc.asked) != 1 {
+					t.Errorf("change = %d %s, asked for %v", r.status, r.raw, w.svc.asked)
+				}
+				return
+			}
+			if r.status != http.StatusForbidden || r.body.Error.Code != "role_required" || len(w.svc.asked) != 0 {
+				t.Errorf("change = %d %s, asked for %v; want 403 role_required and nothing", r.status, r.raw, w.svc.asked)
+			}
+		})
+	}
+}
+
 // Two invitations at once buy the two seats they need and no more.
 func TestTwoInvitationsAtOnce(t *testing.T) {
 	w := newSeatWorld(t)
