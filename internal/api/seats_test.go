@@ -441,6 +441,118 @@ func TestJoiningBesideAChangeOfSeats(t *testing.T) {
 	})
 }
 
+// The answer to an Owner's change is lost, and someone joins without an invitation before the change
+// is reported (MAI-448): they are held to the seats the Owner asked for, until it is known.
+func TestJoiningAfterALostAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name, choice string
+		answer       func(*seatService)
+		status       int
+		then         func(t *testing.T, w seatWorld) // before they join
+		to           string
+	}{
+		{"fewer seats, made", monthlyFor2, func(s *seatService) { s.lost = true }, http.StatusServiceUnavailable, nil, seatsFull},
+		{"fewer seats, not made", monthlyFor2, func(s *seatService) { s.err = errLost }, http.StatusServiceUnavailable, nil, seatsFull},
+		{"fewer seats, not made, and reported", monthlyFor2, func(s *seatService) { s.err = errLost }, http.StatusServiceUnavailable, func(t *testing.T, w seatWorld) {
+			w.reportAt(t, w.owner.ck.t.Add(time.Second))
+		}, "/"},
+		{"fewer seats, not made, an hour later", monthlyFor2, func(s *seatService) { s.err = errLost }, http.StatusServiceUnavailable, func(_ *testing.T, w seatWorld) {
+			w.owner.ck.t = w.owner.ck.t.Add(store.AskedFor)
+		}, "/"},
+		{"fewer seats, refused", monthlyFor2, func(s *seatService) { s.err = ext.ErrPaymentDue }, http.StatusConflict, nil, "/"},
+		{"as many seats, made", yearlyFor3, func(s *seatService) { s.lost = true }, http.StatusServiceUnavailable, nil, "/"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newSeatWorld(t)
+			w.remove("member") // two people on 3 seats
+			w.svc.set(c.answer)
+			if r := w.switchTo(c.choice); r.status != c.status {
+				t.Fatalf("change = %d %s, want %d", r.status, r.raw, c.status)
+			}
+			w.svc.set(func(s *seatService) { s.lost, s.err = false, nil })
+			if c.then != nil {
+				c.then(t, w)
+			}
+			if to := w.join("new"); to != c.to {
+				t.Errorf("joining led to %q, want %q", to, c.to)
+			}
+			w.covered(t)
+		})
+	}
+	t.Run("a move to Pro, made", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		w.remove("admin")
+		w.svc.set(func(s *seatService) { s.lost = true })
+		if r := w.switchTo(toPro); r.status != http.StatusServiceUnavailable {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+		if to := w.join("new"); to != seatsFull {
+			t.Errorf("joining led to %q, want %q", to, seatsFull)
+		}
+		w.covered(t)
+	})
+	// More seats asked for are none until the billing service says so.
+	t.Run("more seats, not made", func(t *testing.T) {
+		w := newSeatWorld(t) // three people on 3 seats
+		w.svc.set(func(s *seatService) { s.err = errLost })
+		if r := w.switchTo(`{"plan":"team","interval":"month","seats":4}`); r.status != http.StatusServiceUnavailable {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+		if to := w.join("new"); to != seatsFull {
+			t.Errorf("joining led to %q, want %q", to, seatsFull)
+		}
+		w.covered(t)
+	})
+	// A plan asked for that has no limit of people does not lift the one of the plan it is on.
+	t.Run("a move to a plan without a limit, not made", func(t *testing.T) {
+		w := newSeatWorld(t)
+		plans := billingOf(w.modules).Plans
+		pro := plans[store.PlanPro]
+		pro.Limits.Seats = ext.NoLimit
+		plans[store.PlanPro] = pro
+		w.svc.set(func(s *seatService) { s.err = errLost })
+		if r := w.switchTo(toPro); r.status != http.StatusServiceUnavailable {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+		if to := w.join("new"); to != seatsFull {
+			t.Errorf("joining led to %q, want %q", to, seatsFull)
+		}
+		w.covered(t)
+	})
+	// The billing service agreed to fewer seats, and to one more since: that one is there to take.
+	t.Run("fewer seats, agreed to, and a seat bought since", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		if r := w.switchTo(monthlyFor2); r.status != http.StatusAccepted {
+			t.Fatalf("change = %d %s", r.status, r.raw)
+		}
+		if r := w.invite("third"); r.status != http.StatusCreated {
+			t.Fatalf("invitation = %d %s", r.status, r.raw)
+		}
+		w.owner.call(http.MethodDelete, "/api/invitations/"+strconv.FormatInt(w.invitation(t, "third"), 10), "", http.StatusNoContent)
+		if to := w.join("new"); to != "/" {
+			t.Errorf("joining led to %q, want %q", to, "/")
+		}
+		w.covered(t)
+	})
+	// An invitation asks the billing service, and buys the seat that is missing.
+	t.Run("with an invitation", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.remove("member")
+		w.svc.set(func(s *seatService) { s.lost = true })
+		w.switchTo(monthlyFor2)
+		w.svc.set(func(s *seatService) { s.lost = false })
+		if r := w.invite("new"); r.status != http.StatusCreated {
+			t.Fatalf("invitation = %d %s", r.status, r.raw)
+		}
+		if to := w.join("new"); to != "/" {
+			t.Errorf("joining led to %q", to)
+		}
+		w.covered(t)
+	})
+}
+
 // onRead does before once, when the body is first read.
 type onRead struct {
 	io.ReadCloser
