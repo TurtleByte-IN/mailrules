@@ -379,7 +379,7 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		memberRole(w, role, "invite an Owner")
 		return
 	case errors.Is(err, ext.ErrNotSoldBySeat): // an Owner switched, and it is not reported yet
-		s.planRequired(w, "team")
+		s.planRequired(w, r, "team")
 		return
 	case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined):
 		slog.InfoContext(ctx, "a payment is due or was declined, so no seat was added; nobody was invited", "error", err.Error())
@@ -389,11 +389,28 @@ func (s *server) handleInvitationCreate(w http.ResponseWriter, r *http.Request) 
 		}
 		writeError(w, http.StatusConflict, "payment_due", msg, "")
 		return
+	case errors.Is(err, ext.ErrNoPaymentMethod):
+		slog.InfoContext(ctx, "the plan has no payment method, so no seat was added; nobody was invited", "error", err.Error())
+		msg := "Your plan has no payment method, so no seat could be added and nobody was invited. Add one in Manage billing, then try again."
+		if !allowed(r, store.RoleOwner) {
+			msg = "Your team's plan has no payment method, so no seat could be added and nobody was invited. Ask an Owner to add one in Manage billing, then try again."
+		}
+		writeError(w, http.StatusConflict, "no_payment_method", msg, "")
+		return
+	case errors.Is(err, ext.ErrChargeLimit):
+		slog.InfoContext(ctx, "the plan was charged too often lately, so no seat was added; nobody was invited", "error", err.Error())
+		writeError(w, http.StatusConflict, "charge_limit", "Your team's plan was changed too many times in a short while, so no seat could be added and nobody was invited. Try again in an hour. If that doesn't work, try again tomorrow.", "")
+		return
+	case errors.Is(err, ext.ErrSeatsNotSold): // support gave the team more than the plan sells: only support can add one
+		slog.WarnContext(ctx, "the billing service does not sell the seat an invitation needs; nobody was invited", "error", err.Error())
+		writeError(w, http.StatusConflict, "seats_not_sold", "Your team's plan has no free seat, and more can't be added automatically, so nobody was invited. Write to support@mailrules.app to add seats.", "")
+		return
 	case errors.As(err, &refused):
 		slog.ErrorContext(ctx, "the billing service did not add a seat for an invitation; nobody was invited", "seats", refused.seats, "error", refused.err.Error())
 		writeError(w, statusUpstream, "billing_error", "The billing service could not add a seat for this invitation, so nobody was invited. Try again in a few minutes.", "")
 		return
 	case errors.As(err, &full):
+		full.AskOwner = !allowed(r, store.RoleOwner)
 		writeError(w, http.StatusConflict, "seat_limit", full.Error(), "")
 		return
 	case errors.Is(err, store.ErrAlreadyMember):

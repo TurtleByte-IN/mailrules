@@ -83,13 +83,56 @@ func (s *Store) EndedPlan(ctx context.Context, tenantID, now int64) (EndedPlan, 
 	if err != nil {
 		return EndedPlan{}, err
 	}
-	out := EndedPlan{PlanState: st}
+	return endedPlan(ctx, tx, tenantID, st)
+}
+
+// endedPlan is EndedPlan, in tx, of the tenant's plan st.
+func endedPlan(ctx context.Context, tx *txn, tenantID int64, st PlanState) (out EndedPlan, err error) {
+	out.PlanState = st
 	if st.Ended() && !out.SecretsDeleted {
 		if out.SecretsDeleted, err = secretsGone(ctx, tx, tenantID); err != nil {
 			return EndedPlan{}, fmt.Errorf("read the tenant's plan: %w", err)
 		}
 	}
 	return out, nil
+}
+
+// Deletions are what the end-of-plan job did and will do to a tenant whose plan ended, as its people
+// are told. The zero value is a tenant whose plan runs.
+type Deletions struct {
+	SecretsDeleted bool // EndedPlan's
+	// SecretsAt and RemovedAt are when the secrets go, and everything else, as far as is known: the
+	// planned day, or a later one while a member does not have their notice in full (deletionAt),
+	// never one that has passed. SecretsAt is 0 once they are gone. Both are 0 while a warning was
+	// tried and reached nobody: nothing is deleted then, and nobody knows until when.
+	SecretsAt, RemovedAt int64
+}
+
+// Deletions returns the tenant's at now. ErrNotFound for a tenant that does not exist.
+func (s *Store) Deletions(ctx context.Context, tenantID, now int64) (Deletions, error) {
+	ctx = WithTenant(ctx, tenantID)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Deletions{}, fmt.Errorf("read when a tenant is deleted: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	st, err := s.tenantPlan(ctx, tx, tenantID, now)
+	if err != nil || !st.Ended() {
+		return Deletions{}, err
+	}
+	p, err := endedPlan(ctx, tx, tenantID, st)
+	if err != nil {
+		return Deletions{}, err
+	}
+	removed, err := deletionAt(ctx, tx, tenantID, st.EndedAt, 3, st.EndedAt+EndedRemovalDays*day, now)
+	if err != nil || p.SecretsDeleted {
+		return Deletions{SecretsDeleted: p.SecretsDeleted, RemovedAt: removed}, err
+	}
+	secrets, err := deletionAt(ctx, tx, tenantID, st.EndedAt, 2, st.EndedAt+EndedSecretsDays*day, now)
+	if err != nil || secrets == 0 || removed == 0 { // the secrets go first
+		return Deletions{}, err
+	}
+	return Deletions{SecretsAt: secrets, RemovedAt: max(secrets, removed)}, nil
 }
 
 // secretsGone reports, in tx, whether what DeleteTenantSecrets deletes was deleted already. A

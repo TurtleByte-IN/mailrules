@@ -191,3 +191,71 @@ func TestPlanNoticeIsOfOneEnd(t *testing.T) {
 		t.Errorf("once warned of it: %v", err)
 	}
 }
+
+// The days named to the team are those of the deletions: never one for secrets that are gone, nor one
+// that has passed (MAI-447).
+func TestDeletionsAreOnTheirRealDays(t *testing.T) {
+	type days struct {
+		gone             bool
+		secrets, removed int64 // in days from the end; 0: none known
+	}
+	warn := func(t *testing.T, w fworld, end int64, n int, d int64) {
+		t.Helper()
+		if err := warnAll(w.s, w.leaver.TenantID, end, n, end+d*day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		do   func(t *testing.T, w fworld, end int64)
+		at   int64
+		want days
+	}{
+		{"just ended", func(*testing.T, fworld, int64) {}, 0, days{false, 30, 90}},
+		{"warned in time", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 2, 23) }, 25, days{false, 30, 90}},
+		{"not warned yet, days late", func(*testing.T, fworld, int64) {}, 28, days{false, 35, 90}},
+		{"warned late", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 2, 28) }, 31, days{false, 35, 90}},
+		{"their day has come", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 2, 23) }, 31, days{false, 31, 90}},
+		{"the last warning late, the secrets still there", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 3, 88) }, 89, days{false, 95, 95}},
+		{"nobody could be warned", func(t *testing.T, w fworld, end int64) {
+			for _, u := range []User{w.mate, w.leaver} {
+				if err := w.s.PlanWarningRefused(t.Context(), u.TenantID, end, 2, u.ID, u.Email, true, end+23*day); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 24, days{}},
+		{"gone with the last sign-in", func(t *testing.T, w fworld, end int64) {
+			for _, sub := range []string{"user_mate", "user_leaver"} {
+				if _, err := w.s.ForgetIdentity(t.Context(), "workos", sub, end-day); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := w.db.ExecContext(t.Context(), `UPDATE accounts SET secret_enc = ? WHERE id = ?`, []byte{}, w.mateBox); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.s.SignInIdentity(t.Context(), identity("user_mate", "mate@example.com", "org_team"), end, nil); err != nil {
+				t.Fatal(err)
+			}
+		}, 5, days{true, 0, 90}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := forgetWorld(t)
+			end := teamEnd(t, w)
+			c.do(t, w, end)
+			got, err := w.s.Deletions(t.Context(), w.leaver.TenantID, end+c.at*day)
+			on := func(d int64) int64 {
+				if d == 0 {
+					return 0
+				}
+				return end + d*day
+			}
+			if want := (Deletions{SecretsDeleted: c.want.gone, SecretsAt: on(c.want.secrets), RemovedAt: on(c.want.removed)}); err != nil || got != want {
+				t.Errorf("Deletions = %+v, %v; want %+v (the plan ended at %d)", got, err, want, end)
+			}
+		})
+	}
+	w := forgetWorld(t)
+	if got, err := w.s.Deletions(t.Context(), w.leaver.TenantID, 100); err != nil || got != (Deletions{}) {
+		t.Errorf("while the trial runs = %+v, %v; want nothing", got, err)
+	}
+}

@@ -12,6 +12,7 @@ import Review from './Review.svelte';
 beforeEach(() => {
   Object.assign(review, { list: [], next: null, total: 0, undecided: 0, loaded: false, error: '' });
   limits.value = null;
+  auth.user = { id: 1, email: 'ana@example.com', role: 'owner' };
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -38,10 +39,11 @@ it('an empty queue is all clear', async () => {
 describe('the month’s AI allowance', () => {
   const nov1 = Date.UTC(2026, 10, 1) / 1000;
   const nov = new Date(nov1 * 1000).toLocaleDateString([], { day: 'numeric', month: 'long', timeZone: 'UTC' });
-  const plan = (paused: boolean, upgrade: string | null): Limits => ({
+  const plan = (paused: boolean, upgrade: string | null, more: Limits['more'] = upgrade ? 'plan' : null): Limits => ({
     mailboxes: null,
     ai_emails: { used: 3000, limit: 3000, month: '2026-10', resets_at: nov1, counted: true, paused },
     first_cleanup: null,
+    more,
     upgrade_url: upgrade,
   });
   const daemon = (l: Limits) => serve((call) => (call === 'GET /api/limits' ? [200, l] : [200, queue([8])]));
@@ -58,6 +60,22 @@ describe('the month’s AI allowance', () => {
       links.map((name) => [name, name === 'upgrade' ? upgrade : '#/settings']),
     );
     expect(await screen.findByRole('article')).toBeTruthy(); // the queue is shown below it
+  });
+
+  it.each([
+    ['owner', 'seats', null, 'Add your own model key or add seats on Plan and billing to have AI sort new mail again.', ['#/settings', '#/plan']],
+    ['owner', 'plan', '#/plan', 'Add your own model key or upgrade to have AI sort new mail again.', ['#/settings', '#/plan']],
+    ['owner', null, null, 'Add your own model key to have AI sort new mail again.', ['#/settings']],
+    ['admin', 'plan', null, 'Add your own model key, or ask an Owner of your team for a larger plan or more seats, to have AI sort new mail again.', ['#/settings']],
+    ['admin', 'seats', null, 'Add your own model key, or ask an Owner of your team for a larger plan or more seats, to have AI sort new mail again.', ['#/settings']],
+    ['member', 'seats', null, 'To have AI sort new mail again sooner, ask an Owner or Admin of your team.', []],
+  ] as const)('used up, tells an %s what they can do (more: %s)', async (role, more, upgrade, said, links) => {
+    auth.user = { id: 1, email: 'ana@example.com', role };
+    daemon(plan(true, upgrade, more));
+    render(Review);
+    const banner = await screen.findByRole('status');
+    expect(banner.textContent!.replace(/\s+/g, ' ').trim().endsWith('keep sorting. ' + said)).toBe(true);
+    expect(within(banner).queryAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(links);
   });
 
   it('is not mentioned while there is some left', async () => {

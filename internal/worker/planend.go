@@ -70,7 +70,7 @@ type PlanEnd struct {
 	// be just before the job stopped them).
 	Stop  func(accountID int64)
 	Start func(store.Account)
-	Hub   *events.Hub // tells the tenant's open screens its mailboxes lost their secrets; may be nil
+	Hub   *events.Hub // tells the tenant's open screens its mailboxes lost their secrets, and what is deleted when; may be nil
 	// Sender sends the warnings (the summary email's mail server); the daemon does not start
 	// a build that sells plans without one. A warning that reaches no member is not recorded
 	// and is tried again next tick, so no deletion comes before a warning was delivered.
@@ -134,8 +134,8 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 	if !p.Ended() {
 		// Another plan followed at once (store.TenantPlan): nothing stopped, nothing is due.
 		changed, err := j.Store.FollowPlan(store.WithActor(ctx, store.Actor{Name: "Billing service"}), tenantID, at)
-		if changed && j.Hub != nil {
-			j.Hub.Publish(tenantID, 0, events.PlanChanged, nil)
+		if changed {
+			j.planChanged(tenantID)
 		}
 		return 0, err
 	}
@@ -164,6 +164,7 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		told, sent, err := j.warn(ctx, tenantID, to, owners, p.PlanState, due)
 		if sent {
 			steps++
+			j.planChanged(tenantID) // the deletions may wait for it
 		}
 		if err != nil || !told {
 			return steps, err // no deletion either: one waits for the warning
@@ -183,6 +184,7 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 				j.Hub.Publish(tenantID, id, events.AccountStatus, a)
 			}
 		}
+		j.planChanged(tenantID)
 		slog.InfoContext(ctx, "deleted the secrets of a tenant whose plan ended", "tenant_id", tenantID, "mailboxes", len(ids))
 		steps++
 	}
@@ -198,6 +200,13 @@ func (j PlanEnd) steps(ctx context.Context, tenantID int64, now time.Time) (int,
 		steps++
 	}
 	return steps, nil
+}
+
+// planChanged has the tenant's open screens read its plan again: what is deleted, and when, is in it.
+func (j PlanEnd) planChanged(tenantID int64) {
+	if j.Hub != nil {
+		j.Hub.Publish(tenantID, 0, events.PlanChanged, nil)
+	}
 }
 
 // stopAll stops every mailbox of the tenant. When the plan no longer ended by then (one

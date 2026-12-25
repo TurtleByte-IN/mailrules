@@ -1,5 +1,6 @@
 <script lang="ts">
   import { link } from 'svelte-spa-router';
+  import MoreAi from '../lib/components/MoreAi.svelte';
   import { limits, load as loadLimits } from '../lib/state/limits.svelte';
   import { decideAgain, load, loadMore, review } from '../lib/state/review.svelte';
   import LoadError from './activity/LoadError.svelte';
@@ -25,7 +26,7 @@
     {@const until = new Date(limits.value.ai_emails.resets_at * 1000).toLocaleDateString([], { day: 'numeric', month: 'long', timeZone: 'UTC' })}
     <div role="status" class="rounded border border-warn-line bg-warn-bg px-4 py-3 text-[13.5px] text-warn">
       This month's AI-sorted emails are used up, so until {until} the emails that need AI wait here for you. Sender rules and rules built from conditions keep sorting.
-      <a href="#/settings" class="font-semibold underline">Add your own model key</a>{#if limits.value.upgrade_url}{' or '}<a href={limits.value.upgrade_url} class="font-semibold underline">upgrade</a>{/if} to have AI sort new mail again.
+      <MoreAi limits={limits.value} />
     </div>
   {/if}
   {#if review.undecided}

@@ -6,6 +6,7 @@ import type { Settings as Saved } from '../lib/api/settings';
 import { accounts } from '../lib/state/accounts.svelte';
 import { addTemplatesByName } from '../lib/state/compose.svelte';
 import { firstRun, type Step } from '../lib/state/firstrun.svelte';
+import { auth } from '../lib/state/auth.svelte';
 import { setupReturn } from '../lib/state/oneclick';
 import { load, settings } from '../lib/state/settings.svelte';
 import Setup from './Setup.svelte';
@@ -224,6 +225,15 @@ it('shows a one-click sign-in that failed from setup on the mailbox step', async
   await show('mailbox');
   expect((await screen.findByRole('alert')).textContent).toContain("The mail server didn't accept the sign-in");
   expect(firstRun.step).toBe('mailbox');
+});
+
+it('tells an Owner whose one-click sign-in from setup found no place that a seat makes room', async () => {
+  auth.user = { id: 1, email: 'ana@example.com', role: 'owner' };
+  routes['GET /api/limits'] = [200, { mailboxes: { used: 10, limit: 10, refusal: 'Full.', seat_gives: 5 }, ai_emails: null, first_cleanup: null, more: 'seats', upgrade_url: null }];
+  location.hash = '#/setup?mailbox_error=mailbox_limit';
+  await vi.waitFor(() => expect(router.querystring).toBe('mailbox_error=mailbox_limit'));
+  await show('mailbox');
+  expect((await screen.findByRole('alert')).textContent).toContain('Add a seat on Plan and billing for more room, or remove a mailbox first.');
 });
 
 it('opens the Gmail app-password guide on the mailbox step when a personal Google account tried the Google Workspace sign-in from setup', async () => {

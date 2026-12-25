@@ -3,6 +3,7 @@
 // codes are ext.Mailbox* in the daemon.
 
 import { isOwner } from './auth.svelte';
+import { limits } from './limits.svelte';
 
 const failed = "That sign-in didn't go through, so no mailbox was connected. Try again.";
 
@@ -12,8 +13,6 @@ const messages: Record<string, string> = {
   exists: 'This mailbox is already connected.',
   mismatch: "You signed in as another address than this mailbox's. Reconnect, and sign in as the mailbox's own address.",
   connect_failed: "The mail server didn't accept the sign-in, so the mailbox wasn't connected. Check that IMAP is switched on for the account, then try again.",
-  mailbox_limit: "Your plan has no room for another mailbox, so this one wasn't connected. Remove a mailbox to connect another.",
-  plan_ended: "Your plan has ended, so the mailbox wasn't connected. Subscribe on Plan and billing to connect it.",
   unverified:
     "Microsoft took the sign-in but won't open the mailbox, so it wasn't connected. For an Outlook.com, Hotmail, Live or MSN address, open Outlook.com, go to Settings → Mail → Forwarding and IMAP, verify your account there, then connect again. For a work address, ask your IT admin to switch IMAP on for your mailbox, then connect again.",
   workspace_only:
@@ -25,7 +24,22 @@ const noPlace = () =>
   'Your plan has no room for this mailbox, so it stays stopped. ' +
   (isOwner() ? 'Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first.' : 'Ask an Owner of your team for more room.');
 
-const reason = (code: string) => (code === 'no_place' ? noPlace() : Object.hasOwn(messages, code) ? messages[code] : failed);
+/** Why the plan took no new mailbox, with what the signed-in person can do. Only the loaded limits tell whether a seat makes room. */
+export const noRoom = () =>
+  "Your plan has no room for another mailbox, so this one wasn't connected. " +
+  (!isOwner()
+    ? 'Ask an Owner of your team for more room, or remove a mailbox of your own first.'
+    : limits.value?.mailboxes?.seat_gives
+      ? 'Add a seat on Plan and billing for more room, or remove a mailbox first.'
+      : 'Remove a mailbox to connect another.');
+
+const planEnded = () =>
+  "Your plan has ended, so the mailbox wasn't connected. " +
+  (isOwner() ? 'Subscribe on Plan and billing to connect it.' : 'Ask an Owner of your team to subscribe, then connect it again.');
+
+const byRole: Record<string, () => string> = { no_place: noPlace, mailbox_limit: noRoom, plan_ended: planEnded };
+
+const reason = (code: string) => (Object.hasOwn(byRole, code) ? byRole[code]() : Object.hasOwn(messages, code) ? messages[code] : failed);
 
 export interface MailboxReturn {
   /** The mailbox just added: the wizard opens at its Rules step for it. */
@@ -34,6 +48,8 @@ export interface MailboxReturn {
   reconnected?: number;
   /** Why the sign-in failed, as a sentence to show (a code it does not know reads as refused). */
   error?: string;
+  /** The error is noRoom's to an Owner: load the limits, then ask it again, before it is shown. */
+  needsLimits?: boolean;
   /** A personal Google account tried the Google Workspace sign-in: the wizard opens at Gmail's app-password guide. */
   gmailAppPassword?: boolean;
 }
@@ -46,6 +62,7 @@ export function mailboxReturn(query: string): MailboxReturn {
     added: Number(q.get('added')) || undefined,
     reconnected: Number(q.get('reconnected')) || undefined,
     error: code === null ? undefined : reason(code),
+    needsLimits: (code === 'mailbox_limit' && isOwner()) || undefined,
     gmailAppPassword: code === 'workspace_only' || undefined,
   };
 }

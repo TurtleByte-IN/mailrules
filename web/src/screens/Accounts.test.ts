@@ -47,7 +47,7 @@ beforeEach(() => {
   routes = {
     'GET /api/presets': [200, { items: [{ name: 'icloud', label: 'iCloud Mail', host: 'imap.mail.me.com', port: 993, tls_mode: 'implicit', help_url: '', local_part_login: true }] }],
     'GET /api/accounts/1/folders': [200, { items: [{ name: 'Archive', delimiter: '/', special_use: '\\Archive' }, { name: 'INBOX', delimiter: '/', special_use: '' }, { name: 'Work', delimiter: '/', special_use: '' }] }],
-    'GET /api/limits': [200, { mailboxes: null, ai_emails: null, first_cleanup: null, upgrade_url: null }],
+    'GET /api/limits': [200, { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null }],
   };
   fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
@@ -90,7 +90,7 @@ it("says why no mailbox can be added when the plan's are all in use, and opens t
   expect(screen.queryByRole('status')).toBeNull();
 
   // A mailbox removed elsewhere, or a bigger plan: the next click asks again and the wizard opens.
-  routes['GET /api/limits'] = [200, { mailboxes: { used: 1, limit: 2, refusal: null }, ai_emails: null, first_cleanup: null, upgrade_url: null }];
+  routes['GET /api/limits'] = [200, { mailboxes: { used: 1, limit: 2, refusal: null }, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null }];
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   expect(await screen.findByRole('button', { name: 'Continue' })).toBeTruthy();
   expect(screen.queryByRole('status')).toBeNull();
@@ -709,4 +709,39 @@ it('offers no Add mailbox once the plan has ended', async () => {
   await show(acct());
   expect(screen.queryByRole('button', { name: 'Add mailbox' })).toBeNull();
   plan.value = null;
+});
+
+const seatFull = 'Your plan allows 10 mailboxes, and 10 are connected already. Add a seat on Plan and billing for 5 more, or remove a mailbox first.';
+const teamFull = (refusal: string, seat_gives: number | null) => [200, { mailboxes: { used: 10, limit: 10, refusal, seat_gives }, ai_emails: null, first_cleanup: null, more: 'seats', upgrade_url: null }] as [number, unknown];
+
+it('takes an Owner whose team can add a seat to Plan and billing', async () => {
+  auth.user = { id: 1, email: 'ana@example.com', role: 'owner' };
+  routes['GET /api/limits'] = teamFull(seatFull, 5);
+  await show(acct());
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  const why = await screen.findByRole('status');
+  expect(why.querySelector('span')!.textContent).toBe(seatFull);
+  expect(within(why).getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual([['Plan and billing', '#/plan']]);
+});
+
+it.each(['admin', 'member'] as const)('offers an %s nothing to buy when every place is taken', async (role) => {
+  auth.user = { id: 1, email: 'ana@example.com', role };
+  const said = 'Your plan allows 10 mailboxes, and 10 are connected already. Ask an Owner of your team for more room, or remove a mailbox of your own first.';
+  routes['GET /api/limits'] = teamFull(said, null);
+  await show(acct());
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  const why = await screen.findByRole('status');
+  expect(why.querySelector('span')!.textContent).toBe(said);
+  expect(within(why).queryByRole('link')).toBeNull();
+});
+
+it('tells an Owner back from a one-click sign-in with no place left that a seat makes room', async () => {
+  auth.user = { id: 1, email: 'ana@example.com', role: 'owner' };
+  routes['GET /api/limits'] = teamFull(seatFull, 5);
+  location.hash = '#/accounts?mailbox_error=mailbox_limit';
+  await vi.waitFor(() => expect(router.querystring).toBe('mailbox_error=mailbox_limit'));
+  await show(acct());
+  const why = await screen.findByRole('alert');
+  expect(why.querySelector('span')!.textContent).toBe("Your plan has no room for another mailbox, so this one wasn't connected. Add a seat on Plan and billing for more room, or remove a mailbox first.");
+  expect(within(why).getByRole('link', { name: 'Plan and billing' }).getAttribute('href')).toBe('#/plan');
 });

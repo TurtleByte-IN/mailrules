@@ -2,8 +2,10 @@
   import { onMount } from 'svelte';
   import { replace, router } from 'svelte-spa-router';
   import type { Decider } from '../lib/api/settings';
+  import PlanText from '../lib/components/PlanText.svelte';
   import { close, firstRun, next, skip, stepNames } from '../lib/state/firstrun.svelte';
-  import { mailboxReturn } from '../lib/state/oneclick';
+  import { load as loadLimits } from '../lib/state/limits.svelte';
+  import { mailboxReturn, noRoom } from '../lib/state/oneclick';
   import { findWorkspace, hosted, load, settings } from '../lib/state/settings.svelte';
   import Wizard from './accounts/Wizard.svelte';
   import DeciderFields from './settings/DeciderFields.svelte';
@@ -26,7 +28,8 @@
   // Google account turned away by the Google Workspace sign-in opens at Gmail's app-password guide.
   const back = mailboxReturn(router.querystring ?? '');
   if (router.querystring) replace('/setup');
-  let returnError = $state(back.error);
+  let returnError = $state(back.needsLimits ? undefined : back.error);
+  if (back.needsLimits) loadLimits().then(() => (returnError = noRoom()));
 
   // The guide only exists right after the admin account was created; opened any other way
   // (a reload, a typed link) it gives way to Overview. Closing it opens a screen of its own.
@@ -90,7 +93,7 @@
       </div>
       {#if returnError}
         <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded bg-trash-bg px-[18px] py-3 text-trash">
-          <span>{returnError}</span>
+          <span><PlanText text={returnError} /></span>
           <button type="button" class="btn" onclick={() => (returnError = undefined)}>Dismiss</button>
         </div>
       {/if}

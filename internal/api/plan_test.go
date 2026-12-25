@@ -409,10 +409,27 @@ func TestPlanEndedIsReadOnly(t *testing.T) {
 	p := e.call(http.MethodGet, "/api/plan", "", http.StatusOK)
 	conform(t, e.doc, "PlanInfo", p)
 	ended := e.ck.t.Unix()
-	if p["plan"] != "ended" || p["read_only"] != true || p["ended_at"] != float64(ended) ||
+	if p["plan"] != "ended" || p["read_only"] != true || p["ended_at"] != float64(ended) || p["secrets_deleted"] != false ||
 		p["secrets_deleted_at"] != float64(ended+30*24*3600) || p["removed_at"] != float64(ended+90*24*3600) {
 		t.Fatalf("ended plan = %v", p)
 	}
+	// The mailbox's password gone, no day is named for it (MAI-447).
+	var secret []byte
+	if err := e.db.QueryRowContext(t.Context(), `SELECT secret_enc FROM accounts WHERE id = 1`).Scan(&secret); err != nil {
+		t.Fatal(err)
+	}
+	password := func(sealed []byte) {
+		if _, err := e.db.ExecContext(t.Context(), `UPDATE accounts SET secret_enc = ? WHERE id = 1`, sealed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	password([]byte{})
+	p = e.call(http.MethodGet, "/api/plan", "", http.StatusOK)
+	conform(t, e.doc, "PlanInfo", p)
+	if p["secrets_deleted"] != true || p["secrets_deleted_at"] != nil || p["removed_at"] != float64(ended+90*24*3600) {
+		t.Errorf("without a password = %v", p)
+	}
+	password(secret)
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPatch, "/api/settings", `{"min_confidence":0.8}`},
 		{http.MethodPost, "/api/rules/batch", `{"rules":[{"name":"x","conditions":{"field":"subject","op":"contains","value":"x"},"actions":[{"type":"keep"}]}]}`},
@@ -500,6 +517,8 @@ func TestBillingFailureSaysWhy(t *testing.T) {
 	down := errors.New("paddle: forbidden")
 	check(http.MethodPost, "/api/plan/checkout", pro, down, http.StatusServiceUnavailable, "billing_error",
 		"Checkout could not start. Try again later, or write to support@mailrules.app if it keeps failing.")
+	check(http.MethodPost, "/api/plan/checkout", pro, fmt.Errorf("billing: %w", ext.ErrEmailRefused), http.StatusConflict, "email_refused",
+		"Checkout could not start, because our payment service doesn't accept your email address. Write to support@mailrules.app and we'll help you.")
 	e.onPlan(store.PlanPro)
 	check(http.MethodPost, "/api/plan/change", personal, down, http.StatusServiceUnavailable, "billing_error",
 		"The billing service did not confirm this change. Try again in a few minutes, or write to support@mailrules.app if it keeps failing.")

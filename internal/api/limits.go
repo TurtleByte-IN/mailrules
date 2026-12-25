@@ -136,10 +136,10 @@ func (s *server) mailboxes(ctx context.Context, tenantID int64) (int, error) {
 	return limit(p), nil
 }
 
-// mailboxRoom answers 409 mailbox_limit, and returns false, when the tenant has all the mailboxes it
+// mailboxRoom answers 409 mailbox_limit, and returns false, when the person's tenant has all the mailboxes it
 // may. saveAccount checks again as it stores the new one.
-func (s *server) mailboxRoom(w http.ResponseWriter, r *http.Request, tenantID int64) bool {
-	err := s.mailboxRoomFor(r.Context(), tenantID)
+func (s *server) mailboxRoom(w http.ResponseWriter, r *http.Request) bool {
+	err := s.mailboxRoomFor(r.Context(), user(r))
 	var full *store.MailboxLimitError
 	switch {
 	case errors.As(err, &full):
@@ -152,21 +152,52 @@ func (s *server) mailboxRoom(w http.ResponseWriter, r *http.Request, tenantID in
 	return true
 }
 
-// mailboxRoomFor is mailboxRoom's check: a *store.MailboxLimitError when the tenant has no room for
-// another mailbox.
-func (s *server) mailboxRoomFor(ctx context.Context, tenantID int64) error {
-	most, err := s.mailboxes(ctx, tenantID)
+// mailboxRoomFor is mailboxRoom's check: a *store.MailboxLimitError, saying what u can do about it,
+// when their tenant has no room for another mailbox.
+func (s *server) mailboxRoomFor(ctx context.Context, u store.User) error {
+	most, err := s.mailboxes(ctx, u.TenantID)
 	if err != nil || most < 0 {
 		return err
 	}
-	have, err := s.store.PlacedAccounts(ctx, tenantID)
+	have, err := s.store.PlacedAccounts(ctx, u.TenantID)
 	if err != nil {
 		return err
 	}
 	if len(have) >= most {
-		return &store.MailboxLimitError{Limit: most, Connected: len(have)}
+		return s.mailboxesFull(ctx, u, store.MailboxLimitError{Limit: most, Connected: len(have)})
 	}
 	return nil
+}
+
+// mailboxesFull is full with what u can do about it: an Owner may buy a seat, where one more would
+// make room, and anyone else asks an Owner.
+func (s *server) mailboxesFull(ctx context.Context, u store.User, full store.MailboxLimitError) error {
+	if u.Role != store.RoleOwner {
+		full.AskOwner = true
+		return &full
+	}
+	p, err := s.store.TenantPlan(ctx, u.TenantID, s.now().Unix())
+	if err != nil {
+		return fmt.Errorf("the tenant's plan: %w", err)
+	}
+	t, ok := perSeat(s.billing(), p)
+	each := t.Limits.Mailboxes
+	switch {
+	case !ok || full.Limit != each*p.SeatsAgreed: // a smaller plan asked for, or a seat given back, is what limits it
+	case moreSeats(t, p):
+		if full.Connected < full.Limit+each {
+			full.SeatGives = each
+		}
+	case p.SeatsAgreed >= maxSeats(t):
+		full.MostSeats = true
+	}
+	return &full
+}
+
+// moreSeats reports whether an Owner of a team in p, on a plan of terms t sold by the seat, can buy
+// one more now: the plan sells more than it has, and no payment is due, which stops every change.
+func moreSeats(t ext.PlanTerms, p store.PlanState) bool {
+	return p.SeatsAgreed > 0 && p.SeatsAgreed < maxSeats(t) && p.Status != store.StatusPastDue
 }
 
 // placeFor checks that the tenant has a place for a, a mailbox whose secret was deleted and
@@ -187,6 +218,8 @@ type mailboxUseJSON struct {
 	// Refusal is the sentence a new mailbox is refused with while the tenant has no room for
 	// one; nil while it has.
 	Refusal *string `json:"refusal"`
+	// SeatGives is how many mailboxes one more seat brings, to an Owner who can buy one that makes room.
+	SeatGives *int `json:"seat_gives"`
 }
 
 // useJSON is how much of a one-time grant is used.
@@ -217,9 +250,15 @@ func (s *server) handleLimits(w http.ResponseWriter, r *http.Request) {
 		Mailboxes    *mailboxUseJSON `json:"mailboxes"`
 		AIEmails     *aiEmailsJSON   `json:"ai_emails"`
 		FirstCleanup *useJSON        `json:"first_cleanup"`
+		More         *string         `json:"more"`
 		UpgradeURL   *string         `json:"upgrade_url"`
 	}{}
-	if s.morePlan(l) {
+	var upgradable bool
+	if out.More, upgradable, err = s.more(ctx, v.TenantID, l); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if upgradable && allowed(r, store.RoleOwner) {
 		upgrade := "#/plan"
 		out.UpgradeURL = &upgrade
 	}
@@ -236,8 +275,16 @@ func (s *server) handleLimits(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Mailboxes = &mailboxUseJSON{Used: len(have), Limit: most}
 		if len(have) >= most {
-			why := (&store.MailboxLimitError{Limit: most, Connected: len(have)}).Error()
+			err := s.mailboxesFull(ctx, user(r), store.MailboxLimitError{Limit: most, Connected: len(have)})
+			if !errors.Is(err, store.ErrMailboxLimit) {
+				internalError(w, r, err)
+				return
+			}
+			why := err.Error()
 			out.Mailboxes.Refusal = &why
+			if full := (*store.MailboxLimitError)(nil); errors.As(err, &full) && full.SeatGives > 0 {
+				out.Mailboxes.SeatGives = &full.SeatGives
+			}
 		}
 	}
 	if l.AIEmails >= 0 {
@@ -265,16 +312,43 @@ func (s *server) handleLimits(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// morePlan reports whether a plan on sale gives more mailboxes or AI-sorted emails than l:
-// where an upgrade link may go.
-func (s *server) morePlan(l ext.Limits) bool {
+// What an Owner can buy to raise the tenant's limits (more).
+const (
+	morePlan = "plan"  // a larger plan
+	moreSeat = "seats" // more seats of the plan it is on
+)
+
+// more is what an Owner of the tenant, whose limits are l, can buy to raise them, or nil: a plan on
+// sale that gives more mailboxes or AI-sorted emails, or more seats of the plan it is on. upgrade
+// reports whether such a plan gives more with a single seat, where an upgrade link may go.
+func (s *server) more(ctx context.Context, tenantID int64, l ext.Limits) (what *string, upgrade bool, err error) {
 	b := s.billing()
 	if b == nil {
-		return false
+		return nil, false, nil
 	}
+	plan, seats := morePlan, moreSeat
+	if largerPlan(b, l, func(ext.PlanTerms) int { return 1 }) {
+		return &plan, true, nil
+	}
+	p, err := s.store.TenantPlan(ctx, tenantID, s.now().Unix())
+	if err != nil {
+		return nil, false, fmt.Errorf("the tenant's plan: %w", err)
+	}
+	if t, ok := perSeat(b, p); ok && moreSeats(t, p) {
+		return &seats, false, nil
+	}
+	if largerPlan(b, l, maxSeats) {
+		return &plan, false, nil
+	}
+	return nil, false, nil
+}
+
+// largerPlan reports whether a plan on sale gives more mailboxes or AI-sorted emails than l, one sold
+// by the seat with as many as seats says.
+func largerPlan(b *ext.Billing, l ext.Limits, seats func(ext.PlanTerms) int) bool {
 	more := func(have, other int) bool { return have >= 0 && (other < 0 || other > have) }
 	for _, id := range soldPlans(b) {
-		o := b.Plans[id].Limits
+		o := limitsOf(b, store.PlanState{Plan: store.Plan{Plan: id, Seats: seats(b.Plans[id])}})
 		if more(l.Mailboxes, o.Mailboxes) || more(l.AIEmails, o.AIEmails) {
 			return true
 		}

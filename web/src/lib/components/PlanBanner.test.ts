@@ -24,6 +24,7 @@ const info = (over: Partial<PlanInfo> = {}): PlanInfo => ({
   trial_ends_at: trialEnd,
   trial_days_left: 5,
   ended_at: null,
+  secrets_deleted: false,
   secrets_deleted_at: null,
   removed_at: null,
   read_only: false,
@@ -58,10 +59,20 @@ it.each([
   expect(within(banner).getByRole('link', { name: 'Subscribe' }).getAttribute('href')).toBe('#/plan');
 });
 
-it('says the passwords were deleted once that day has passed', () => {
-  plan.value = ended({ ended_at: now - 40 * day, secrets_deleted_at: now - 10 * day, removed_at: now + 50 * day });
+it.each(['owner', 'admin', 'member'] as const)('tells an %s the passwords are gone, with no day for them', (role) => {
+  as(role);
+  plan.value = ended({ secrets_deleted: true, secrets_deleted_at: null });
   render(PlanBanner);
-  expect(screen.getByRole('status').textContent).toContain(`Mailbox passwords were deleted on ${fullDay(now - 10 * day)}`);
+  const said = screen.getByRole('status').textContent;
+  expect(said).toContain(`Mailbox passwords were deleted already, and everything else is deleted on ${fullDay(trialEnd + 90 * day)}.`);
+  expect(said).not.toContain('Mailbox passwords are deleted');
+});
+
+it('names no day while none is known', () => {
+  plan.value = ended({ secrets_deleted_at: null, removed_at: null });
+  render(PlanBanner);
+  expect(screen.getByRole('status').textContent).toContain('stay readable.');
+  expect(screen.getByRole('status').textContent).not.toContain('deleted');
 });
 
 it.each([
@@ -94,7 +105,7 @@ it.each(['admin', 'member'] as const)('tells an %s the plan ended and who can su
   render(PlanBanner);
   const banner = screen.getByRole('status');
   expect(banner.textContent).toContain('Your trial has ended.');
-  expect(banner.textContent).toContain("Ask the team's owner to subscribe.");
+  expect(banner.textContent).toContain("Ask an Owner of your team to subscribe.");
   expect(within(banner).queryByRole('link')).toBeNull();
 });
 
@@ -102,6 +113,6 @@ it('tells a member the trial is ending and who can subscribe', () => {
   as('member');
   plan.value = info({ trial_days_left: 1 });
   render(PlanBanner);
-  expect(screen.getByText(/Your trial ends in 1 day\. Ask the team's owner to subscribe\./)).toBeTruthy();
+  expect(screen.getByText(/Your trial ends in 1 day\. Ask an Owner of your team to subscribe\./)).toBeTruthy();
   expect(screen.queryByRole('link')).toBeNull();
 });

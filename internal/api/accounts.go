@@ -332,7 +332,7 @@ func (s *server) handleAccountTest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.mailboxRoom(w, r, viewer(r).TenantID) {
+	if !s.mailboxRoom(w, r) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -415,7 +415,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.mailboxRoom(w, r, viewer(r).TenantID) {
+	if !s.mailboxRoom(w, r) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -431,7 +431,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "account_exists", "This mailbox is already connected.", "username")
 		return
 	}
-	acct, err := s.saveAccount(ctx, user(r).ID, c, in.Password)
+	acct, err := s.saveAccount(ctx, user(r), c, in.Password)
 	var full *store.MailboxLimitError
 	if errors.As(err, &full) { // another mailbox took the last place meanwhile
 		writeError(w, http.StatusConflict, "mailbox_limit", full.Error(), "")
@@ -461,12 +461,16 @@ func (s *server) alreadyConnected(ctx context.Context, tenantID int64, host, use
 	return false, nil
 }
 
-// saveAccount stores a mailbox for userID with its secret and what first connect found
+// saveAccount stores a mailbox for u with its secret and what first connect found
 // (folders, and the watch position: only mail that arrives from now on is sorted), and
-// starts watching it. One over the mailboxes the user's tenant may have (mailboxLimit) is a *store.MailboxLimitError, and nothing is stored.
-func (s *server) saveAccount(ctx context.Context, userID int64, c connected, secret string) (store.Account, error) {
-	c.account.UserID, c.account.CreatedAt = userID, s.now().Unix()
+// starts watching it. One over the mailboxes their tenant may have (mailboxLimit) is a
+// *store.MailboxLimitError, saying what u can do about it, and nothing is stored.
+func (s *server) saveAccount(ctx context.Context, u store.User, c connected, secret string) (store.Account, error) {
+	c.account.UserID, c.account.CreatedAt = u.ID, s.now().Unix()
 	acct, err := s.store.CreateAccountWithin(ctx, c.account, secret, s.mailboxLimit(), c.account.CreatedAt)
+	if full := (*store.MailboxLimitError)(nil); errors.As(err, &full) {
+		return store.Account{}, s.mailboxesFull(ctx, u, *full)
+	}
 	if err == nil {
 		err = s.store.SaveFolders(ctx, acct.ID, c.folders)
 	}
