@@ -119,7 +119,7 @@ describe('an Admin', () => {
     await list();
     expect(screen.queryByRole('button', { name: 'Add a seat and send' })).toBeNull();
     const form = screen.getByRole('button', { name: 'Send invitation' }).closest('form')!;
-    expect(form.textContent!.replace(/\s+/g, ' ')).toContain(said);
+    expect(form.textContent!.replace(/\s+/g, ' ')).toContain(said + ' An invitation expires after 7 days.');
     expect(form.textContent).not.toContain('charged now');
     plan.value = null;
   });
