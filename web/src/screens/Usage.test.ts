@@ -10,7 +10,7 @@ import Usage from './Usage.svelte';
 let reply: [status: number, body: unknown];
 /** GET /api/limits: self-host's, with no limits, unless a test sets a plan. */
 let plan: Limits;
-const selfHost: Limits = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null };
+const selfHost: Limits = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null, payment_due: false };
 
 const stats = (over: Partial<StatsUsage> = {}): StatsUsage => ({
   range: 'month',
@@ -154,6 +154,19 @@ describe('the plan', () => {
     expect(status.getAllByRole('link').map((a) => a.textContent)).toEqual(links);
     expect(status.getByRole('link', { name: 'Add your own model key' }).getAttribute('href')).toBe('#/settings');
     if (upgrade) expect(status.getByRole('link', { name: 'upgrade' }).getAttribute('href')).toBe(upgrade);
+  });
+
+  it.each([
+    ['owner', "Add your own model key to have AI sort new mail again. Your last payment failed, so your plan can't be made larger yet. Update the payment method on Plan and billing first.", ['#/settings', '#/plan']],
+    ['admin', "Add your own model key to have AI sort new mail again. The last payment for your team's plan failed, so the plan can't be made larger yet. Ask an Owner of your team to update the payment method first.", ['#/settings']],
+    ['member', 'To have AI sort new mail again sooner, ask an Owner or Admin of your team.', []],
+  ] as const)('used up while a payment is due, tells an %s to buy nothing before it is paid', async (role, said, links) => {
+    auth.user = { id: 1, email: 'ana@example.com', role };
+    plan = { ...selfHost, ai_emails: ai({ used: 3000, paused: true }), payment_due: true };
+    render(Usage);
+    const banner = await screen.findByRole('status');
+    expect(banner.textContent!.replace(/\s+/g, ' ').trim().endsWith('keep sorting. ' + said)).toBe(true);
+    expect(within(banner).queryAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(links);
   });
 
   it.each([

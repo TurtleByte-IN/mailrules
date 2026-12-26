@@ -75,6 +75,9 @@ export async function load() {
 /** The plan has ended: nothing is sorted and the daemon refuses changes (403 plan_ended). */
 export const readOnly = () => plan.value?.read_only === true;
 
+/** A payment is due: until it is made, the billing service refuses every change of the plan. */
+export const paymentDue = () => plan.value?.status === 'past_due';
+
 /**
  * An Owner's plan has ended, or is one for a single person (it has no seats), with other people, or
  * invitations, still in the team: Members is offered so that they can remove them, which that plan, or

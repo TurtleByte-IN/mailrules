@@ -667,7 +667,11 @@ func (s *Store) placeFor(ctx context.Context, q querier, a Account, limit Mailbo
 	case gone:
 		return ErrNotFound
 	case max >= 0 && others >= max:
-		return &NoPlaceError{Limit: max, Others: others, Owner: owner}
+		p, err := s.tenantPlan(ctx, q, a.TenantID, now)
+		if err != nil {
+			return fmt.Errorf("find a place for a mailbox: %w", err)
+		}
+		return &NoPlaceError{Limit: max, Others: others, Owner: owner, PaymentDue: p.Status == StatusPastDue}
 	}
 	return nil
 }

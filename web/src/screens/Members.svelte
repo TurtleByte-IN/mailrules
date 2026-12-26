@@ -6,7 +6,8 @@
   import Waiting from '../lib/components/Waiting.svelte';
   import { fullDay } from '../lib/format';
   import { auth, canManage, isOwner } from '../lib/state/auth.svelte';
-  import { plan, readOnly } from '../lib/state/plan.svelte';
+  import PlanText from '../lib/components/PlanText.svelte';
+  import { paymentDue, plan, readOnly } from '../lib/state/plan.svelte';
   import { settings } from '../lib/state/settings.svelte';
   import { flash } from '../lib/state/toast.svelte';
 
@@ -41,9 +42,10 @@
   let inviteError = $state('');
   // On a plan sold by the seat (the daemon gives its price), an invitation while every seat is
   // taken buys one more at once, up to the most the plan sells; removing someone or revoking an
-  // invitation gives one back.
+  // invitation gives one back. While a payment is due, none can be bought.
   const perSeat = $derived(team?.seats.price ?? null);
-  const addsSeat = $derived(!!team && perSeat !== null && team.seats.limit !== null && team.seats.used >= team.seats.limit && team.seats.used < (team.seats.max ?? Infinity));
+  const full = $derived(!!team && perSeat !== null && team.seats.limit !== null && team.seats.used >= team.seats.limit && team.seats.used < (team.seats.max ?? Infinity));
+  const addsSeat = $derived(full && !paymentDue());
 
   async function load() {
     loadError = '';
@@ -227,8 +229,10 @@
               <button type="submit" class="btn-primary min-h-11 px-4" disabled={inviting || !email.trim()}>{inviting ? 'Sending…' : addsSeat ? 'Add a seat and send' : 'Send invitation'}</button>
             </div>
             <p class="text-[12.5px] text-secondary">
-              {#if addsSeat}Every seat is taken, so this invitation adds one to your plan at once: {perSeat}, charged now for the rest of the billing period. Revoking it, or removing a member, brings your seats back down to those in use, credited on your next bill.{:else}The invitation takes a seat.{/if}
-              It expires after 7 days. An Admin manages the shared rules, settings and members; a Member's own mailboxes are sorted by them.
+              {#if addsSeat}Every seat is taken, so this invitation adds one to your plan at once: {perSeat}, charged now for the rest of the billing period. Revoking it, or removing a member, brings your seats back down to those in use, credited on your next bill.{:else if full}<PlanText text={owner
+                ? "Every seat is taken, and your last payment failed, so no seat can be added yet. Update the payment method on Plan and billing, or revoke an invitation or remove a member first."
+                : "Every seat is taken, and the last payment for your team's plan failed, so no seat can be added yet. Ask an Owner of your team to update the payment method, or revoke an invitation or remove a member first."} />{:else}The invitation takes a seat.{/if}
+              {addsSeat || !full ? 'It' : 'An invitation'} expires after 7 days. An Admin manages the shared rules, settings and members; a Member's own mailboxes are sorted by them.
             </p>
             {#if inviteError}<p role="alert" class="text-[13px] text-trash">{inviteError}</p>{/if}
           </form>
