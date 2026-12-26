@@ -1,6 +1,6 @@
 <script lang="ts">
   import Router, { replace } from 'svelte-spa-router';
-  import { close as closeEvents, open as openEvents } from './lib/api/events';
+  import { close as closeEvents, onReconnect, open as openEvents } from './lib/api/events';
   import Nav from './lib/components/Nav.svelte';
   import PlanBanner from './lib/components/PlanBanner.svelte';
   import { accounts, load as loadAccounts } from './lib/state/accounts.svelte';
@@ -8,6 +8,7 @@
   import { firstRun, settle } from './lib/state/firstrun.svelte';
   import { setupReturn } from './lib/state/oneclick';
   import { load as loadPlan } from './lib/state/plan.svelte';
+  import { refresh } from './lib/state/refresh';
   import { load as loadReview } from './lib/state/review.svelte';
   import { load as loadRules } from './lib/state/rules.svelte';
   import { load as loadSettings, settings, toggleDryRun } from './lib/state/settings.svelte';
@@ -27,6 +28,7 @@
   }
 
   start();
+  onReconnect(refresh);
 
   $effect(() => {
     if (auth.status === 'in') {

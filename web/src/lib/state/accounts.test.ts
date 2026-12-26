@@ -69,6 +69,37 @@ describe('load', () => {
   });
 });
 
+describe('a list that was on its way', () => {
+  /** Stubs fetch so that each GET of the list waits for its answer. */
+  function slow() {
+    const answers: ((list: Account[]) => void)[] = [];
+    vi.stubGlobal('fetch', vi.fn((_: string, init: RequestInit) =>
+      init.method === 'DELETE' ? Promise.resolve(new Response(null, { status: 204 })) : new Promise((done) => answers.push((items) => done(new Response(JSON.stringify({ items })))))));
+    return answers;
+  }
+
+  it('never undoes what a mailbox became meanwhile, nor brings a removed one back', async () => {
+    const answers = slow();
+    const loading = load();
+    dispatch('account.status', acct({ id: 1, status: 'error' }));
+    await remove(2);
+    dispatch('account.status', acct({ id: 2, status: 'live' })); // trails the removal
+    answers[0]([acct({ id: 1, status: 'new' }), acct({ id: 2 }), acct({ id: 3 })]);
+    await loading;
+    expect(accounts.list.map((a) => [a.id, a.status])).toEqual([[1, 'error'], [3, 'live']]);
+  });
+
+  it('never replaces a list asked for after it', async () => {
+    const answers = slow();
+    const [first, second] = [load(), load()];
+    answers[1]([acct({ id: 5 })]);
+    await second;
+    answers[0]([acct({ id: 4 })]);
+    await first;
+    expect(accounts.list.map((a) => a.id)).toEqual([5]);
+  });
+});
+
 it('creates a mailbox, sending the password once and keeping none of it', async () => {
   const f = serve({ 'POST /api/accounts': [201, { account: acct({ id: 3, label: 'new@icloud.com', status: 'new' }) }] });
   const a = await connect({ preset: 'icloud', username: 'new@icloud.com', password: 'abcd-efgh-ijkl-mnop' });
