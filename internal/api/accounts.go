@@ -96,7 +96,7 @@ func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Accoun
 		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: s.lastError(ctx, v, a),
 		LastEventAt: ts(a.LastEventAt), Capabilities: append([]string{}, a.Capabilities...), CreatedAt: a.CreatedAt,
 		Shared: a.Shared, Mine: a.UserID == v.UserID, CertFingerprint: a.CertFingerprint, OneClick: a.OAuth, Module: a.Module || a.OAuth}
-	_, out.PlanEnded = store.PlanEndedError(a)
+	_, out.PlanEnded = store.PlanEndedError(a, store.PlanEndedReader{})
 	for _, c := range a.Capabilities {
 		out.CanMove = out.CanMove || c == "MOVE" || c == "UIDPLUS"
 	}
@@ -109,22 +109,24 @@ func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Accoun
 	return out
 }
 
-// lastError is a's LastError as v reads it: only an Owner is told to subscribe, anyone else to ask one.
-// The role is read now, since an event stream outlives a change of it.
+// lastError is a's LastError as v reads it. Why a mailbox stopped once the plan had ended follows the
+// plan as it is now, the reader's role and whether the mailbox is theirs (store.PlanEndedError): all of
+// it is read now, since an event stream outlives a change of any.
 func (s *server) lastError(ctx context.Context, v store.Viewer, a store.Account) string {
-	askOwner, ok := store.PlanEndedError(a)
-	if !ok {
+	if _, ok := store.PlanEndedError(a, store.PlanEndedReader{}); !ok {
 		return a.LastError
 	}
 	u, err := s.store.User(ctx, v.UserID)
+	var p store.PlanState
+	if err == nil {
+		p, err = s.store.TenantPlan(ctx, v.TenantID, s.now().Unix())
+	}
 	if err != nil {
-		slog.WarnContext(ctx, "could not read who sees a mailbox's status; shown as stored", "account", a.ID, "error", err.Error())
+		slog.WarnContext(ctx, "could not read who sees a mailbox's status, or their plan; shown as stored", "account", a.ID, "error", err.Error())
 		return a.LastError
 	}
-	if u.Role != store.RoleOwner {
-		return askOwner
-	}
-	return a.LastError
+	says, _ := store.PlanEndedError(a, store.PlanEndedReader{Ended: p.Ended(), Owner: u.Role == store.RoleOwner, Mine: a.UserID == v.UserID})
+	return says
 }
 
 func foldersJSON(folders []store.Folder) []folderJSON {
@@ -375,7 +377,7 @@ func (s *server) handleStoredAccountTest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if a.SecretGone {
-		secretGone(w, a)
+		s.secretGone(w, r, a)
 		return
 	}
 	var secret string
@@ -395,17 +397,18 @@ func (s *server) handleStoredAccountTest(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// secretGone answers for a mailbox whose secret was deleted (its owner's sign-in was
-// deleted, then they signed in again): nothing can log in to it until they enter a new
-// password, or, for a mailbox a module connected, sign in to the provider again.
-func secretGone(w http.ResponseWriter, a store.Account) {
+// secretGone answers for a mailbox of the person's own whose secret was deleted (their sign-in was
+// deleted, then they signed in again, or the plan had ended): nothing can log in to it until they enter
+// a new password, or, for a mailbox a module connected, sign in to the provider again.
+func (s *server) secretGone(w http.ResponseWriter, r *http.Request, a store.Account) {
+	code, path, why := "auth_failed", "password", "This mailbox's password was deleted with your previous sign-in. Enter a new app password."
 	if a.OAuth || a.Module {
-		writeError(w, http.StatusUnprocessableEntity, "reconnect_needed",
-			"This mailbox's sign-in was deleted with your previous MailRules sign-in. Sign in to the provider again.", "")
-		return
+		code, path, why = "reconnect_needed", "", "This mailbox's sign-in was deleted with your previous MailRules sign-in. Sign in to the provider again."
 	}
-	writeError(w, http.StatusUnprocessableEntity, "auth_failed",
-		"This mailbox's password was deleted with your previous sign-in. Enter a new app password.", "password")
+	if _, ended := store.PlanEndedError(a, store.PlanEndedReader{}); ended {
+		why = s.lastError(r.Context(), viewer(r), a)
+	}
+	writeError(w, http.StatusUnprocessableEntity, code, why, path)
 }
 
 func (s *server) handleAccounts(w http.ResponseWriter, r *http.Request) {
@@ -662,7 +665,7 @@ func (s *server) tryMove(w http.ResponseWriter, r *http.Request, a store.Account
 	if password == "" {
 		password, err = s.store.AccountSecret(r.Context(), a.ID)
 		if errors.Is(err, store.ErrNoSecret) {
-			secretGone(w, a)
+			s.secretGone(w, r, a)
 			return false
 		}
 		if err != nil {
@@ -710,7 +713,7 @@ func (s *server) handleAccountReconnect(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if a.SecretGone {
-		secretGone(w, a)
+		s.secretGone(w, r, a)
 		return
 	}
 	s.StartAccount(a)
