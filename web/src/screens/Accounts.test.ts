@@ -628,25 +628,18 @@ it('tells a teammate that the person who added a one-click mailbox needs to reco
 });
 
 it.each([
-  ['the Owner who added it', true, 'Subscribe on Plan and billing'],
-  ['the Admin or Member who added it', true, 'Ask an Owner of your team to subscribe'],
-  ['a teammate', false, 'Ask an Owner of your team to subscribe'],
-])("says to %s that the plan's end stopped a one-click mailbox, not that the provider refused it, until a plan runs again", async (_, mine, act) => {
-  plan.value = { plan: 'ended', read_only: true } as typeof plan.value;
+  ['the person who added it, while the plan is ended', true, "Your MailRules plan ended, so this mailbox's sign-in was deleted. Subscribe on Plan and billing, then reconnect to sort again."],
+  ['a teammate, while the plan is ended', false, "Your MailRules plan ended, so this mailbox's sign-in was deleted. Ask an Owner of your team to subscribe; then the person who added this mailbox needs to reconnect it."],
+  ['the person who added it, once a plan runs', true, "This mailbox's sign-in was deleted when your MailRules plan ended. Reconnect to sort again."],
+  ['a teammate, once a plan runs', false, "This mailbox's sign-in was deleted when your MailRules plan ended. The person who added this mailbox needs to reconnect it."],
+])("says to %s that the plan's end stopped a one-click mailbox, not that the provider refused it", async (_, mine, says) => {
   routes['GET /api/presets'] = [200, { items: [{ name: 'gmail', label: 'Gmail', host: 'imap.gmail.com', port: 993, tls_mode: 'implicit', help_url: '', local_part_login: false,
     secret_label: 'App password', password: true, one_click_url: '/api/oauth/start?provider=gmail' }] }];
   accounts.presets = [];
-  const says = "Your MailRules plan ended, so this mailbox's sign-in was deleted. " + act + ', then reconnect to sort again.';
   await show(acct({ preset: 'gmail', one_click: true, module: true, status: 'reconnect_needed', last_error: says, plan_ended: true, mine, shared: !mine }));
   expect(await screen.findByText(says)).toBeTruthy();
   expect(screen.queryByText(/no longer accepts|revoked/)).toBeNull();
   expect(!!screen.queryByRole('button', { name: /^Reconnect/ })).toBe(mine);
-
-  plan.value = { plan: 'team', read_only: false } as typeof plan.value;
-  expect(await screen.findByText("Gmail no longer accepts MailRules' sign-in" + (mine
-    ? ': access was revoked or has expired. Reconnect to sign in again.'
-    : '. The person who added this mailbox needs to reconnect it.'))).toBeTruthy();
-  expect(screen.queryByText(/plan ended|ubscribe/)).toBeNull();
 });
 
 const protonForm = { name: 'proton', label: 'Proton Mail', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', help_url: '', local_part_login: false, secret_label: 'Bridge password',
@@ -655,18 +648,14 @@ const protonForm = { name: 'proton', label: 'Proton Mail', host: '127.0.0.1', po
 const formBox = acct({ id: 5, label: 'me@proton.me', preset: 'proton', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', username: 'me@proton.me',
   module: true, status: 'reconnect_needed', last_error: 'authentication failed' });
 
-it("says that the plan's end stopped a mailbox a module's sign-in form connected, until a plan runs again", async () => {
-  plan.value = { plan: 'ended', read_only: true } as typeof plan.value;
+it("says that the plan's end stopped a mailbox a module's sign-in form connected", async () => {
   routes['GET /api/presets'] = [200, { items: [protonForm] }];
   accounts.presets = [];
-  await show({ ...formBox, last_error: "Your MailRules plan ended, so this mailbox's sign-in was deleted.", plan_ended: true });
+  const says = "This mailbox's sign-in was deleted when your MailRules plan ended. Reconnect to sort again.";
+  await show({ ...formBox, last_error: says, plan_ended: true });
   await screen.findByRole('button', { name: 'Sign in to Proton Mail again for me@proton.me' });
-  expect(screen.getByText("Your MailRules plan ended, so this mailbox's sign-in was deleted.")).toBeTruthy();
+  expect(screen.getByText(says)).toBeTruthy();
   expect(screen.queryByText(/no longer accepts/)).toBeNull();
-
-  plan.value = { plan: 'personal', read_only: false } as typeof plan.value;
-  expect(await screen.findByText("Proton Mail no longer accepts MailRules' sign-in. Sign in to Proton Mail again to start sorting; the mailbox's rules, activity and undo history stay.")).toBeTruthy();
-  expect(screen.queryByText(/plan ended/)).toBeNull();
 });
 
 it.each([

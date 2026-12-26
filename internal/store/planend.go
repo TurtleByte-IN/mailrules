@@ -7,28 +7,53 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // What a mailbox shows once the end-of-plan job deleted its secret (DeleteTenantSecrets). A
 // mailbox a module connected (oauth or module) shows planEndedOAuthMessage and
-// reconnect_needed instead of auth_failed. These are what is stored, as an Owner reads it;
-// PlanEndedError gives everyone else theirs, so a change of either leaves the mailboxes that have it
-// stored with the old one: match that too then.
+// reconnect_needed instead of auth_failed. These are what is stored; PlanEndedError gives each reader
+// theirs, so a change of either leaves the mailboxes that have it stored with the old one: match that
+// too then.
 const (
 	planEndedMessage      = "Your MailRules plan ended, so this mailbox's password was deleted. Subscribe on Plan and billing, then enter a new app password to sort again."
 	planEndedOAuthMessage = "Your MailRules plan ended, so this mailbox's sign-in was deleted. Subscribe on Plan and billing, then reconnect to sort again."
 )
 
+// PlanEndedReader is who reads why a mailbox stopped (PlanEndedError).
+type PlanEndedReader struct {
+	Ended bool // no plan runs now
+	Owner bool // they can buy one
+	Mine  bool // they added the mailbox, so only they can start it again
+}
+
 // PlanEndedError reports whether a's LastError is that its secret was deleted after the plan ended, and
-// is it as someone reads it who cannot buy a plan.
-func PlanEndedError(a Account) (askOwner string, ok bool) {
+// is it as r reads it now: what they can do about it, and whom else it takes.
+func PlanEndedError(a Account, r PlanEndedReader) (says string, ok bool) {
+	secret, again, theirs := "password", "enter a new app password to sort again.", "enter a new app password."
 	switch a.LastError {
 	case planEndedMessage:
-		return "Your MailRules plan ended, so this mailbox's password was deleted. Ask an Owner of your team to subscribe, then enter a new app password to sort again.", true
 	case planEndedOAuthMessage:
-		return "Your MailRules plan ended, so this mailbox's sign-in was deleted. Ask an Owner of your team to subscribe, then reconnect to sort again.", true
+		secret, again, theirs = "sign-in", "reconnect to sort again.", "reconnect it."
+	default:
+		return "", false
 	}
-	return "", false
+	theirs = "he person who added this mailbox needs to " + theirs
+	if !r.Ended {
+		says = "This mailbox's " + secret + " was deleted when your MailRules plan ended. "
+		if r.Mine {
+			return says + strings.ToUpper(again[:1]) + again[1:], true
+		}
+		return says + "T" + theirs, true
+	}
+	says = "Your MailRules plan ended, so this mailbox's " + secret + " was deleted. Ask an Owner of your team to subscribe"
+	if r.Owner {
+		says = "Your MailRules plan ended, so this mailbox's " + secret + " was deleted. Subscribe on Plan and billing"
+	}
+	if r.Mine {
+		return says + ", then " + again, true
+	}
+	return says + "; then t" + theirs, true
 }
 
 // ErrPlanNotEnded is what the end-of-plan steps return, changing nothing, for a tenant whose

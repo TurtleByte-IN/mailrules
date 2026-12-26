@@ -1,7 +1,6 @@
 import * as accountsApi from '../api/accounts';
 import { ApiError } from '../api/client';
 import { subscribe } from '../api/events';
-import { readOnly } from './plan.svelte';
 import { flash } from './toast.svelte';
 
 export const accounts = $state<{
@@ -12,12 +11,6 @@ export const accounts = $state<{
   presets: accountsApi.Preset[];
   presetsError: string;
 }>({ list: [], loaded: false, error: '', presets: [], presetsError: '' });
-
-/**
- * The plan's end stopped the mailbox and the plan is still ended: its `last_error` says what to do. Once a
- * plan runs again nobody is to subscribe, and it only needs reconnecting.
- */
-export const stoppedByPlanEnd = (a: accountsApi.Account) => a.plan_ended && readOnly();
 
 /** How each status reads and which dot it gets. A record, so a new status fails the build. */
 export const statuses: Record<accountsApi.AccountStatus, { label: string; dot: string }> = {
@@ -58,13 +51,22 @@ export function reconnectsByForm(a: accountsApi.Account) {
 
 const message = (e: unknown) => (e instanceof Error && e.message) || 'The daemon did not answer.';
 
+// The latest load wins, as for the plan. What a mailbox became while the list was on its way is newer than
+// the list, which may have been read before it: null for a removed one.
+let loads = 0;
+const meanwhile = new Map<number, accountsApi.Account | null>();
+
 export async function load() {
+  const mine = ++loads;
+  meanwhile.clear();
   try {
-    accounts.list = await accountsApi.list();
+    const list = await accountsApi.list();
+    if (mine !== loads) return;
+    accounts.list = list.flatMap((a) => (meanwhile.has(a.id) ? (meanwhile.get(a.id) ?? []) : a));
     accounts.loaded = true;
     accounts.error = '';
   } catch (e) {
-    accounts.error = message(e);
+    if (mine === loads) accounts.error = message(e);
   }
 }
 
@@ -78,11 +80,17 @@ export async function loadPresets() {
 }
 
 const put = (a: accountsApi.Account) => {
+  if (meanwhile.get(a.id) !== null) meanwhile.set(a.id, a);
   accounts.list = accounts.list.map((x) => (x.id === a.id ? a : x));
 };
 
 // Only accounts already listed: an event that trails a removal must not bring the row back.
 subscribe('account.status', (a) => put(a as accountsApi.Account));
+
+// Why a mailbox stopped after the plan ended, and what to do, is told by the plan as it is now (`last_error`).
+subscribe('plan.changed', () => {
+  if (accounts.loaded) load();
+});
 
 /** The sentence shown after a connection test passes. */
 export function testSummary(r: accountsApi.TestResult) {
@@ -179,6 +187,7 @@ export const remove = (id: number) =>
   act(async () => {
     const label = accounts.list.find((a) => a.id === id)?.label;
     await accountsApi.remove(id);
+    meanwhile.set(id, null);
     accounts.list = accounts.list.filter((a) => a.id !== id);
     flash(label + ' removed');
   });
