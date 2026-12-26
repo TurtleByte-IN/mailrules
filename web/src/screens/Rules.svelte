@@ -10,6 +10,7 @@
   import { day } from '../lib/format';
   import { accounts } from '../lib/state/accounts.svelte';
   import { canManage, managedNote } from '../lib/state/auth.svelte';
+  import { Draft } from '../lib/state/draft.svelte';
   import { edit, importFile, load, move, remove, rules, undoToday } from '../lib/state/rules.svelte';
   import { settings } from '../lib/state/settings.svelte';
   import { flash } from '../lib/state/toast.svelte';
@@ -26,6 +27,9 @@
   // Add rules sends people back here with the rule they just saved selected.
   let selectedId = $state(Number(new URLSearchParams(router.querystring).get('id')));
   const sel = $derived(rules.list.find((r) => r.id === selectedId) ?? rules.list[0]);
+
+  const name = new Draft(() => sel.name, () => sel.id);
+  const intent = new Draft(() => sel.intent, () => sel.id);
 
   let dragId = $state(0);
   // The last test: `ok` is false for one the daemon would not run, and `text` is empty when
@@ -60,6 +64,8 @@
     improving = 0;
     result = null;
     refused = null;
+    name.drop();
+    intent.drop();
     // On a phone the editor sits under the list; bring it into view instead of changing off-screen.
     await tick();
     if (editor && editor.getBoundingClientRect().top > window.innerHeight) editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -75,20 +81,28 @@
     }
   }
 
+  /** Resolves false when the change was refused. */
   async function save(patch: rulesApi.RulePatch) {
     refused = null;
     try {
       await edit(sel.id, patch);
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 400 && e.path && editorFields.includes(e.path)) refused = { path: e.path, message: e.message };
       else fail(e);
+      return false;
     }
   }
 
   function rename(e: Event & { currentTarget: HTMLInputElement }) {
-    const name = e.currentTarget.value.trim();
-    if (name) save({ name });
-    else e.currentTarget.value = sel.name;
+    const text = (name.value = e.currentTarget.value).trim();
+    if (text) name.save(() => save({ name: text }), 'keep');
+    else name.drop();
+  }
+
+  function saveIntent(e: Event & { currentTarget: HTMLTextAreaElement }) {
+    const text = (intent.value = e.currentTarget.value);
+    intent.save(() => save({ intent: text }), 'keep');
   }
 
   async function test(limit: number, onProgress: (p: rulesApi.TestProgress) => void) {
@@ -277,10 +291,11 @@
           <div role="note" class="rounded border border-warn-line bg-warn-bg px-3 py-2.5 text-[13px] text-warn">{MAILBOX_REMOVED}</div>
         {/if}
         <!-- A member sees every field, none of them changeable: the daemon refuses their edits. -->
-        <fieldset disabled={!manage} class="contents">
+        <!-- Typing in a rule selects it, so it stays open when the order is changed elsewhere. -->
+        <fieldset disabled={!manage} class="contents" oninput={() => (selectedId = sel.id)}>
         <div class="flex flex-col gap-1.5">
           <label for="rule-name" class="text-[13px] font-semibold">Name</label>
-          <input id="rule-name" class="field" value={sel.name} onchange={rename} />
+          <input id="rule-name" class="field" value={name.value} oninput={(e) => (name.value = e.currentTarget.value)} onchange={rename} onblur={() => name.leave()} />
           {@render problem('name')}
         </div>
         {#if sel.template}
@@ -295,7 +310,7 @@
         {#if sel.intent}
           <div class="flex flex-col gap-1.5">
             <label for="rule-intent" class="text-[13px] font-semibold">When the email is about</label>
-            <textarea id="rule-intent" rows="2" class="field h-auto resize-y py-2.5" value={sel.intent} onchange={(e) => save({ intent: e.currentTarget.value })}></textarea>
+            <textarea id="rule-intent" rows="2" class="field h-auto resize-y py-2.5" value={intent.value} oninput={(e) => (intent.value = e.currentTarget.value)} onchange={saveIntent} onblur={() => intent.leave()}></textarea>
             {@render problem('intent')}
           </div>
         {/if}
@@ -314,12 +329,14 @@
         {/if}
         <div class="text-[13px]"><span class="font-semibold">Then</span> <span class="text-nav">{actionsText(sel.actions, trashTo)}</span></div>
         <div class="flex flex-col gap-2.5 rounded-md border border-line-divider bg-selected-row p-3">
-          <MoreOptions id="rule" value={sel} onchange={save} stackLabel="Stacks: also applies after another rule matched" problem={refused && { part: refused.path, message: refused.message }} />
+          {#key sel.id}
+            <MoreOptions id="rule" value={sel} onchange={save} stackLabel="Stacks: also applies after another rule matched" problem={refused && { part: refused.path, message: refused.message }} />
+          {/key}
         </div>
         <div class="flex flex-wrap gap-3.5">
           <div class="flex flex-[1_1_160px] flex-col gap-1.5">
             {#key sel.id}
-              <ModelPicker id="rule-model" value={sel.model} invalid={refused?.path === 'model' ? { 'aria-invalid': true } : {}} onchange={(model) => save({ model })} />
+              <ModelPicker id="rule-model" value={sel.model} invalid={refused?.path === 'model' ? { 'aria-invalid': true } : {}} onchange={async (model) => void (await save({ model }))} />
             {/key}
             {@render problem('model')}
           </div>

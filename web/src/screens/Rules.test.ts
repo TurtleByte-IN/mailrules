@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Destination } from '../lib/api/notifications';
 import type { Rule } from '../lib/api/rules';
@@ -327,5 +328,51 @@ describe('Draft a reply', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toBe(message);
     expect(box()!.getAttribute('aria-describedby')).toBe(alert.id);
+  });
+});
+
+// The page reads the rules again by itself after its event stream was broken (refresh.ts), also while someone is typing.
+describe('when the rules are read again while something is typed', () => {
+  const drafted = (id: number, name: string, over: Partial<Rule> = {}): Rule => ({ ...rule(id, name), intent: 'about ' + name, draft: { instruction: 'polite', read_previous: false }, ...over });
+  const again = async (items: Rule[]) => {
+    respond(200, { items });
+    await load();
+    await tick();
+  };
+  const box = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+  beforeEach(() => void (settings.value.features.draft_replies = true));
+  afterEach(() => void (settings.value.features.draft_replies = false));
+
+  it.each<[string, Partial<Rule>]>([
+    ['Name', { name: 'Elsewhere' }],
+    ['When the email is about', { intent: 'elsewhere' }],
+    ['How should the reply sound?', { draft: { instruction: 'elsewhere', read_previous: false } }],
+  ])('keeps what is typed in "%s" whatever was saved elsewhere, and saves it on its own rule', async (label, elsewhere) => {
+    await again([drafted(1, 'Food'), drafted(2, 'Travel')]);
+    render(Rules);
+    await fireEvent.input(box(label), { target: { value: 'typed' } });
+    // Another value saved elsewhere, and the order changed there too.
+    await again([drafted(2, 'Travel'), drafted(1, 'Food', elsewhere)]);
+    expect(box(label).value).toBe('typed');
+    const f = respond(200, { rule: drafted(1, 'Food', elsewhere) });
+    const shown = { Name: 'Elsewhere' }[label] ?? 'elsewhere';
+    await fireEvent.change(box(label));
+    expect(f.mock.calls[0][0]).toBe('/api/rules/1');
+    expect(f.mock.calls[0][1].body).toContain('typed');
+    // Answered: the field shows what the daemon saved.
+    await vi.waitFor(() => expect(box(label).value).toBe(shown));
+  });
+
+  it('shows what was saved elsewhere while nothing is typed, and another rule never shows the text', async () => {
+    await again([drafted(1, 'Food'), drafted(2, 'Travel')]);
+    render(Rules);
+    await again([drafted(1, 'Meals'), drafted(2, 'Travel')]);
+    expect(box('Name').value).toBe('Meals');
+    await fireEvent.input(box('Name'), { target: { value: 'typed' } });
+    await again([drafted(2, 'Travel')]); // the rule being edited was deleted elsewhere
+    expect(box('Name').value).toBe('Travel');
+    await fireEvent.input(box('Name'), { target: { value: 'typed' } });
+    await again([]);
+    expect(screen.getByText('No rules yet.')).toBeTruthy();
   });
 });

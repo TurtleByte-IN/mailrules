@@ -54,11 +54,22 @@ function recount() {
   }, 300);
 }
 
-export async function load() {
+/** The first page of the queue. */
+export const load = () => read(0);
+
+/** The queue as far down as it was read, again. */
+export const reload = () => read(review.list.length);
+
+async function read(atLeast: number) {
   const ask = ++asked;
   try {
-    const page = await reviewApi.list();
-    set(page.items, page.total);
+    let page = await reviewApi.list();
+    const items = page.items;
+    while (page.next_cursor && items.length < atLeast) {
+      page = await reviewApi.list(page.next_cursor);
+      items.push(...page.items);
+    }
+    set(items, page.total);
     review.next = page.next_cursor;
     showCount(ask, page.undecided);
     review.loaded = true;

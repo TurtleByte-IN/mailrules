@@ -110,7 +110,7 @@ Nothing needs a restart: the dry-run and `trash_to_folder` switches are read bef
 | `questions.changed` | `{}` | a question about emails the person moved was asked, brought up to date or answered |
 | `plan.changed` | `{}` | the tenant's plan changed (bought, changed or ended), or an invitation took a seat or a freed one was given back: refetch `/api/plan`, `/api/settings`, `/api/limits` and `/api/members` |
 
-The daemon keeps the last 200 events. A browser's `EventSource` reconnects by itself and sends `Last-Event-ID`; the daemon then first sends what was missed. A new client is sent only what happens from then on. Event ids restart with the daemon; an id from before a restart replays everything kept.
+The daemon keeps the last 200 events. A browser's `EventSource` reconnects by itself and sends `Last-Event-ID`; the daemon then first sends what was missed. A new client is sent only what happens from then on. Event ids restart with the daemon; an id from before a restart replays everything kept. What happened before the restart, or longer ago than those 200 events, is not sent, and an `EventSource` that is answered with an error (by a proxy while the daemon restarts) stops for good. So after every break the web app reads what it shows again, and it opens a new stream when the old one has stopped.
 
 ## A tour with curl
 

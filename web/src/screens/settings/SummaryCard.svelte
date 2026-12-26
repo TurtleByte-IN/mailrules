@@ -1,6 +1,7 @@
 <script lang="ts">
   import { previewSummary, sendTestSummary, type SummaryPatch, type SummaryPreview } from '../../lib/api/settings';
   import { clock, weekday } from '../../lib/format';
+  import { Draft } from '../../lib/state/draft.svelte';
   import { hosted, patch, settings } from '../../lib/state/settings.svelte';
 
   const sum = $derived(settings.value.summary);
@@ -26,15 +27,25 @@
     if (!(await save({ enabled: el.checked }))) el.checked = sum.enabled;
   }
 
-  async function saveField(e: Event & { currentTarget: HTMLInputElement | HTMLSelectElement }, name: 'frequency' | 'weekday' | 'time' | 'to') {
+  async function saveChoice(e: Event & { currentTarget: HTMLSelectElement }, name: 'frequency' | 'weekday') {
     const el = e.currentTarget;
-    const value = el.value.trim();
-    const p: SummaryPatch = name === 'to' ? { to: value || null } : ({ [name]: value } as SummaryPatch);
-    // `to` comes back as the address in force; the box shows it only when one was saved.
-    if (!(await save(p))) el.value = name === 'to' ? shownTo : sum[name];
+    if (!(await save({ [name]: el.value } as SummaryPatch))) el.value = sum[name];
   }
-  // The admin's address is the placeholder; the box holds an address only when another was chosen.
-  const shownTo = $derived(sum.to === sum.to_default ? '' : sum.to);
+
+  const time = new Draft(() => sum.time);
+  // `to` comes back as the address in force. The admin's address is the placeholder; the box holds
+  // an address only when another was chosen.
+  const to = new Draft(() => (sum.to === sum.to_default ? '' : sum.to));
+
+  function saveTime(e: Event & { currentTarget: HTMLInputElement }) {
+    const value = (time.value = e.currentTarget.value);
+    return time.save(() => save({ time: value }));
+  }
+
+  function saveTo(e: Event & { currentTarget: HTMLInputElement }) {
+    const value = (to.value = e.currentTarget.value).trim();
+    return to.save(() => save({ to: value || null }));
+  }
 
   async function test() {
     sending = true;
@@ -84,7 +95,7 @@
   <div class="flex flex-wrap gap-3">
     <div class="flex flex-col gap-1.5">
       <label for="sum-freq" class="text-[13px] font-semibold">How often</label>
-      <select id="sum-freq" class="field h-11 px-2.5" value={sum.frequency} onchange={(e) => saveField(e, 'frequency')}>
+      <select id="sum-freq" class="field h-11 px-2.5" value={sum.frequency} onchange={(e) => saveChoice(e, 'frequency')}>
         <option value="daily">Every day</option>
         <option value="weekly">Every week</option>
       </select>
@@ -92,18 +103,18 @@
     {#if sum.frequency === 'weekly'}
       <div class="flex flex-col gap-1.5">
         <label for="sum-day" class="text-[13px] font-semibold">On</label>
-        <select id="sum-day" class="field h-11 px-2.5" value={sum.weekday} onchange={(e) => saveField(e, 'weekday')}>
+        <select id="sum-day" class="field h-11 px-2.5" value={sum.weekday} onchange={(e) => saveChoice(e, 'weekday')}>
           {#each days as d (d)}<option value={d}>{d[0].toUpperCase() + d.slice(1)}</option>{/each}
         </select>
       </div>
     {/if}
     <div class="flex flex-col gap-1.5">
       <label for="sum-time" class="text-[13px] font-semibold">At</label>
-      <input id="sum-time" type="time" step="60" class="field h-11 px-2.5" value={sum.time} onchange={(e) => saveField(e, 'time')} />
+      <input id="sum-time" type="time" step="60" class="field h-11 px-2.5" value={time.value} oninput={(e) => (time.value = e.currentTarget.value)} onchange={saveTime} onblur={() => time.leave()} />
     </div>
     <div class="flex min-w-0 flex-[1_1_220px] flex-col gap-1.5">
       <label for="sum-to" class="text-[13px] font-semibold">Send to</label>
-      <input id="sum-to" type="email" autocomplete="email" class="field h-11 px-2.5" placeholder={sum.to_default} value={shownTo} onchange={(e) => saveField(e, 'to')} />
+      <input id="sum-to" type="email" autocomplete="email" class="field h-11 px-2.5" placeholder={sum.to_default} value={to.value} oninput={(e) => (to.value = e.currentTarget.value)} onchange={saveTo} onblur={() => to.leave()} />
     </div>
   </div>
 
