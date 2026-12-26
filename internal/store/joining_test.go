@@ -402,6 +402,70 @@ func TestSignInsWithOneAddress(t *testing.T) {
 	}
 }
 
+// slowKMS is a key service that says when it is asked to wrap a key, and answers once let go.
+type slowKMS struct {
+	*fakeKMS
+	asked, answer chan struct{}
+}
+
+func (k slowKMS) Wrap(ctx context.Context, tenantID int64, key []byte) ([]byte, error) {
+	close(k.asked)
+	select {
+	case <-k.answer:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return k.fakeKMS.Wrap(ctx, tenantID, key)
+}
+
+// Someone makes a team, and the key service takes its time over the team's key. Whoever signs in to
+// another team with the same address meanwhile does not wait for it, which would hold up that team's
+// writes: they are first, and get in.
+func TestSignInWhileATeamsKeyIsMade(t *testing.T) {
+	if pgtest.DSN() == "" {
+		t.Skip("needs Postgres: SQLite has one writer at a time, which everyone waits for")
+	}
+	for _, c := range []struct {
+		name string
+		sub  string // who signs in to the other team, which has user_owner and user_member
+	}{
+		{"someone who joins", "user_new"},
+		{"a member who has changed theirs to it", "user_member"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := open(t)
+			for _, sub := range []string{"user_owner", "user_member"} {
+				if _, err := s.SignIn(t.Context(), identity(sub, sub+"@team.test", "org_team"), 90, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kms := slowKMS{newFakeKMS(), make(chan struct{}), make(chan struct{})}
+			slow := (&Store{db: s.db}).WithKeyring(NewKeyring(kms, time.Hour))
+			made := make(chan error, 1)
+			go func() {
+				_, err := slow.SignIn(t.Context(), identity("user_ana", "Ana@team.test", "org_ana"), 100, nil)
+				made <- err
+			}()
+			select {
+			case <-kms.asked:
+			case err := <-made:
+				t.Fatalf("made a team = %v, before the key service was asked", err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // the key service answers only after it
+			defer cancel()
+			in, err := s.SignIn(ctx, identity(c.sub, "ana@team.test", "org_team"), 100, nil)
+			if err != nil || in.User.Email != "ana@team.test" {
+				t.Errorf("signed in while the key service is asked = %+v, %v, want in at once", in, err)
+			}
+			close(kms.answer)
+			if err := <-made; err == nil || (in.User.ID != 0 && !errors.Is(err, ErrEmailInUse)) {
+				t.Errorf("made a team with an address taken meanwhile = %v, want %v", err, ErrEmailInUse)
+			}
+		})
+	}
+}
+
 // holdLook has the first look for a tenant of kind (findTenant), the next sign-in's, wait once it has
 // its answer, until release is called. Those after it do not wait.
 func holdLook(t *testing.T, s *Store, db *sql.DB, kind string) (release func()) {

@@ -175,13 +175,13 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 				return SignedIn{}, err
 			}
 		}
-		if err := s.takeEmail(ctx, tx, id, tenantID, userTenant, 0); err != nil {
-			return SignedIn{}, err
-		}
 		if newTenant && s.keys != nil {
 			if _, _, err := s.makeTenantKey(ctx, tx, tenantID); err != nil {
 				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 			}
+		}
+		if err := s.takeEmail(ctx, tx, id, tenantID, userTenant, 0); err != nil {
+			return SignedIn{}, err
 		}
 		role, how := RoleOwner, "made the team"
 		if !newTenant {
@@ -318,7 +318,8 @@ const emailLocks = 0x656d6169 // "emai"
 // until they are done, and looks for it only then.
 //
 // The tenant's lock is taken before an address's, never after it, so that no two sign-ins wait for each
-// other.
+// other. Whoever waits for an address holds up all writes of their own tenant, so nothing outside the
+// database is asked while one is held: a new tenant's key, which the key service wraps, is made before.
 func (s *Store) takeEmail(ctx context.Context, tx *txn, id Identity, tenantID, userTenant, userID int64) error {
 	if s.db.d == dialectPostgres {
 		// Folded by the database, as mailrules_email_in_use compares. Two addresses with the same key
