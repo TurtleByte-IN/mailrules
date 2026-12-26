@@ -136,7 +136,8 @@ var featureNames = map[string]string{"suggest": "Suggest from my mail", "notific
 	"team": "Members and invitations"}
 
 // planRequired answers 403 plan_required for a feature the tenant's plan does not include: an Owner
-// is told to choose a plan that does, anyone else to ask one.
+// is told to choose a plan that does, anyone else to ask one. While a payment is due, which stops every
+// change of the plan, both are told what has to come first.
 func (s *server) planRequired(w http.ResponseWriter, r *http.Request, feature string) {
 	name, ok := featureNames[feature]
 	if !ok {
@@ -150,9 +151,22 @@ func (s *server) planRequired(w http.ResponseWriter, r *http.Request, feature st
 	}
 	msg := name + " is not part of your plan."
 	if len(on) > 0 {
-		msg = name + " is part of " + strings.Join(on, " and ") + ". Choose it on Plan and billing to use it."
-		if !allowed(r, store.RoleOwner) {
-			msg = name + " is part of " + strings.Join(on, " and ") + ". Ask an Owner of your team to choose it on Plan and billing."
+		p, err := s.store.TenantPlan(r.Context(), viewer(r).TenantID, s.now().Unix())
+		if err != nil {
+			internalError(w, r, err)
+			return
+		}
+		owner, due := allowed(r, store.RoleOwner), p.Status == store.StatusPastDue
+		msg = name + " is part of " + strings.Join(on, " and ") + ". "
+		switch {
+		case owner && due:
+			msg += "Your last payment failed, so your plan can't be changed yet. Update the payment method on Plan and billing, then choose it there to use it."
+		case owner:
+			msg += "Choose it on Plan and billing to use it."
+		case due:
+			msg += "The last payment for your team's plan failed, so the plan can't be changed yet. Ask an Owner of your team to update the payment method, then to choose it on Plan and billing."
+		default:
+			msg += "Ask an Owner of your team to choose it on Plan and billing."
 		}
 	}
 	writeError(w, http.StatusForbidden, "plan_required", msg, "")

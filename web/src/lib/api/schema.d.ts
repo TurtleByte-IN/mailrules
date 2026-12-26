@@ -3158,12 +3158,14 @@ export interface components {
                 limit: number;
             } | null;
             /**
-             * @description What an Owner can buy to raise the limits, for every role, in a build that sells plans. `seats`: the plan is sold by the seat and more seats can be bought now. `plan`: another plan with more is on sale, one sold by the seat with enough seats included. null = neither
+             * @description What an Owner can buy to raise the limits, for every role, in a build that sells plans. `seats`: the plan is sold by the seat and more seats can be bought now. `plan`: another plan with more is on sale, one sold by the seat with enough seats included. null = neither, or `payment_due`
              * @enum {string|null}
              */
             more: "plan" | "seats" | null;
-            /** @description Where to raise the limits: Plan and billing (`#/plan`), to an Owner, while a plan on sale gives more, one sold by the seat already with one seat. null = no upgrade is offered; always to an Admin or Member, who cannot buy one */
+            /** @description Where to raise the limits: Plan and billing (`#/plan`), to an Owner, while a plan on sale gives more, one sold by the seat already with one seat. null = no upgrade is offered, as while `payment_due`; always to an Admin or Member, who cannot buy one */
             upgrade_url: string | null;
+            /** @description There is something an Owner could buy to raise the limits, but the last payment failed and the billing service refuses every change of the plan until it is made. For every role; false when there is nothing to buy */
+            payment_due: boolean;
         };
         PlanChoice: {
             /**

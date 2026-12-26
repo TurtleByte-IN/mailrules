@@ -163,10 +163,11 @@ func TestNewPasswordFindsNoPlace(t *testing.T) {
 	}
 	logins = 0
 	const edit = `{"password":"app-password-5678","host":"imap2.example.test","label":"Renamed"}`
+	// Jo is the Owner, so is told what an Owner can do.
+	todo := "Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first."
 	refused := func(when string, asked int) {
 		t.Helper()
-		// Jo is the Owner, so is told what an Owner can do.
-		const want = "This mailbox stays stopped: your plan allows 1 mailbox, and 1 other is connected. Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first."
+		want := "This mailbox stays stopped: your plan allows 1 mailbox, and 1 other is connected. " + todo
 		r := back.do(http.MethodPatch, "/api/accounts/1", edit)
 		if r.status != http.StatusConflict || r.body.Error.Code != "mailbox_limit" || r.body.Error.Path != "password" || r.body.Error.Message != want || logins != asked {
 			t.Errorf("%s: %d %s after %d logins; want %q after %d", when, r.status, r.raw, logins, want, asked)
@@ -180,8 +181,15 @@ func TestNewPasswordFindsNoPlace(t *testing.T) {
 	free()
 	during = func() { free = take() }
 	refused("the place goes during the login", 1)
-	free()
 	during = func() {}
+	// No larger plan can be bought while a payment is due (MAI-464).
+	if _, _, err := e.st.SetPlan(t.Context(), was.TenantID, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth, Status: store.StatusPastDue,
+		Record: "sub_t"}, e.ck.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	todo = "Your last payment failed, so your plan can't be made larger yet. Update the payment method on Plan and billing, or remove a mailbox or a teammate first."
+	refused("no place, a payment due", 1)
+	free()
 	back.call(http.MethodPatch, "/api/accounts/1", edit, http.StatusOK)
 	if a, err := e.st.Account(t.Context(), 1); err != nil || a.SecretGone || a.Label != "Renamed" || a.Host != "imap2.example.test" {
 		t.Errorf("once there is room: %+v, %v", a, err)

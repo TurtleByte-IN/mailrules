@@ -3364,7 +3364,7 @@ components:
         without_model: { type: integer, description: 'Of the `processed` emails, those a sender rule or a condition rule acted on, with no model asked (not the ones waiting in Needs review, nor those no rule matched). Never more than `processed`; the free share is `without_model / processed`, not over `emails`' }
     Limits:
       type: object
-      required: [mailboxes, ai_emails, first_cleanup, more, upgrade_url]
+      required: [mailboxes, ai_emails, first_cleanup, more, upgrade_url, payment_due]
       properties:
         mailboxes:
           type: [object, 'null']
@@ -3396,10 +3396,11 @@ components:
         more:
           type: [string, 'null']
           enum: [plan, seats, null]
-          description: 'What an Owner can buy to raise the limits, for every role, in a build that sells plans. `seats`: the plan is sold by the seat and more seats can be bought now. `plan`: another plan with more is on sale, one sold by the seat with enough seats included. null = neither'
+          description: 'What an Owner can buy to raise the limits, for every role, in a build that sells plans. `seats`: the plan is sold by the seat and more seats can be bought now. `plan`: another plan with more is on sale, one sold by the seat with enough seats included. null = neither, or `payment_due`'
         upgrade_url:
           type: [string, 'null']
-          description: 'Where to raise the limits: Plan and billing (`#/plan`), to an Owner, while a plan on sale gives more, one sold by the seat already with one seat. null = no upgrade is offered; always to an Admin or Member, who cannot buy one'
+          description: 'Where to raise the limits: Plan and billing (`#/plan`), to an Owner, while a plan on sale gives more, one sold by the seat already with one seat. null = no upgrade is offered, as while `payment_due`; always to an Admin or Member, who cannot buy one'
+        payment_due: { type: boolean, description: 'There is something an Owner could buy to raise the limits, but the last payment failed and the billing service refuses every change of the plan until it is made. For every role; false when there is nothing to buy' }
     PlanChoice:
       type: object
       required: [plan, interval]

@@ -83,7 +83,7 @@ func TestLimitsSayWhatAnOwnerCanBuy(t *testing.T) {
 		ms[1].Billing.Plans[store.PlanPersonal] = termsGiving("Personal", ext.Limits{Mailboxes: 1, AIEmails: 50, Seats: 1})
 		return ms
 	})
-	check := func(what string, more, upgrade any) {
+	check := func(what string, more, upgrade any, due bool) {
 		t.Helper()
 		for _, e := range []*env{w.owner, w.admin, w.member} {
 			got := e.call(http.MethodGet, "/api/limits", "", http.StatusOK)
@@ -92,22 +92,30 @@ func TestLimitsSayWhatAnOwnerCanBuy(t *testing.T) {
 			if e != w.owner {
 				want = nil
 			}
-			if got["more"] != more || got["upgrade_url"] != want {
-				t.Errorf("%s: more %v, upgrade_url %v; want %v and %v", what, got["more"], got["upgrade_url"], more, want)
+			if got["more"] != more || got["upgrade_url"] != want || got["payment_due"] != due {
+				t.Errorf("%s: more %v, upgrade_url %v, payment_due %v; want %v, %v and %v", what, got["more"], got["upgrade_url"], got["payment_due"], more, want, due)
 			}
 		}
 	}
 	w.onSeats(t, 3, store.StatusActive)
-	check("a Team that can add seats", "seats", nil)
-	w.onSeats(t, 3, store.StatusPastDue)
-	check("one whose payment is due", "plan", nil)
+	check("a Team that can add seats", "seats", nil, false)
+	w.onSeats(t, 3, store.StatusPastDue) // nothing can be bought until it is paid (MAI-464)
+	check("one whose payment is due", nil, nil, true)
 	w.onSeats(t, 6, store.StatusActive)
-	check("one with the most seats", nil, nil)
-	if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
-		Status: store.StatusActive, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
-		t.Fatal(err)
+	check("one with the most seats", nil, nil, false)
+	w.onSeats(t, 6, store.StatusPastDue)
+	check("one with the most seats whose payment is due", nil, nil, false)
+	for status, due := range map[string]bool{store.StatusActive: false, store.StatusPastDue: true} {
+		if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
+			Status: status, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if due {
+			check("Personal whose payment is due", nil, nil, true)
+		} else {
+			check("Personal", "plan", "#/plan", false)
+		}
 	}
-	check("Personal", "plan", "#/plan")
 }
 
 func TestPlanEndedByRole(t *testing.T) {
@@ -150,24 +158,34 @@ func TestPlanRequiredByRole(t *testing.T) {
 	})
 	w.owner.call(http.MethodPost, "/api/rules/import", rulesYAML, http.StatusOK)
 	rule := fmt.Sprintf("/api/rules/%d", id(w.owner.call(http.MethodGet, "/api/rules", "", http.StatusOK)["items"].([]any)[0].(map[string]any)["id"]))
-	if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
-		Status: store.StatusActive, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
-		t.Fatal(err)
+	onPersonal := func(status string) {
+		t.Helper()
+		if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
+			Status: status, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const drafts, choose = "Draft replies is part of Pro and Team. ", "Choose it on Plan and billing to use it."
 	const suggest, ask = "Suggest from my mail is part of Pro and Team. ", "Ask an Owner of your team to choose it on Plan and billing."
+	const payFirst = "Your last payment failed, so your plan can't be changed yet. Update the payment method on Plan and billing, then choose it there to use it."
+	const askFirst = "The last payment for your team's plan failed, so the plan can't be changed yet. Ask an Owner of your team to update the payment method, then to choose it on Plan and billing."
 	for _, c := range []struct {
 		who                string
 		e                  *env
 		method, path, body string
-		want               string
+		want, due          string // and while a payment is due (MAI-464)
 	}{
-		{"owner", w.owner, http.MethodPatch, rule, draftOn, drafts + choose},
-		{"admin", w.admin, http.MethodPatch, rule, draftOn, drafts + ask},
-		{"owner", w.owner, http.MethodPost, "/api/rules/suggest", `{}`, suggest + choose},
-		{"admin", w.admin, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask},
-		{"member", w.member, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask}, // a Member cannot change shared rules
+		{"owner", w.owner, http.MethodPatch, rule, draftOn, drafts + choose, drafts + payFirst},
+		{"admin", w.admin, http.MethodPatch, rule, draftOn, drafts + ask, drafts + askFirst},
+		{"owner", w.owner, http.MethodPost, "/api/rules/suggest", `{}`, suggest + choose, suggest + payFirst},
+		{"admin", w.admin, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask, suggest + askFirst},
+		{"member", w.member, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask, suggest + askFirst}, // a Member cannot change shared rules
 	} {
+		onPersonal(store.StatusPastDue)
+		if r := c.e.do(c.method, c.path, c.body); r.status != http.StatusForbidden || r.body.Error.Code != "plan_required" || r.body.Error.Message != c.due {
+			t.Errorf("%s, a payment due = %d %s, want %q", c.who, r.status, r.raw, c.due)
+		}
+		onPersonal(store.StatusActive)
 		if r := c.e.do(c.method, c.path, c.body); r.status != http.StatusForbidden || r.body.Error.Code != "plan_required" || r.body.Error.Message != c.want {
 			t.Errorf("%s = %d %s, want %q", c.who, r.status, r.raw, c.want)
 		}

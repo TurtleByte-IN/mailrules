@@ -109,6 +109,21 @@ describe('an Admin', () => {
     await waitFor(() => expect(calls.some((c) => c.call === 'POST /api/invitations')).toBe(true));
   });
 
+  it.each([
+    ['Owner', 1, "Every seat is taken, and your last payment failed, so no seat can be added yet. Update the payment method on Plan and billing, or revoke an invitation or remove a member first."],
+    ['Admin', 2, "Every seat is taken, and the last payment for your team's plan failed, so no seat can be added yet. Ask an Owner of your team to update the payment method, or revoke an invitation or remove a member first."],
+  ])('tells an %s that no seat can be added while a payment is due', async (_, you, said) => {
+    plan.value = { plan: 'team', status: 'past_due', read_only: false, seats: 5 } as typeof plan.value;
+    daemon(you, undefined, { used: 5, limit: 5, max: 20, price: '$8 a seat a month' });
+    render(Members);
+    await list();
+    expect(screen.queryByRole('button', { name: 'Add a seat and send' })).toBeNull();
+    const form = screen.getByRole('button', { name: 'Send invitation' }).closest('form')!;
+    expect(form.textContent!.replace(/\s+/g, ' ')).toContain(said);
+    expect(form.textContent).not.toContain('charged now');
+    plan.value = null;
+  });
+
   it('offers no more seats once the team has the most its plan sells', async () => {
     daemon(2, undefined, { used: 20, limit: 20, max: 20, price: '$8 a seat a month' });
     render(Members);
