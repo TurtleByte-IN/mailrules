@@ -50,7 +50,9 @@ const (
 //
 // A member whose address refuses a warning for the moment is sent it again, every refusedEvery once
 // a teammate has it; the deletions wait for them until store.RefusedNoticeDays past the planned day.
-// One whose address clearly takes no email holds up nothing once a teammate has it.
+// One whose address clearly takes no email is not waited for once a teammate has it. But nothing goes
+// within NoticeDays of the last time its warning was sent to anyone, reached or not, or gone since: the
+// app may have named that day to the team (store.Deletions).
 //
 // A tenant with nobody left to tell (every member deleted their sign-in, store.PlanReaders)
 // is no failure, and this job does nothing more to it: nothing is sent and nothing deleted.

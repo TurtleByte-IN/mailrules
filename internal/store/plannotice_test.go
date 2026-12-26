@@ -230,8 +230,16 @@ func TestDeletionsAreOnTheirRealDays(t *testing.T) {
 		{"their day has come", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 2, 23) }, 31, days{false, 31, 90}},
 		{"the last warning late, the secrets still there", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 3, 88) }, 89, days{false, 95, 95}},
 		{"one address refuses it for the moment, just now", func(t *testing.T, w fworld, end int64) { told(t, w, end, 2, 23); refused(t, w, end, 2, 23) }, 23, days{false, 30, 90}},
-		{"the same, a day later", func(t *testing.T, w fworld, end int64) { told(t, w, end, 2, 23); refused(t, w, end, 2, 23) }, 24, days{false, 31, 90}},
-		{"the same, near the end of the wait for it", func(t *testing.T, w fworld, end int64) { told(t, w, end, 2, 23); refused(t, w, end, 2, 23) }, 43, days{false, 30 + RefusedNoticeDays, 90}},
+		{"the same, a day later", func(t *testing.T, w fworld, end int64) {
+			told(t, w, end, 2, 23)
+			refused(t, w, end, 2, 23)
+			refused(t, w, end, 2, 24)
+		}, 24, days{false, 31, 90}},
+		{"the same, near the end of the wait for it", func(t *testing.T, w fworld, end int64) {
+			told(t, w, end, 2, 23)
+			refused(t, w, end, 2, 23)
+			refused(t, w, end, 2, 43)
+		}, 43, days{false, 30 + RefusedNoticeDays, 90}},
 		{"nobody could be warned", func(t *testing.T, w fworld, end int64) {
 			for _, u := range []User{w.mate, w.leaver} {
 				if err := w.s.PlanWarningRefused(t.Context(), u.TenantID, end, 2, u.ID, u.Email, true, end+23*day); err != nil {
