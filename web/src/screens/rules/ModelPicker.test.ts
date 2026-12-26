@@ -117,3 +117,13 @@ it('keeps a choice and a name not set yet when another model is saved elsewhere,
   await rerender({ value: 'ollama:c' });
   expect([select().value, field()!.value]).toEqual(['ollama', 'ollama:c']);
 });
+
+it('goes back to the saved model when a listed one could not be saved, so it can be picked again', async () => {
+  const onchange = vi.fn().mockResolvedValue(false);
+  render(ModelPicker, { id: 'm', value: 'ollama:b', onchange });
+  for (const times of [1, 2]) {
+    await fireEvent.change(select(), { target: { value: 'jev' } });
+    expect(onchange).toHaveBeenCalledTimes(times);
+    await vi.waitFor(() => expect([select().value, field()?.value]).toEqual(['ollama', 'ollama:b']));
+  }
+});

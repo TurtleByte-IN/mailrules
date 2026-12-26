@@ -35,8 +35,10 @@
   // The last test: `ok` is false for one the daemon would not run, and `text` is empty when
   // there is no mailbox to test on.
   let result = $state<{ text: string; ok: boolean } | null>(null);
-  // The field the daemon refused in the last edit, and why; shown beside that field.
-  let refused = $state<{ path: string; message: string } | null>(null);
+  // The fields of a rule whose last change the daemon refused, and why: shown beside each until that field is saved.
+  let refused = $state<{ rule: number; path: string; message: string }[]>([]);
+  const problems = $derived(refused.filter((r) => r.rule === sel?.id).map((r) => ({ part: r.path, message: r.message })));
+  const clear = (rule: number, paths: string[]) => (refused = refused.filter((r) => r.rule !== rule || !paths.includes(r.path)));
   const editorFields = ['name', 'intent', 'account_id', 'stack', 'notify', 'draft', 'model', 'min_confidence'];
   let picker: HTMLInputElement;
   let imported = $state<{ ok: boolean; text: string } | null>(null);
@@ -63,7 +65,7 @@
     rewriting = 0;
     improving = 0;
     result = null;
-    refused = null;
+    refused = [];
     name.drop();
     intent.drop();
     // On a phone the editor sits under the list; bring it into view instead of changing off-screen.
@@ -83,13 +85,18 @@
 
   /** Resolves false when the change was refused. */
   async function save(patch: rulesApi.RulePatch) {
-    refused = null;
+    const { id } = sel;
+    clear(id, Object.keys(patch));
     try {
-      await edit(sel.id, patch);
+      await edit(id, patch);
+      clear(id, Object.keys(patch));
       return true;
     } catch (e) {
-      if (e instanceof ApiError && e.status === 400 && e.path && editorFields.includes(e.path)) refused = { path: e.path, message: e.message };
-      else fail(e);
+      const path = e instanceof ApiError && e.status === 400 && e.path;
+      if (path && editorFields.includes(path) && sel?.id === id) {
+        clear(id, [path]);
+        refused.push({ rule: id, path, message: (e as Error).message });
+      } else fail(e);
       return false;
     }
   }
@@ -97,7 +104,10 @@
   function rename(e: Event & { currentTarget: HTMLInputElement }) {
     const text = (name.value = e.currentTarget.value).trim();
     if (text) name.save(() => save({ name: text }), 'keep');
-    else name.drop();
+    else {
+      name.drop();
+      clear(sel.id, ['name']);
+    }
   }
 
   function saveIntent(e: Event & { currentTarget: HTMLTextAreaElement }) {
@@ -189,9 +199,9 @@
 </script>
 
 {#snippet problem(field: string)}
-  {#if refused?.path === field}
-    <p role="alert" class="text-[12.5px] text-trash">{refused.message}</p>
-  {/if}
+  {#each problems.filter((p) => p.part === field) as p (p.part)}
+    <p role="alert" class="text-[12.5px] text-trash">{p.message}</p>
+  {/each}
 {/snippet}
 
 <div class="flex flex-col gap-[18px]">
@@ -330,13 +340,13 @@
         <div class="text-[13px]"><span class="font-semibold">Then</span> <span class="text-nav">{actionsText(sel.actions, trashTo)}</span></div>
         <div class="flex flex-col gap-2.5 rounded-md border border-line-divider bg-selected-row p-3">
           {#key sel.id}
-            <MoreOptions id="rule" value={sel} onchange={save} stackLabel="Stacks: also applies after another rule matched" problem={refused && { part: refused.path, message: refused.message }} />
+            <MoreOptions id="rule" value={sel} onchange={save} stackLabel="Stacks: also applies after another rule matched" {problems} />
           {/key}
         </div>
         <div class="flex flex-wrap gap-3.5">
           <div class="flex flex-[1_1_160px] flex-col gap-1.5">
             {#key sel.id}
-              <ModelPicker id="rule-model" value={sel.model} invalid={refused?.path === 'model' ? { 'aria-invalid': true } : {}} onchange={(model) => save({ model })} />
+              <ModelPicker id="rule-model" value={sel.model} invalid={problems.some((p) => p.part === 'model') ? { 'aria-invalid': true } : {}} onchange={(model) => save({ model })} onback={() => clear(sel.id, ['model'])} />
             {/key}
             {@render problem('model')}
           </div>

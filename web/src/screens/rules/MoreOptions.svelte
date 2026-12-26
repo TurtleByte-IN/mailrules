@@ -6,9 +6,10 @@
   import type { Extras } from './text';
 
   // Shared by the rule editor and the condition builder; `id` keeps their control ids apart.
-  // `problem` is a refused save to show on one of these controls ("account_id", "stack", "notify" or "draft").
-  let { id, value, onchange, stackLabel, draftLabel = 'Draft a reply (never sent automatically)', problem }: { id: string; value: Extras; onchange: (patch: Partial<Extras>) => unknown; stackLabel: string; draftLabel?: string; problem?: { part: string; message: string } | null } = $props();
-  const bad = (part: string) => (problem?.part === part ? { 'aria-invalid': true, 'aria-describedby': id + '-problem' } : {});
+  // `problems` are the refused saves; those of these controls (`parts`) are shown here.
+  let { id, value, onchange, stackLabel, draftLabel = 'Draft a reply (never sent automatically)', problems = [] }: { id: string; value: Extras; onchange: (patch: Partial<Extras>) => unknown; stackLabel: string; draftLabel?: string; problems?: { part: string; message: string }[] } = $props();
+  const parts = ['account_id', 'stack', 'notify', 'draft'];
+  const bad = (part: string) => (problems.some((p) => p.part === part) ? { 'aria-invalid': true, 'aria-describedby': `${id}-${part}-problem` } : {});
 
   // Notifications exist only in a build with their module; the destinations are fetched once
   // here, and kept current by notifications.changed after that.
@@ -78,6 +79,6 @@
     </label>
   {/if}
 {/if}
-{#if problem?.part === 'account_id' || problem?.part === 'stack' || problem?.part === 'notify' || problem?.part === 'draft'}
-  <p id="{id}-problem" role="alert" class="text-[12.5px] text-trash">{problem.message}</p>
-{/if}
+{#each problems.filter((p) => parts.includes(p.part)) as p (p.part)}
+  <p id="{id}-{p.part}-problem" role="alert" class="text-[12.5px] text-trash">{p.message}</p>
+{/each}

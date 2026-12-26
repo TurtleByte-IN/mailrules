@@ -6,8 +6,8 @@
   // picked. OpenAI, Ollama and "Other" ask for a `name:model` first, and the daemon's own refusal
   // (its CheckModel text) is shown beside the field by the parent. A stored value the list does
   // not know stays selected as it is; nothing changes it until another is set, here or elsewhere.
-  // `onchange` resolves false when the model was refused.
-  let { id, value, onchange, invalid = {} }: { id: string; value: string; onchange: (v: string) => unknown; invalid?: Record<string, unknown> } = $props();
+  // `onchange` resolves false when the model was refused; `onback` tells that the saved one was put back.
+  let { id, value, onchange, onback, invalid = {} }: { id: string; value: string; onchange: (v: string) => unknown; onback?: () => void; invalid?: Record<string, unknown> } = $props();
 
   // The choice made in the list and the name typed for it: what is saved, or what is not set yet.
   const saved = $derived({ choice: modelChoice(value), typed: value in modelNames ? '' : value });
@@ -17,14 +17,20 @@
   const custom = $derived(!(choice in modelNames));
   const hints: Record<string, string> = { openai: 'openai:gpt-4o-mini', ollama: 'ollama:llama3.2', other: 'name:model' };
 
-  function pick(v: string) {
-    const listed = v in modelNames;
-    entry.value = v === saved.choice ? saved : { choice: v, typed: listed || v === 'other' ? '' : v + ':' };
-    if (listed) set(v);
+  function enter(e: { choice: string; typed: string }) {
+    entry.value = e;
+    if (e.choice === saved.choice && e.typed === saved.typed) onback?.();
   }
 
-  // Saved: both follow the stored value again. Refused: the choice and the text stay for a fix.
-  const set = (v: string) => entry.save(() => onchange(v), 'keep');
+  function pick(v: string) {
+    const listed = v in modelNames;
+    enter(v === saved.choice ? saved : { choice: v, typed: listed || v === 'other' ? '' : v + ':' });
+    if (listed) set(v, 'snap');
+  }
+
+  // Saved: both follow the stored value again. Refused: a typed name stays for a fix, a listed model
+  // goes back to the saved one, as there is nothing to put right and it can then be picked again.
+  const set = (v: string, refused: 'snap' | 'keep' = 'keep') => entry.save(() => onchange(v), refused);
 </script>
 
 <label for={id} class="text-[13px] font-semibold">Model</label>
@@ -44,7 +50,7 @@
       placeholder={hints[choice]}
       autocomplete="off"
       spellcheck="false"
-      bind:value={() => typed, (typed) => (entry.value = { choice, typed })}
+      bind:value={() => typed, (typed) => enter({ choice, typed })}
       onkeydown={(e) => e.key === 'Enter' && typed.trim() && typed.trim() !== value && set(typed.trim())}
       {...invalid}
     />

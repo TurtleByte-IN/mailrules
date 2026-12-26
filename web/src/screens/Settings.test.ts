@@ -31,6 +31,16 @@ const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
   if (!r) throw new Error(`unexpected ${init.method} ${url}`);
   return new Response(JSON.stringify(r[1]), { status: r[0] });
 });
+/** From now on each save waits until its answer is called, in the order sent; every other request is answered at once. */
+function slowSaves() {
+  const answers: ((...r: Reply) => void)[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method !== 'PATCH') return fetchMock(url, init);
+    fetchMock.mockImplementationOnce(() => new Promise((r) => answers.push((status, body) => r(new Response(JSON.stringify(body), { status })))));
+    return fetchMock(url, init);
+  });
+  return answers;
+}
 const patches = () => fetchMock.mock.calls.filter((c) => c[1].method === 'PATCH').map((c) => JSON.parse(c[1].body as string));
 
 /** Mounts the screen the way the shell does: the settings are loaded first. */
@@ -825,16 +835,12 @@ describe('when the settings are read again', () => {
 
   it('shows the saved value when a save is refused, also when a character was typed and deleted meanwhile', async () => {
     await show(saved());
-    let answer!: () => void;
-    fetchMock.mockImplementationOnce(async () => {
-      await new Promise<void>((r) => (answer = r));
-      return new Response(JSON.stringify({ error: { code: 'invalid_input', message: 'No such model.', path: 'fallback_model' } }), { status: 400 });
-    });
+    const answers = slowSaves();
     const box = input('Fallback model');
     await fireEvent.change(box, { target: { value: 'nope' } });
     await fireEvent.input(box, { target: { value: 'nopex' } });
     await fireEvent.input(box, { target: { value: 'nope' } });
-    answer();
+    answers[0](400, { error: { code: 'invalid_input', message: 'No such model.', path: 'fallback_model' } });
     await waitFor(() => expect(box.value).toBe('claude-haiku-4-5'));
   });
 
@@ -848,6 +854,40 @@ describe('when the settings are read again', () => {
     await fireEvent.input(box, { target: { value: 'nope' } });
     await fireEvent.blur(box);
     expect([box.value, screen.queryByRole('alert')?.textContent]).toEqual(['nope', 'Enter an http or https URL.']);
+  });
+
+  const holds = (s: Saved) => waitFor(() => expect(settings.value).toMatchObject({ fallback_model: s.fallback_model, min_confidence: s.min_confidence })).then(tick);
+
+  it('on a slow connection, going back to the first of two saved values keeps it and saves it', async () => {
+    await show(saved());
+    const answers = slowSaves();
+    const box = input('Fallback model');
+    await fireEvent.change(box, { target: { value: 'ollama:b' } });
+    await fireEvent.change(box, { target: { value: 'ollama:c' } });
+    await fireEvent.input(box, { target: { value: 'ollama:b' } });
+    for (const [i, fallback_model] of ['ollama:b', 'ollama:c'].entries()) {
+      answers[i](200, { ...saved(), fallback_model });
+      await holds({ ...saved(), fallback_model });
+      expect(box.value).toBe('ollama:b');
+    }
+    await fireEvent.change(box);
+    answers[2](200, { ...saved(), fallback_model: 'ollama:b' });
+    await holds({ ...saved(), fallback_model: 'ollama:b' });
+    expect(patches().map((p) => p.fallback_model)).toEqual(['ollama:b', 'ollama:c', 'ollama:b']);
+    expect(box.value).toBe('ollama:b');
+  });
+
+  it('on a slow connection, a slider moved right, right, left does not jump', async () => {
+    await show(saved());
+    const answers = slowSaves();
+    const box = input(/^Act at/);
+    for (const value of ['76', '77', '76']) await fireEvent.change(box, { target: { value } });
+    for (const [i, min_confidence] of [0.76, 0.77, 0.76].entries()) {
+      answers[i](200, { ...saved(), min_confidence });
+      await holds({ ...saved(), min_confidence });
+      expect(box.value).toBe('76');
+    }
+    expect(patches().map((p) => p.min_confidence)).toEqual([0.76, 0.77, 0.76]);
   });
 
   it('keeps the kind chosen for a new destination', async () => {

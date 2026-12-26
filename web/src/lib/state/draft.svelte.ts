@@ -1,4 +1,4 @@
-// Entries are compared by what they say: one typed away and back is the same entry.
+// Compares by what they say: an entry typed away and back is the same entry.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
@@ -11,6 +11,8 @@ export class Draft<T> {
   #of: () => unknown;
   #entered = $state.raw<{ value: T; of: unknown } | null>(null);
   #saving = 0;
+  // Counts the saves, to tell the latest one.
+  #saves = 0;
   // The entry that was refused and stays in its field to be put right.
   #refused: unknown = null;
 
@@ -47,11 +49,13 @@ export class Draft<T> {
     let ok: unknown = false;
     this.#refused = null;
     this.#saving++;
+    const nth = ++this.#saves;
     try {
       ok = await send();
     } finally {
       this.#saving--;
-      if (same(this.#entered, sent)) {
+      // Typed away and back it is what was sent, but once another save followed it is a newer entry.
+      if (this.#entered === sent || (nth === this.#saves && same(this.#entered, sent))) {
         if (ok === false && refused === 'keep') this.#refused = sent;
         else this.drop();
       } else if (!this.#saving && this.#entered && same(this.#entered.value, this.#saved())) this.drop();

@@ -84,3 +84,33 @@ it('a refused entry typed back stays when the field is left, until it is sent ag
   d.leave();
   expect(d.value).toBe('a');
 });
+
+it.each([[true, true], [true, false], [false, true], [false, false]])(
+  'with two saves on their way, going back to the first entry is the newest one: it stays and can be sent (first saved: %s, second saved: %s)',
+  async (first, second) => {
+    for (const refused of ['snap', 'keep'] as const) {
+      let saved = 'a';
+      const d = new Draft(() => saved);
+      const [one, two, three] = [slow(), slow(), slow()];
+      d.value = 'b';
+      const s1 = d.save(one.send, refused);
+      d.value = 'c';
+      const s2 = d.save(two.send, refused);
+      d.value = 'b';
+      if (first) saved = 'b';
+      one.answer(first);
+      await s1;
+      expect(d.value).toBe('b');
+      const s3 = d.save(three.send, refused);
+      if (second) saved = 'c';
+      two.answer(second);
+      await s2;
+      expect(d.value).toBe('b');
+      saved = 'b';
+      three.answer(true);
+      await s3;
+      saved = 'z';
+      expect(d.value).toBe('z');
+    }
+  },
+);
