@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as companySignIn from '../../lib/api/companySignIn';
-  import { plan } from '../../lib/state/plan.svelte';
+  import { paymentDue, plan } from '../../lib/state/plan.svelte';
   import { settings } from '../../lib/state/settings.svelte';
 
   // Company sign-in (SAML or OIDC). While the team may use it (features.company_sign_in), its
@@ -59,13 +59,17 @@
     if (!info || !cs || !terms) return '';
     const price = terms.prices[info.interval ?? 'month'] ?? '';
     const n = cs.included_seats;
+    // Nothing can be bought until a payment that is due has been made.
+    const first = "Your last payment failed, so your plan can't be changed yet. Update the payment method on Plan and billing, then ";
     if (info.plan !== 'team') {
-      return n === null
-        ? `It is part of the Team plan, as an add-on for ${price}. Choose Team on Plan and billing.`
-        : `It is part of the Team plan: included from ${n} seats, or as an add-on for ${price} below that. Choose Team on Plan and billing.`;
+      return (
+        (n === null ? `It is part of the Team plan, as an add-on for ${price}. ` : `It is part of the Team plan: included from ${n} seats, or as an add-on for ${price} below that. `) +
+        (paymentDue() ? first + 'choose Team there.' : 'Choose Team on Plan and billing.')
+      );
     }
-    if (n === null) return `Add it to your Team plan on Plan and billing, for ${price}.`;
-    return `It comes with the Team plan from ${n} seats, and your plan has ${info.seats ?? 0}. Add it on Plan and billing for ${price}, or buy more seats.`;
+    if (n === null) return paymentDue() ? `It is an add-on to your Team plan, for ${price}. ${first}add it there.` : `Add it to your Team plan on Plan and billing, for ${price}.`;
+    return `It comes with the Team plan from ${n} seats, and your plan has ${info.seats ?? 0}. ` +
+      (paymentDue() ? `${first}add it there for ${price}, or buy more seats.` : `Add it on Plan and billing for ${price}, or buy more seats.`);
   });
 </script>
 

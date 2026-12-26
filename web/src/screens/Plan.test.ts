@@ -40,7 +40,7 @@ const pro = (over: Partial<PlanInfo> = {}) => info({ plan: 'pro', interval: 'mon
 const teamTerms: PlanInfo['plans'][number] = {
   id: 'team', name: 'Team', prices: { month: '$8 a month', year: '$80 a year' }, includes: ['Shared rules', 'Audit log'], mailboxes: 10, ai_emails: 10000, features: ['team'], per_seat: true, min_seats: 2, max_seats: 20, company_sign_in: null,
 };
-const selfHostLimits = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null };
+const selfHostLimits = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null, payment_due: false };
 
 /** The daemon: GET /api/plan answers `current`; any other call `other(call, body)`. */
 function daemon(current: () => PlanInfo, other: (call: string, body: unknown) => [number, unknown?] = () => [404, error('not_found', 'Not found.')]) {

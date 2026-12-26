@@ -19,13 +19,20 @@ const messages: Record<string, string> = {
     'Personal Gmail connects with an app password. Google sign-in is only for Google Workspace accounts whose admin trusts MailRules, so no mailbox was connected.',
 };
 
-/** Why a mailbox whose owner is back stays stopped, with what the signed-in person can do about it. */
+/**
+ * Why a mailbox whose owner is back stays stopped, with what the signed-in person can do about it. Only the
+ * loaded limits tell whether a payment is due, until which no plan can be made larger.
+ */
 const noPlace = () =>
   'Your plan has no room for this mailbox, so it stays stopped. ' +
-  (isOwner() ? 'Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first.' : 'Ask an Owner of your team for more room.');
+  (!isOwner()
+    ? 'Ask an Owner of your team for more room.'
+    : limits.value?.payment_due
+      ? "Your last payment failed, so your plan can't be made larger yet. Update the payment method on Plan and billing, or remove a mailbox or a teammate first."
+      : 'Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first.');
 
 /** Why the plan took no new mailbox, with what the signed-in person can do. Only the loaded limits tell whether a seat makes room. */
-export const noRoom = () =>
+const noRoom = () =>
   "Your plan has no room for another mailbox, so this one wasn't connected. " +
   (!isOwner()
     ? 'Ask an Owner of your team for more room, or remove a mailbox of your own first.'
@@ -39,7 +46,8 @@ const planEnded = () =>
 
 const byRole: Record<string, () => string> = { no_place: noPlace, mailbox_limit: noRoom, plan_ended: planEnded };
 
-const reason = (code: string) => (Object.hasOwn(byRole, code) ? byRole[code]() : Object.hasOwn(messages, code) ? messages[code] : failed);
+/** Why a sign-in failed, by the code it came back with, as a sentence for the signed-in person. */
+export const reason = (code: string) => (Object.hasOwn(byRole, code) ? byRole[code]() : Object.hasOwn(messages, code) ? messages[code] : failed);
 
 export interface MailboxReturn {
   /** The mailbox just added: the wizard opens at its Rules step for it. */
@@ -48,8 +56,8 @@ export interface MailboxReturn {
   reconnected?: number;
   /** Why the sign-in failed, as a sentence to show (a code it does not know reads as refused). */
   error?: string;
-  /** The error is noRoom's to an Owner: load the limits, then ask it again, before it is shown. */
-  needsLimits?: boolean;
+  /** The code of an error that says to an Owner what they can buy: load the limits, then ask `reason` again, before it is shown. */
+  needsLimits?: string;
   /** A personal Google account tried the Google Workspace sign-in: the wizard opens at Gmail's app-password guide. */
   gmailAppPassword?: boolean;
 }
@@ -62,7 +70,7 @@ export function mailboxReturn(query: string): MailboxReturn {
     added: Number(q.get('added')) || undefined,
     reconnected: Number(q.get('reconnected')) || undefined,
     error: code === null ? undefined : reason(code),
-    needsLimits: (code === 'mailbox_limit' && isOwner()) || undefined,
+    needsLimits: code && ['mailbox_limit', 'no_place'].includes(code) && isOwner() ? code : undefined,
     gmailAppPassword: code === 'workspace_only' || undefined,
   };
 }

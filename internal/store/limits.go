@@ -55,6 +55,7 @@ func (e *MailboxLimitError) Is(target error) bool { return target == ErrMailboxL
 type NoPlaceError struct {
 	Limit, Others int
 	Owner         bool // the person may change the plan and remove teammates
+	PaymentDue    bool // the plan cannot be changed until a payment is made
 }
 
 func (e *NoPlaceError) Error() string {
@@ -66,7 +67,10 @@ func (e *NoPlaceError) Error() string {
 		others = "other is"
 	}
 	todo := "Ask an Owner of your team for more room."
-	if e.Owner {
+	switch {
+	case e.Owner && e.PaymentDue:
+		todo = "Your last payment failed, so your plan can't be made larger yet. Update the payment method on Plan and billing, or remove a mailbox or a teammate first."
+	case e.Owner:
 		todo = "Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first."
 	}
 	return fmt.Sprintf("This mailbox stays stopped: your plan allows %d %s, and %d %s connected. %s", e.Limit, mailboxes, e.Others, others, todo)

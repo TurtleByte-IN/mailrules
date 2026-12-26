@@ -6,7 +6,7 @@
   import { readOnly } from '../lib/state/plan.svelte';
   import { clock, day } from '../lib/format';
   import { acceptCert, accounts, checkCert, edit, folderNames, load, loadPresets, reconnect, reconnectsByForm, reconnectsByGoogle, reconnectURL, remove, setPaused, statuses, stoppedByPlanEnd, test } from '../lib/state/accounts.svelte';
-  import { mailboxReturn, noRoom } from '../lib/state/oneclick';
+  import { mailboxReturn, reason } from '../lib/state/oneclick';
   import { limits, load as loadLimits } from '../lib/state/limits.svelte';
   import { auth } from '../lib/state/auth.svelte';
   import { flash } from '../lib/state/toast.svelte';
@@ -25,7 +25,8 @@
   if (router.querystring) replace('/accounts');
   if (back.reconnected) flash((accounts.list.find((a) => a.id === back.reconnected)?.label ?? 'Your mailbox') + ' is connected again');
   let returnError = $state(back.needsLimits ? undefined : back.error);
-  if (back.needsLimits) loadLimits().then(() => (returnError = noRoom()));
+  const asked = back.needsLimits;
+  if (asked) loadLimits().then(() => (returnError = reason(asked)));
   /** A mailbox a one-click sign-in just connected: the wizard goes on at Rules for it. */
   let added = $state(back.added);
   /** A personal Google account came back from the Google Workspace sign-in: the wizard opens at Gmail's app-password guide. */

@@ -5,7 +5,7 @@
   import PlanText from '../lib/components/PlanText.svelte';
   import { close, firstRun, next, skip, stepNames } from '../lib/state/firstrun.svelte';
   import { load as loadLimits } from '../lib/state/limits.svelte';
-  import { mailboxReturn, noRoom } from '../lib/state/oneclick';
+  import { mailboxReturn, reason } from '../lib/state/oneclick';
   import { findWorkspace, hosted, load, settings } from '../lib/state/settings.svelte';
   import Wizard from './accounts/Wizard.svelte';
   import DeciderFields from './settings/DeciderFields.svelte';
@@ -29,7 +29,8 @@
   const back = mailboxReturn(router.querystring ?? '');
   if (router.querystring) replace('/setup');
   let returnError = $state(back.needsLimits ? undefined : back.error);
-  if (back.needsLimits) loadLimits().then(() => (returnError = noRoom()));
+  const asked = back.needsLimits;
+  if (asked) loadLimits().then(() => (returnError = reason(asked)));
 
   // The guide only exists right after the admin account was created; opened any other way
   // (a reload, a typed link) it gives way to Overview. Closing it opens a screen of its own.

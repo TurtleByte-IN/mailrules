@@ -45,6 +45,7 @@ describe('the month’s AI allowance', () => {
     first_cleanup: null,
     more,
     upgrade_url: upgrade,
+    payment_due: false,
   });
   const daemon = (l: Limits) => serve((call) => (call === 'GET /api/limits' ? [200, l] : [200, queue([8])]));
 
@@ -60,6 +61,19 @@ describe('the month’s AI allowance', () => {
       links.map((name) => [name, name === 'upgrade' ? upgrade : '#/settings']),
     );
     expect(await screen.findByRole('article')).toBeTruthy(); // the queue is shown below it
+  });
+
+  it.each([
+    ['owner', "Add your own model key to have AI sort new mail again. Your last payment failed, so your plan can't be made larger yet. Update the payment method on Plan and billing first.", ['#/settings', '#/plan']],
+    ['admin', "Add your own model key to have AI sort new mail again. The last payment for your team's plan failed, so the plan can't be made larger yet. Ask an Owner of your team to update the payment method first.", ['#/settings']],
+    ['member', 'To have AI sort new mail again sooner, ask an Owner or Admin of your team.', []],
+  ] as const)('used up while a payment is due, tells an %s to buy nothing before it is paid', async (role, said, links) => {
+    auth.user = { id: 1, email: 'ana@example.com', role };
+    daemon({ ...plan(true, null), payment_due: true });
+    render(Review);
+    const banner = await screen.findByRole('status');
+    expect(banner.textContent!.replace(/\s+/g, ' ').trim().endsWith('keep sorting. ' + said)).toBe(true);
+    expect(within(banner).queryAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(links);
   });
 
   it.each([
