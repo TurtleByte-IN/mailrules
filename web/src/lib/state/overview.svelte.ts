@@ -2,7 +2,6 @@ import type { Account } from '../api/accounts';
 import { clock, day } from '../format';
 import * as activityApi from '../api/activity';
 import { subscribe } from '../api/events';
-import { stoppedByPlanEnd } from './accounts.svelte';
 
 export const overview = $state({
   /** Null until today's numbers have arrived, so zeros are never shown for "not loaded". */
@@ -82,8 +81,8 @@ export function health(a: Account): { detail: string; chip: string; action?: 'te
     case 'reconnect_needed':
       // Only the person who added the mailbox can sign it in again (ext.Host.ReconnectMailbox): a teammate gets no
       // Reconnect, which would take them through the provider's consent only to be refused.
-      if (!a.mine) return { detail: stoppedByPlanEnd(a) ? a.last_error : 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.', chip: 'chip-trash' };
-      return { detail: stoppedByPlanEnd(a) ? a.last_error : 'Sign-in revoked or expired. Reconnect to sign in again.', chip: 'chip-trash', action: 'sign-in', label: 'Reconnect' };
+      if (!a.mine) return { detail: a.plan_ended ? a.last_error : 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.', chip: 'chip-trash' };
+      return { detail: a.plan_ended ? a.last_error : 'Sign-in revoked or expired. Reconnect to sign in again.', chip: 'chip-trash', action: 'sign-in', label: 'Reconnect' };
     case 'cert_changed':
       return { detail: "The server's certificate changed.", chip: 'chip-trash', action: 'go', label: 'Check certificate' };
     case 'error':

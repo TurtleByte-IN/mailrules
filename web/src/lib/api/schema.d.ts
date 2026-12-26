@@ -242,7 +242,7 @@ export interface paths {
         put?: never;
         /**
          * Drop the connection and connect again
-         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again. Either is refused while the plan's other mailboxes take all its places.
+         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again, or the plan had ended) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again. Either is refused while the plan's other mailboxes take all its places.
          */
         post: operations["reconnectAccount"];
         delete?: never;
@@ -2127,7 +2127,7 @@ export interface components {
             username: string;
             watch_folder: string;
             status: components["schemas"]["AccountStatus"];
-            /** @description Why the status is what it is; empty when all is well. Once the plan ended and the mailbox's secret was deleted it says what the reader can do: an Owner to subscribe, an Admin or Member to ask an Owner */
+            /** @description Why the status is what it is; empty when all is well. Once the plan ended and the mailbox's secret was deleted it says what the reader can do, as things are when it is read. While the plan is ended: an Owner to subscribe, an Admin or Member to ask an Owner. Then, and once a plan runs again: enter a new password or reconnect, or that the person who added the mailbox needs to, when it is not `mine` */
             last_error: string;
             /**
              * Format: int64
