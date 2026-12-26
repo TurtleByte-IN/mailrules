@@ -1,5 +1,6 @@
 #!/bin/sh
-# Rehearses live.py on a local Dovecot with Gmail's folders and some other mail in it.
+# Rehearses live.py on a local Dovecot with Gmail's folders and some other mail in it, then breaks
+# it on purpose (faults.py) and checks that nothing is left behind. Takes several minutes.
 # Needs Docker, Go and Python 3. Leaves nothing behind.
 #
 # The real run, on a Gmail account with 2-Step Verification and an app password:
@@ -17,3 +18,4 @@ docker run -d --rm --name "$box" -e USER_PASSWORD=rehearsal -p 127.0.0.1:31143:3
 sleep 5
 python3 -I "$here/seed.py"
 LIVE_ADDRESS=rehearsal@example.com LIVE_PASSWORD=rehearsal python3 -I "$here/live.py" "$tmp/mailrules" rehearse
+python3 -I "$here/faults.py" "$tmp/mailrules"
