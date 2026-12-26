@@ -7,6 +7,7 @@ import { auth } from '../lib/state/auth.svelte';
 import { notifications } from '../lib/state/notifications.svelte';
 import { load, rules } from '../lib/state/rules.svelte';
 import { settings } from '../lib/state/settings.svelte';
+import { toast } from '../lib/state/toast.svelte';
 import Rules from './Rules.svelte';
 
 // A rule as GET /api/rules returns it.
@@ -374,5 +375,93 @@ describe('when the rules are read again while something is typed', () => {
     await fireEvent.input(box('Name'), { target: { value: 'typed' } });
     await again([]);
     expect(screen.getByText('No rules yet.')).toBeTruthy();
+  });
+});
+
+describe('a change that is refused', () => {
+  const food = (over: Partial<Rule> = {}): Rule => ({ ...rule(1, 'Food'), intent: 'about food', draft: { instruction: 'polite', read_previous: false }, ...over });
+  const refuse = (path: string, message: string) => respond(400, { error: { code: 'invalid_input', message, path } });
+  const box = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+  const change = (label: string, value: string) => fireEvent.change(box(label), { target: { value } });
+  const alerts = () => screen.queryAllByRole('alert').map((a) => a.textContent);
+  beforeEach(() => {
+    settings.value.features.draft_replies = true;
+    toast.text = '';
+    Object.assign(rules, { list: [food(), rule(2, 'Travel')], loaded: true });
+    render(Rules);
+  });
+  afterEach(() => void (settings.value.features.draft_replies = false));
+
+  it('keeps its text and its message while other fields are saved or refused, until it is saved itself', async () => {
+    refuse('name', 'Too long.');
+    await change('Name', 'x');
+    await vi.waitFor(() => expect(alerts()).toEqual(['Too long.']));
+    respond(200, { rule: food({ intent: 'saved' }) });
+    await change('When the email is about', 'saved');
+    await vi.waitFor(() => expect(rules.list[0].intent).toBe('saved'));
+    expect([box('Name').value, ...alerts()]).toEqual(['x', 'Too long.']);
+    refuse('draft', 'Not this reply.');
+    await change('How should the reply sound?', 'y');
+    await vi.waitFor(() => expect(alerts()).toEqual(['Too long.', 'Not this reply.']));
+    refuse('account_id', 'No such mailbox.');
+    await change('Applies to', '');
+    await vi.waitFor(() => expect(alerts()).toHaveLength(3));
+    expect(document.getElementById(box('How should the reply sound?').getAttribute('aria-describedby')!)!.textContent).toBe('Not this reply.');
+
+    respond(200, { rule: food({ name: 'z' }) });
+    await change('Name', 'z');
+    await vi.waitFor(() => expect(rules.list[0].name).toBe('z'));
+    await tick();
+    expect([box('Name').value, box('How should the reply sound?').value]).toEqual(['z', 'y']);
+    expect(alerts()).not.toContain('Too long.');
+    expect(alerts()).toHaveLength(2);
+  });
+
+  it('loses its message when the saved value is put back, or another rule is shown', async () => {
+    refuse('name', 'Too long.');
+    await change('Name', 'x');
+    await vi.waitFor(() => expect(alerts()).toEqual(['Too long.']));
+    await change('Name', ' ');
+    expect([box('Name').value, ...alerts()]).toEqual(['Food', ]);
+
+    refuse('model', 'Write it as ollama:<model>.');
+    await change('Model', 'ollama');
+    await fireEvent.click(screen.getByRole('button', { name: 'Set model' }));
+    await vi.waitFor(() => expect(alerts()).toEqual(['Write it as ollama:<model>.']));
+    rules.list = [{ ...food(), model: 'openai:a' }, rules.list[1]]; // saved elsewhere
+    await tick();
+    expect(box('Model as name:model').value).toBe('ollama:');
+    await change('Model', 'openai');
+    expect([box('Model as name:model').value, ...alerts()]).toEqual(['openai:a']);
+
+    refuse('name', 'Too long.');
+    await change('Name', 'x');
+    await vi.waitFor(() => expect(alerts()).toEqual(['Too long.']));
+    rules.list = [rules.list[1]]; // deleted elsewhere
+    await tick();
+    expect([box('Name').value, ...alerts()]).toEqual(['Travel']);
+  });
+
+  it('is told in a message, not on the rule shown by then, when the answer comes late', async () => {
+    let answer!: (r: Response) => void;
+    vi.stubGlobal('fetch', () => new Promise<Response>((r) => (answer = r)));
+    await change('Name', 'x');
+    await fireEvent.click(screen.getByRole('button', { name: /^Travel/ }));
+    answer(new Response(JSON.stringify({ error: { code: 'invalid_input', message: 'Too long.', path: 'name' } }), { status: 400 }));
+    await vi.waitFor(() => expect(toast.text).toBe('Too long.'));
+    expect([box('Name').value, ...alerts()]).toEqual(['Travel']);
+  });
+
+  it('puts a listed model back after a server error, with the message, and sends it again', async () => {
+    rules.list = [food({ model: 'ollama:b' })];
+    await tick();
+    const f = respond(500, { error: { code: 'internal', message: 'Something went wrong.' } });
+    for (const times of [1, 2]) {
+      toast.text = '';
+      await change('Model', 'jev');
+      await vi.waitFor(() => expect(toast.text).toBe('Something went wrong.'));
+      await vi.waitFor(() => expect([box('Model').value, box('Model as name:model').value]).toEqual(['ollama', 'ollama:b']));
+      expect(f).toHaveBeenCalledTimes(times);
+    }
   });
 });
