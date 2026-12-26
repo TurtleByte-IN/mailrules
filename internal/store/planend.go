@@ -30,25 +30,25 @@ type PlanEndedReader struct {
 // PlanEndedError reports whether a's LastError is that its secret was deleted after the plan ended, and
 // is it as r reads it now: what they can do about it, and whom else it takes.
 func PlanEndedError(a Account, r PlanEndedReader) (says string, ok bool) {
-	secret, again, theirs := "password", "enter a new app password to sort again.", "enter a new app password."
+	lost, again, theirs := "password", "enter a new app password to sort again.", "enter a new app password."
 	switch a.LastError {
 	case planEndedMessage:
 	case planEndedOAuthMessage:
-		secret, again, theirs = "sign-in", "reconnect to sort again.", "reconnect it."
+		lost, again, theirs = "sign-in", "reconnect to sort again.", "reconnect it."
 	default:
 		return "", false
 	}
 	theirs = "he person who added this mailbox needs to " + theirs
 	if !r.Ended {
-		says = "This mailbox's " + secret + " was deleted when your MailRules plan ended. "
+		says = "This mailbox's " + lost + " was deleted when your MailRules plan ended. "
 		if r.Mine {
 			return says + strings.ToUpper(again[:1]) + again[1:], true
 		}
 		return says + "T" + theirs, true
 	}
-	says = "Your MailRules plan ended, so this mailbox's " + secret + " was deleted. Ask an Owner of your team to subscribe"
+	says = "Your MailRules plan ended, so this mailbox's " + lost + " was deleted. Ask an Owner of your team to subscribe"
 	if r.Owner {
-		says = "Your MailRules plan ended, so this mailbox's " + secret + " was deleted. Subscribe on Plan and billing"
+		says = "Your MailRules plan ended, so this mailbox's " + lost + " was deleted. Subscribe on Plan and billing"
 	}
 	if r.Mine {
 		return says + ", then " + again, true
