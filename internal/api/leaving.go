@@ -198,7 +198,8 @@ func (j LeavingJob) Once(ctx context.Context) error {
 // report logs one error for everyone the service should have told us about by now, but those it has
 // just answered for: the service is what they share. It comes when one more begins to hang, and
 // otherwise every overdue.Every. Its text says who hangs and for how long, so that each is new to
-// whoever is told of errors (package overdue).
+// whoever is told of errors (package overdue). It logs nothing when those it would have come for were
+// settled in the same run: someone may have two marks, of which only the first got no answer.
 func (j LeavingJob) report(ctx context.Context, answered map[int64]bool) error {
 	now := j.s.now()
 	hanging, err := j.s.store.HangingLeavings(ctx, now.Unix())
@@ -211,9 +212,13 @@ func (j LeavingJob) report(ctx context.Context, answered map[int64]bool) error {
 	for _, l := range hanging {
 		if i := slices.Index(ids, l.UserID); i >= 0 { // someone may have more than one mark
 			items[i].Since = min(items[i].Since, l.Item().Since)
+			items[i].ReportAt = min(items[i].ReportAt, l.Item().ReportAt)
 			continue
 		}
 		items, ids = append(items, l.Item()), append(ids, l.UserID)
+	}
+	if !overdue.Due(items, now.Unix()) {
+		return nil
 	}
 	slog.ErrorContext(ctx, overdue.Text("removal", "user", items, now.Unix())+": the sign-in service has not said whether it let go of them; nothing of theirs is deleted, and it is asked again", "people", len(ids), "user_ids", ids)
 	var errs []error

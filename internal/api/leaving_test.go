@@ -25,11 +25,12 @@ type slowService struct {
 	mu    sync.Mutex
 	gone  []string // whom it let go of
 	calls int
-	fail  error         // it does nothing and answers this
-	lost  bool          // it does what it is asked, but its answer is an error
-	mute  bool          // it cannot say whether someone is still there
-	asked chan string   // when set, gets the next person the service is asked about
-	held  chan struct{} // and the service answers that call once this is closed
+	fail  error          // it does nothing and answers this
+	lost  bool           // it does what it is asked, but its answer is an error
+	mute  bool           // it cannot say whether someone is still there
+	dumb  map[string]int // how many times more it cannot say so about a person
+	asked chan string    // when set, gets the next person the service is asked about
+	held  chan struct{}  // and the service answers that call once this is closed
 }
 
 func (v *slowService) letGo(_ context.Context, subject string) error {
@@ -61,6 +62,10 @@ func (v *slowService) isGone(subject string) (bool, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.mute {
+		return false, errors.New("503")
+	}
+	if n := v.dumb[subject]; n > 0 {
+		v.dumb[subject] = n - 1
 		return false, errors.New("503")
 	}
 	return slices.Contains(v.gone, subject), nil
@@ -586,6 +591,59 @@ func TestLongUnknownOutcomeIsReported(t *testing.T) {
 	w.svc.gone = []string{"user_a", "user_m"}
 	wait(3 * 24 * time.Hour)
 	w.kept(t, map[string]string{"owner": store.RoleOwner})
+}
+
+// Someone asked for twice has two marks. When the service cannot say about the first but does about
+// the second in the same run, they do not hang: nothing is logged about them, nor again about someone
+// else who was reported less than a day ago. One who then really hangs is still reported.
+func TestSettledInTheSameRunIsNotReported(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		for _, other := range []bool{false, true} {
+			t.Run("gone "+strconv.FormatBool(gone)+"/another hangs "+strconv.FormatBool(other), func(t *testing.T) {
+				w := newTwoOwners(t, false)
+				start := func(who string) {
+					t.Helper()
+					if _, err := w.owner.st.StartRemoval(t.Context(), w.tenant, w.ids["owner"], w.ids[who], w.owner.ck.t.Unix()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				log := errorsLogged(t)
+				run := func(after time.Duration, want string) {
+					t.Helper()
+					log.Reset()
+					w.job(t, after)
+					if got := log.String(); want == "" && got != "" || want != "" && (strings.Count(got, "level=ERROR") != 1 || !strings.Contains(got, `msg="`+want+": ")) {
+						t.Errorf("logged %q, want %q", got, want)
+					}
+				}
+				admin, member := w.ids["admin"], w.ids["member"]
+				w.svc.dumb = map[string]int{"user_m": 99}
+				if other {
+					start("member")
+					run(store.LeavingAlertAfter, fmt.Sprintf("1 removal hangs (user %d; for 2 hours)", member))
+				}
+				start("admin")
+				start("admin")
+				w.svc.dumb["user_a"] = 1
+				if gone {
+					w.svc.gone = []string{"user_a"}
+				}
+				run(store.LeavingAlertAfter, "")
+				if gone {
+					w.people(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+					return
+				}
+				w.people(t, both)
+				w.svc.dumb["user_a"] = 99 // the mark that is left hangs from here on
+				want := fmt.Sprintf("1 removal hangs (user %d; for 2 hours)", admin)
+				if other {
+					want = fmt.Sprintf("2 removals hang (users %d, %d; the oldest for 4 hours)", admin, member)
+				}
+				run(askAgain, want)
+				run(askAgain, "")
+			})
+		}
+	}
 }
 
 // A mark that cannot be read is reported once, and keeps nobody else from their turn.
