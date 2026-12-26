@@ -1,13 +1,15 @@
 <script lang="ts">
   import { accounts } from '../../lib/state/accounts.svelte';
+  import { Draft } from '../../lib/state/draft.svelte';
   import { load as loadNotifications, notifications } from '../../lib/state/notifications.svelte';
   import { settings } from '../../lib/state/settings.svelte';
   import type { Extras } from './text';
 
   // Shared by the rule editor and the condition builder; `id` keeps their control ids apart.
-  // `problem` is a refused save to show on one of these controls ("account_id", "stack", "notify" or "draft").
-  let { id, value, onchange, stackLabel, draftLabel = 'Draft a reply (never sent automatically)', problem }: { id: string; value: Extras; onchange: (patch: Partial<Extras>) => void; stackLabel: string; draftLabel?: string; problem?: { part: string; message: string } | null } = $props();
-  const bad = (part: string) => (problem?.part === part ? { 'aria-invalid': true, 'aria-describedby': id + '-problem' } : {});
+  // `problems` are the refused saves; those of these controls (`parts`) are shown here.
+  let { id, value, onchange, stackLabel, draftLabel = 'Draft a reply (never sent automatically)', problems = [] }: { id: string; value: Extras; onchange: (patch: Partial<Extras>) => unknown; stackLabel: string; draftLabel?: string; problems?: { part: string; message: string }[] } = $props();
+  const parts = ['account_id', 'stack', 'notify', 'draft'];
+  const bad = (part: string) => (problems.some((p) => p.part === part) ? { 'aria-invalid': true, 'aria-describedby': `${id}-${part}-problem` } : {});
 
   // Notifications exist only in a build with their module; the destinations are fetched once
   // here, and kept current by notifications.changed after that.
@@ -17,6 +19,12 @@
   });
   // Draft replies exist only in a build (and plan) with their module.
   const drafting = $derived(settings.value.features.draft_replies);
+
+  const instruction = new Draft(() => value.draft?.instruction ?? '');
+  function saveInstruction(e: Event & { currentTarget: HTMLInputElement }) {
+    const text = (instruction.value = e.currentTarget.value);
+    instruction.save(() => onchange({ draft: { instruction: text, read_previous: !!value.draft?.read_previous } }), 'keep');
+  }
 
   /** The rule's destinations with `dest` ticked or unticked, in the order Settings lists them. */
   function toggle(dest: number) {
@@ -65,12 +73,12 @@
   </label>
   {#if value.draft}
     {@const d = value.draft}
-    <input class="field" aria-label="How should the reply sound?" placeholder="For example: polite no, not looking right now" maxlength="300" value={d.instruction} {...bad('draft')} onchange={(e) => onchange({ draft: { ...d, instruction: e.currentTarget.value } })} />
+    <input class="field" aria-label="How should the reply sound?" placeholder="For example: polite no, not looking right now" maxlength="300" bind:value={() => instruction.value, (text) => (instruction.value = text)} {...bad('draft')} onchange={saveInstruction} onblur={() => instruction.leave()} />
     <label class="flex items-center gap-2.5 text-[13.5px]">
       <input type="checkbox" checked={d.read_previous} {...bad('draft')} onchange={() => onchange({ draft: { ...d, read_previous: !d.read_previous } })} />Also read the previous message in the thread
     </label>
   {/if}
 {/if}
-{#if problem?.part === 'account_id' || problem?.part === 'stack' || problem?.part === 'notify' || problem?.part === 'draft'}
-  <p id="{id}-problem" role="alert" class="text-[12.5px] text-trash">{problem.message}</p>
-{/if}
+{#each problems.filter((p) => parts.includes(p.part)) as p (p.part)}
+  <p id="{id}-{p.part}-problem" role="alert" class="text-[12.5px] text-trash">{p.message}</p>
+{/each}

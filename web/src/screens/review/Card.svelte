@@ -12,7 +12,9 @@
   // The rule the model would have picked; null when it had none.
   const suggest = $derived(item.decision?.rule_id ?? null);
   const suggestName = $derived(item.decision?.rule_name || 'Inbox');
-  let other = $derived(String(suggest ?? rules.list[0]?.id ?? ''));
+  // The rule picked in the list stays picked while the queue and the rules are read again.
+  let picked = $state('');
+  const other = $derived(rules.list.some((r) => String(r.id) === picked) ? picked : String(suggest ?? rules.list[0]?.id ?? ''));
   let always: Always;
 
   // ruleId null keeps it in the Inbox.
@@ -38,7 +40,7 @@
     <button type="button" class="btn" onclick={() => answer(null)}>Keep in Inbox</button>
     <span class="flex min-w-0 flex-wrap items-center gap-1.5">
       <label for="other-{item.id}" class="text-[13px] text-secondary">or</label>
-      <select id="other-{item.id}" class="field min-w-0" bind:value={other}>
+      <select id="other-{item.id}" class="field min-w-0" bind:value={() => other, (id) => (picked = id)}>
         {#each rules.list as r (r.id)}
           <option value={String(r.id)}>{r.name}</option>
         {/each}
