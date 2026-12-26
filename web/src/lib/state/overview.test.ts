@@ -4,7 +4,7 @@ import { callsLine, health, healthLine, split } from './overview.svelte';
 
 const account = (over: Partial<Account> = {}): Account => ({
   id: 1, label: 'me@icloud.com', preset: 'icloud', host: 'imap.mail.me.com', port: 993, tls_mode: 'implicit', username: 'me@icloud.com', watch_folder: 'INBOX',
-  status: 'live', last_error: '', last_event_at: 1000, last_mail_at: null, capabilities: ['IDLE'], can_move: true, folder_count: 14, created_at: 900, shared: false, mine: true, cert_fingerprint: '', one_click: false, module: false, ...over,
+  status: 'live', last_error: '', last_event_at: 1000, last_mail_at: null, capabilities: ['IDLE'], can_move: true, folder_count: 14, created_at: 900, shared: false, mine: true, cert_fingerprint: '', one_click: false, module: false, plan_ended: false, ...over,
 });
 
 describe('split', () => {
@@ -48,6 +48,9 @@ it.each([
 it("offers a teammate's mailbox that needs reconnecting no Reconnect: only the person who added it can", () =>
   expect(health(account({ status: 'reconnect_needed', mine: false, shared: true }))).toEqual({
     detail: 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.', chip: 'chip-trash' }));
+
+it.each([true, false])("says that the plan's end stopped a mailbox, not its provider (the viewer's own: %s)", (mine) =>
+  expect(health(account({ status: 'reconnect_needed', mine, last_error: 'Your MailRules plan ended.', plan_ended: true })).detail).toBe('Your MailRules plan ended.'));
 
 it('offers nothing to do for a mailbox whose key service is unreachable: the daemon retries it', () =>
   expect(health(account({ status: 'key_unavailable' }))).toEqual({ detail: 'Key service unreachable · MailRules keeps trying, nothing to do', chip: 'chip-review' }));

@@ -2576,7 +2576,7 @@ components:
         idle: { type: boolean, description: False means new mail is checked for once a minute }
     Account:
       type: object
-      required: [id, label, preset, host, port, tls_mode, username, watch_folder, status, last_error, last_event_at, last_mail_at, capabilities, can_move, folder_count, created_at, shared, mine, cert_fingerprint, one_click, module]
+      required: [id, label, preset, host, port, tls_mode, username, watch_folder, status, last_error, last_event_at, last_mail_at, capabilities, can_move, folder_count, created_at, shared, mine, cert_fingerprint, one_click, module, plan_ended]
       properties:
         id: { type: integer, format: int64 }
         label: { type: string }
@@ -2599,6 +2599,7 @@ components:
         cert_fingerprint: { type: string, description: 'The server certificate accepted for this mailbox, as `ServerCert.fingerprint`; empty when the system''s trust store decides' }
         one_click: { type: boolean, description: 'The mailbox signs in with one-click sign-in, through the module that connected it: it has no password, its server is the provider''s, and PATCH refuses `password`, `host`, `port`, `tls_mode` and `cert_fingerprint` for it' }
         module: { type: boolean, description: 'A module connected the mailbox: with one-click sign-in (`one_click`), or through its sign-in form (`Preset.form_url`), with a password the person never saw. Its password and server are the module''s: PATCH refuses `password`, `host`, `port` and `tls_mode` for it, and in `reconnect_needed` it comes back by signing in through the module again (the one-click URL, or the form with `account_id`)' }
+        plan_ended: { type: boolean, description: 'The mailbox stopped because its password or sign-in was deleted after the plan ended, not because the provider refused it: `last_error` says so and what to do' }
     AccountEnvelope:
       type: object
       required: [account]

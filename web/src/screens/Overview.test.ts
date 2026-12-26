@@ -53,7 +53,7 @@ it("sends Reconnect of a mailbox a module's sign-in form connected to that form 
   accounts.presets = [proton];
   accounts.list = [{ id: 5, label: 'me@proton.me', preset: 'proton', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', username: 'me@proton.me', watch_folder: 'INBOX',
     status: 'reconnect_needed', last_error: '', last_event_at: null, last_mail_at: null, capabilities: [], can_move: true, folder_count: 2, created_at: 1, shared: false, mine: true,
-    cert_fingerprint: '', one_click: false, module: true }];
+    cert_fingerprint: '', one_click: false, module: true, plan_ended: false }];
   render(Overview);
   expect((await screen.findByRole('link', { name: 'Reconnect me@proton.me' })).getAttribute('href')).toBe('#/accounts?reconnect=5');
   accounts.presets = [];
@@ -68,7 +68,7 @@ it.each([
     password: true, one_click_url: '/api/oauth/start?provider=' + name, form_url: null, workspace: null }];
   accounts.list = [{ id: 6, label: 'me@example.com', preset: name, host: 'imap.example.com', port: 993, tls_mode: 'implicit', username: 'me@example.com', watch_folder: 'INBOX',
     status: 'reconnect_needed', last_error: '', last_event_at: null, last_mail_at: null, capabilities: [], can_move: true, folder_count: 2, created_at: 1, shared: false, mine: true,
-    cert_fingerprint: '', one_click: true, module: true }];
+    cert_fingerprint: '', one_click: true, module: true, plan_ended: false }];
   render(Overview);
   expect((await screen.findByRole('link', { name: 'Reconnect me@example.com' })).getAttribute('href')).toBe(href);
   accounts.presets = [];
@@ -80,7 +80,7 @@ it("gives a teammate's one-click Gmail mailbox that needs reconnecting no Reconn
     password: true, one_click_url: '/api/oauth/start?provider=gmail', form_url: null, workspace: null }];
   accounts.list = [{ id: 6, label: 'jo@gmail.com', preset: 'gmail', host: 'imap.gmail.com', port: 993, tls_mode: 'implicit', username: 'jo@gmail.com', watch_folder: 'INBOX',
     status: 'reconnect_needed', last_error: '', last_event_at: null, last_mail_at: null, capabilities: [], can_move: true, folder_count: 2, created_at: 1, shared: true, mine: false,
-    cert_fingerprint: '', one_click: true, module: true }];
+    cert_fingerprint: '', one_click: true, module: true, plan_ended: false }];
   render(Overview);
   expect(await screen.findByText('Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.')).toBeTruthy();
   expect(screen.queryByRole('link', { name: /Reconnect/ })).toBeNull();

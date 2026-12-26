@@ -14,7 +14,7 @@ const SECRET = 'abcd-efgh-ijkl-mnop';
 // GET /api/accounts, one item.
 const acct = (over: Partial<Account> = {}): Account => ({
   id: 1, label: 'me@icloud.com', preset: 'icloud', host: 'imap.mail.me.com', port: 993, tls_mode: 'implicit', username: 'me', watch_folder: 'INBOX',
-  status: 'live', last_error: '', last_event_at: 1791270000, last_mail_at: null, capabilities: ['IMAP4rev1', 'IDLE', 'MOVE'], can_move: true, folder_count: 3, created_at: 1791260000, shared: false, mine: true, cert_fingerprint: '', one_click: false, module: false,
+  status: 'live', last_error: '', last_event_at: 1791270000, last_mail_at: null, capabilities: ['IMAP4rev1', 'IDLE', 'MOVE'], can_move: true, folder_count: 3, created_at: 1791260000, shared: false, mine: true, cert_fingerprint: '', one_click: false, module: false, plan_ended: false,
   ...over,
 });
 const failed = acct({ status: 'auth_failed', last_error: 'The mail server refused the sign-in.' });
@@ -626,11 +626,35 @@ it('tells a teammate that the person who added a one-click mailbox needs to reco
   expect(screen.queryByRole('button', { name: /^Reconnect/ })).toBeNull();
 });
 
+it.each([
+  ['the Owner who added it', true, 'Subscribe on Plan and billing'],
+  ['the Admin or Member who added it', true, 'Ask an Owner of your team to subscribe'],
+  ['a teammate', false, 'Ask an Owner of your team to subscribe'],
+])("says to %s that the plan's end stopped a one-click mailbox, not that the provider refused it", async (_, mine, act) => {
+  routes['GET /api/presets'] = [200, { items: [{ name: 'gmail', label: 'Gmail', host: 'imap.gmail.com', port: 993, tls_mode: 'implicit', help_url: '', local_part_login: false,
+    secret_label: 'App password', password: true, one_click_url: '/api/oauth/start?provider=gmail' }] }];
+  accounts.presets = [];
+  const says = "Your MailRules plan ended, so this mailbox's sign-in was deleted. " + act + ', then reconnect to sort again.';
+  await show(acct({ preset: 'gmail', one_click: true, module: true, status: 'reconnect_needed', last_error: says, plan_ended: true, mine, shared: !mine }));
+  expect(await screen.findByText(says)).toBeTruthy();
+  expect(screen.queryByText(/no longer accepts|revoked/)).toBeNull();
+  expect(!!screen.queryByRole('button', { name: /^Reconnect/ })).toBe(mine);
+});
+
 const protonForm = { name: 'proton', label: 'Proton Mail', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', help_url: '', local_part_login: false, secret_label: 'Bridge password',
   password: false, one_click_url: null, form_url: '/api/proton/sign-in' };
 // A Proton mailbox the module's sign-in form added, whose Bridge session was lost.
 const formBox = acct({ id: 5, label: 'me@proton.me', preset: 'proton', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', username: 'me@proton.me',
   module: true, status: 'reconnect_needed', last_error: 'authentication failed' });
+
+it("says that the plan's end stopped a mailbox a module's sign-in form connected", async () => {
+  routes['GET /api/presets'] = [200, { items: [protonForm] }];
+  accounts.presets = [];
+  await show({ ...formBox, last_error: "Your MailRules plan ended, so this mailbox's sign-in was deleted.", plan_ended: true });
+  await screen.findByRole('button', { name: 'Sign in to Proton Mail again for me@proton.me' });
+  expect(screen.getByText("Your MailRules plan ended, so this mailbox's sign-in was deleted.")).toBeTruthy();
+  expect(screen.queryByText(/no longer accepts/)).toBeNull();
+});
 
 it.each([
   ['the row', 'Reconnect me@proton.me'],

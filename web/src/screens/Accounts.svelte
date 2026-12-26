@@ -354,11 +354,11 @@
             {/if}
             {#if a.status === 'reconnect_needed' && reconnectsByForm(a)}
               <div class="flex flex-[1_1_100%] flex-wrap items-center justify-between gap-2 rounded bg-trash-bg px-3 py-2 text-trash">
-                <span>{provider(a)} no longer accepts MailRules' sign-in. Sign in to {provider(a)} again to start sorting; the mailbox's rules, activity and undo history stay.</span>
+                <span>{#if a.plan_ended}{a.last_error}{:else}{provider(a)} no longer accepts MailRules' sign-in. Sign in to {provider(a)} again to start sorting; the mailbox's rules, activity and undo history stay.{/if}</span>
                 <button type="button" class="btn" aria-label="Sign in to {provider(a)} again for {a.label}" onclick={() => reconnectMailbox(a)}>Sign in again</button>
               </div>
             {:else if a.status === 'reconnect_needed'}
-              <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{provider(a)} no longer accepts MailRules' sign-in: access was revoked or has expired. Reconnect to sign in again.</p>
+              <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{#if a.plan_ended}{a.last_error}{:else}{provider(a)} no longer accepts MailRules' sign-in: access was revoked or has expired. Reconnect to sign in again.{/if}</p>
             {/if}
             {#if a.status === 'cert_changed'}
               {@const c = certs[a.id]}
@@ -376,7 +376,7 @@
           {:else if a.status === 'auth_failed'}
             <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">Sign-in failed. The person who added this mailbox needs to enter a new app password.</p>
           {:else if a.status === 'reconnect_needed'}
-            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{provider(a)} no longer accepts MailRules' sign-in. The person who added this mailbox needs to reconnect it.</p>
+            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{#if a.plan_ended}{a.last_error}{:else}{provider(a)} no longer accepts MailRules' sign-in. The person who added this mailbox needs to reconnect it.{/if}</p>
           {:else if a.status === 'cert_changed'}
             <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">The server's certificate changed. The person who added this mailbox needs to check and accept the new one.</p>
           {/if}

@@ -269,6 +269,9 @@ func TestDeletedSecretStatusByRole(t *testing.T) {
 				if said := a.(map[string]any)["last_error"]; said != want[i] {
 					t.Errorf("%s: GET %s = %q, want %q", who, path, said, want[i])
 				}
+				if ended := a.(map[string]any)["plan_ended"]; path == "/api/accounts" && ended != strings.HasPrefix(want[i], "Your MailRules plan ended") {
+					t.Errorf("%s: plan_ended = %v beside %q", who, ended, want[i])
+				}
 			}
 		}
 	}

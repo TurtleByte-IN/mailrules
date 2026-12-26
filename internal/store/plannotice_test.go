@@ -205,6 +205,18 @@ func TestDeletionsAreOnTheirRealDays(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	told := func(t *testing.T, w fworld, end int64, n int, d int64) { // the teammate alone
+		t.Helper()
+		if err := w.s.PlanWarned(t.Context(), w.mate.TenantID, end, n, w.mate.ID, end+d*day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(t *testing.T, w fworld, end int64, n int, d int64) { // by the other's address, for the moment
+		t.Helper()
+		if err := w.s.PlanWarningRefused(t.Context(), w.leaver.TenantID, end, n, w.leaver.ID, w.leaver.Email, false, end+d*day); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, c := range []struct {
 		name string
 		do   func(t *testing.T, w fworld, end int64)
@@ -217,6 +229,9 @@ func TestDeletionsAreOnTheirRealDays(t *testing.T) {
 		{"warned late", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 2, 28) }, 31, days{false, 35, 90}},
 		{"their day has come", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 2, 23) }, 31, days{false, 31, 90}},
 		{"the last warning late, the secrets still there", func(t *testing.T, w fworld, end int64) { warn(t, w, end, 3, 88) }, 89, days{false, 95, 95}},
+		{"one address refuses it for the moment, just now", func(t *testing.T, w fworld, end int64) { told(t, w, end, 2, 23); refused(t, w, end, 2, 23) }, 23, days{false, 30, 90}},
+		{"the same, a day later", func(t *testing.T, w fworld, end int64) { told(t, w, end, 2, 23); refused(t, w, end, 2, 23) }, 24, days{false, 31, 90}},
+		{"the same, near the end of the wait for it", func(t *testing.T, w fworld, end int64) { told(t, w, end, 2, 23); refused(t, w, end, 2, 23) }, 43, days{false, 30 + RefusedNoticeDays, 90}},
 		{"nobody could be warned", func(t *testing.T, w fworld, end int64) {
 			for _, u := range []User{w.mate, w.leaver} {
 				if err := w.s.PlanWarningRefused(t.Context(), u.TenantID, end, 2, u.ID, u.Email, true, end+23*day); err != nil {
@@ -251,6 +266,56 @@ func TestDeletionsAreOnTheirRealDays(t *testing.T) {
 			}
 			if want := (Deletions{SecretsDeleted: c.want.gone, SecretsAt: on(c.want.secrets), RemovedAt: on(c.want.removed)}); err != nil || got != want {
 				t.Errorf("Deletions = %+v, %v; want %+v (the plan ended at %d)", got, err, want, end)
+			}
+		})
+	}
+	// One address refuses the warning for the moment and takes it days later, or never: on no day until
+	// the deletion is a later one named than it is made on.
+	for _, c := range []struct {
+		name            string
+		n               int
+		first, takes    int64 // the day it is refused first, and taken; 0: never
+		planned, really int64
+	}{
+		{"the passwords, taken a day later", 2, 23, 24, EndedSecretsDays, 31},
+		{"the passwords, taken in the last days", 2, 23, 40, EndedSecretsDays, 47},
+		{"the passwords, never taken", 2, 23, 0, EndedSecretsDays, EndedSecretsDays + RefusedNoticeDays},
+		{"everything, taken a day later", 3, 83, 84, EndedRemovalDays, 91},
+		{"everything, never taken", 3, 83, 0, EndedRemovalDays, EndedRemovalDays + RefusedNoticeDays},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := forgetWorld(t)
+			end := teamEnd(t, w)
+			team := w.leaver.TenantID
+			if c.n == 3 {
+				warn(t, w, end, 2, 23)
+				if _, err := w.s.DeleteTenantSecrets(t.Context(), team, end, end+EndedSecretsDays*day); err != nil {
+					t.Fatal(err)
+				}
+			}
+			told(t, w, end, c.n, c.first)
+			for d := c.first; d <= c.really; d++ {
+				if d == c.takes {
+					warn(t, w, end, c.n, d)
+				} else if c.takes == 0 || d < c.takes {
+					refused(t, w, end, c.n, d)
+				}
+				got, err := w.s.Deletions(t.Context(), team, end+d*day)
+				named := got.SecretsAt
+				if c.n == 3 {
+					named = got.RemovedAt
+				}
+				if err != nil || named < end+max(c.planned, d)*day || named > end+c.really*day {
+					t.Errorf("on day %d day %d is named, %v; want %d to %d", d, (named-end)/day, err, max(c.planned, d), c.really)
+				}
+				if c.n == 2 {
+					_, err = w.s.DeleteTenantSecrets(t.Context(), team, end, end+d*day)
+				} else {
+					_, err = w.s.RemoveEndedTenant(t.Context(), team, end, end+d*day)
+				}
+				if made := err == nil; made != (d == c.really) {
+					t.Fatalf("on day %d the deletion = %v; want it made on day %d", d, err, c.really)
+				}
 			}
 		})
 	}

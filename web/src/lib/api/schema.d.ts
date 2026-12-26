@@ -2155,6 +2155,8 @@ export interface components {
             one_click: boolean;
             /** @description A module connected the mailbox: with one-click sign-in (`one_click`), or through its sign-in form (`Preset.form_url`), with a password the person never saw. Its password and server are the module's: PATCH refuses `password`, `host`, `port` and `tls_mode` for it, and in `reconnect_needed` it comes back by signing in through the module again (the one-click URL, or the form with `account_id`) */
             module: boolean;
+            /** @description The mailbox stopped because its password or sign-in was deleted after the plan ended, not because the provider refused it: `last_error` says so and what to do */
+            plan_ended: boolean;
         };
         AccountEnvelope: {
             account: components["schemas"]["Account"];

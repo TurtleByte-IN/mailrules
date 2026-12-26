@@ -37,7 +37,7 @@ const acct = (over: Partial<Account> = {}): Account => ({
   mine: true,
   cert_fingerprint: '',
   one_click: false,
-  module: false,
+  module: false, plan_ended: false,
   ...over,
 });
 

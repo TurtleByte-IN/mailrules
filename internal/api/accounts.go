@@ -71,6 +71,8 @@ type accountJSON struct {
 	// form, so its password and server are the module's and it reconnects through the
 	// module (store.Account.Module).
 	Module bool `json:"module"`
+	// PlanEnded: its secret was deleted after the plan ended, which is why it stopped (LastError).
+	PlanEnded bool `json:"plan_ended"`
 }
 
 // certJSON is a server certificate as the person checks it before accepting it.
@@ -94,6 +96,7 @@ func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Accoun
 		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: s.lastError(ctx, v, a),
 		LastEventAt: ts(a.LastEventAt), Capabilities: append([]string{}, a.Capabilities...), CreatedAt: a.CreatedAt,
 		Shared: a.Shared, Mine: a.UserID == v.UserID, CertFingerprint: a.CertFingerprint, OneClick: a.OAuth, Module: a.Module || a.OAuth}
+	_, out.PlanEnded = store.PlanEndedError(a)
 	for _, c := range a.Capabilities {
 		out.CanMove = out.CanMove || c == "MOVE" || c == "UIDPLUS"
 	}

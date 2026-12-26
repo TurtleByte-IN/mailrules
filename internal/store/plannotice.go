@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -208,6 +209,12 @@ func mayDelete(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, pla
 // says when each stops), told whether it reached one of them, waiting whether it is still to be sent
 // to one.
 func noticeOver(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, planned int64) (at int64, told, waiting bool, err error) {
+	return noticeOverIf(ctx, tx, tenantID, endedAt, n, planned, math.MaxInt64)
+}
+
+// noticeOverIf is noticeOver, should everyone whose address has refused warning n for the moment have
+// their notice in full at taken: the deletion waits for them until then, or as long as it would anyway.
+func noticeOverIf(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, planned, taken int64) (at int64, told, waiting bool, err error) {
 	notices, err := planNotices(ctx, tx, tenantID, endedAt)
 	if err != nil {
 		return 0, false, false, err
@@ -229,7 +236,7 @@ func noticeOver(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, pl
 		case email == "":
 		case had.Refused >= n && had.Lasting:
 		case had.Refused >= n:
-			at = max(at, max(planned, had.Since+EndedNoticeDays*day)+RefusedNoticeDays*day)
+			at = max(at, min(taken, max(planned, had.Since+EndedNoticeDays*day)+RefusedNoticeDays*day))
 		default:
 			waiting = true
 		}
@@ -242,10 +249,12 @@ func noticeOver(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, pl
 
 // deletionAt is, in tx at now, the day the deletion planned for planned, which warning n announces,
 // is made as far as is known: planned itself until the warning is due, then not before everyone's
-// notice is over, a warning still to be sent counting as sent now; today when that day has come. 0 while it was tried and has
-// reached nobody: nothing is deleted then, and nobody knows until when.
+// notice is over; today when that day has come. A warning still to be sent, or refused for the moment
+// and sent again soon, counts as reaching its person now, so no later day is named than the deletion
+// is made on, but for an address that then turns out to take no email. 0 while it was tried and has reached nobody: nothing is deleted then, and nobody
+// knows until when.
 func deletionAt(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, planned, now int64) (int64, error) {
-	at, told, waiting, err := noticeOver(ctx, tx, tenantID, endedAt, n, planned)
+	at, told, waiting, err := noticeOverIf(ctx, tx, tenantID, endedAt, n, planned, now+EndedNoticeDays*day)
 	switch {
 	case err != nil:
 		return 0, err
