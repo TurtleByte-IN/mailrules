@@ -129,6 +129,11 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 	}
 
 	if known {
+		if u.Email != id.Email {
+			if err := s.takeEmail(ctx, tx, id, tenantID, userTenant, u.ID); err != nil {
+				return SignedIn{}, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET email = ? WHERE id = ?`, id.Email, u.ID); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: update email: %w", err)
 		}
@@ -175,6 +180,9 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 				return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
 			}
 		}
+		if err := s.takeEmail(ctx, tx, id, tenantID, userTenant, 0); err != nil {
+			return SignedIn{}, err
+		}
 		role, how := RoleOwner, "made the team"
 		if !newTenant {
 			if role, how, err = s.joinRole(ctx, tx, tenantID, id, now, seats); err != nil {
@@ -189,8 +197,14 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 			id.Email, now, tenantID, role).Scan(&uid); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: create user: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO identities (provider, subject, user_id) VALUES (?, ?, ?)`, id.Provider, id.Subject, uid); err != nil {
+		res, err := tx.ExecContext(ctx, `INSERT INTO identities (provider, subject, user_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, id.Provider, id.Subject, uid)
+		if err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: create identity: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return SignedIn{}, fmt.Errorf("sign in identity: create identity: %w", err)
+		} else if n == 0 { // they signed in under another organisation meanwhile, with another email
+			return SignedIn{}, errMoved
 		}
 		if err := recordAs(ctx, tx, tenantID, now, Actor{UserID: uid, Name: id.Email}, AuditMemberJoined, id.Email, how); err != nil {
 			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
@@ -291,6 +305,41 @@ func (s *Store) emailInUse(ctx context.Context, q querier, email string, except 
 	var inUse bool
 	err := q.QueryRowContext(ctx, query, email, except).Scan(&inUse)
 	return inUse, err
+}
+
+// emailLocks is the first key of the locks that takeEmail takes; a tenant's lock (enter) has one key
+// alone, and Postgres keeps the two kinds apart.
+const emailLocks = 0x656d6169 // "emai"
+
+// takeEmail makes id.Email, in tx, the user's (0: a new one) to store: ErrEmailInUse when another user
+// has it, compared ignoring case, or errMoved when that is the person's own other sign-in. On Postgres
+// others may be storing the same address at the same moment, for another tenant, and the unique index
+// on it minds case (MAI-461) and gives no reason (MAI-462). So whoever stores an address holds its lock
+// until they are done, and looks for it only then.
+//
+// The tenant's lock is taken before an address's, never after it, so that no two sign-ins wait for each
+// other. Whoever waits for an address holds up all writes of their own tenant, so nothing outside the
+// database is asked while one is held: a new tenant's key, which the key service wraps, is made before.
+func (s *Store) takeEmail(ctx context.Context, tx *txn, id Identity, tenantID, userTenant, userID int64) error {
+	if s.db.d == dialectPostgres {
+		// Folded by the database, as mailrules_email_in_use compares. Two addresses with the same key
+		// only wait for each other.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(CAST(? AS integer), CAST(CAST('x' || substr(md5(lower(CAST(? AS text))), 1, 8) AS bit(32)) AS integer))`,
+			emailLocks, id.Email); err != nil {
+			return fmt.Errorf("sign in identity: lock the email: %w", err)
+		}
+	}
+	inUse, err := s.emailInUse(ctx, tx, id.Email, userID)
+	if err != nil {
+		return fmt.Errorf("sign in identity: check email: %w", err)
+	}
+	if !inUse {
+		return nil
+	}
+	if err := s.unmoved(ctx, tx, id, tenantID, userTenant); err != nil {
+		return err
+	}
+	return ErrEmailInUse
 }
 
 // createTenant adds a tenant in q and returns its id; on Postgres through the definer
