@@ -200,7 +200,12 @@ func (s *server) mailboxesFull(ctx context.Context, u store.User, full store.Mai
 // moreSeats reports whether an Owner of a team in p, on a plan of terms t sold by the seat, can buy
 // one more now: the plan sells more than it has, and no payment is due, which stops every change.
 func moreSeats(t ext.PlanTerms, p store.PlanState) bool {
-	return p.SeatsAgreed > 0 && p.SeatsAgreed < maxSeats(t) && p.Status != store.StatusPastDue
+	return sellsMoreSeats(t, p) && p.Status != store.StatusPastDue
+}
+
+// sellsMoreSeats reports whether the plan of a team in p, of terms t, sells more seats than it has.
+func sellsMoreSeats(t ext.PlanTerms, p store.PlanState) bool {
+	return p.SeatsAgreed > 0 && p.SeatsAgreed < maxSeats(t)
 }
 
 // placeFor checks that the tenant has a place for a, a mailbox whose secret was deleted and
@@ -255,13 +260,15 @@ func (s *server) handleLimits(w http.ResponseWriter, r *http.Request) {
 		FirstCleanup *useJSON        `json:"first_cleanup"`
 		More         *string         `json:"more"`
 		UpgradeURL   *string         `json:"upgrade_url"`
+		PaymentDue   bool            `json:"payment_due"`
 	}{}
-	var upgradable bool
-	if out.More, upgradable, err = s.more(ctx, v.TenantID, l); err != nil {
+	more, err := s.more(ctx, v.TenantID, l)
+	if err != nil {
 		internalError(w, r, err)
 		return
 	}
-	if upgradable && allowed(r, store.RoleOwner) {
+	out.More, out.PaymentDue = more.what, more.due
+	if more.upgrade && allowed(r, store.RoleOwner) {
 		upgrade := "#/plan"
 		out.UpgradeURL = &upgrade
 	}
@@ -321,29 +328,37 @@ const (
 	moreSeat = "seats" // more seats of the plan it is on
 )
 
-// more is what an Owner of the tenant, whose limits are l, can buy to raise them, or nil: a plan on
-// sale that gives more mailboxes or AI-sorted emails, or more seats of the plan it is on. upgrade
-// reports whether such a plan gives more with a single seat, where an upgrade link may go.
-func (s *server) more(ctx context.Context, tenantID int64, l ext.Limits) (what *string, upgrade bool, err error) {
+// buyable is what an Owner of a tenant can buy to raise its limits (more).
+type buyable struct {
+	what    *string // morePlan, moreSeat or nil
+	upgrade bool    // a plan gives more with a single seat already, where an upgrade link may go
+	due     bool    // there is something, but a payment is due, which stops every change: what is nil until it is made
+}
+
+// more is what an Owner of the tenant, whose limits are l, can buy to raise them: a plan on sale that
+// gives more mailboxes or AI-sorted emails, or more seats of the plan it is on.
+func (s *server) more(ctx context.Context, tenantID int64, l ext.Limits) (buyable, error) {
 	b := s.billing()
 	if b == nil {
-		return nil, false, nil
-	}
-	plan, seats := morePlan, moreSeat
-	if largerPlan(b, l, func(ext.PlanTerms) int { return 1 }) {
-		return &plan, true, nil
+		return buyable{}, nil
 	}
 	p, err := s.store.TenantPlan(ctx, tenantID, s.now().Unix())
 	if err != nil {
-		return nil, false, fmt.Errorf("the tenant's plan: %w", err)
+		return buyable{}, fmt.Errorf("the tenant's plan: %w", err)
 	}
-	if t, ok := perSeat(b, p); ok && moreSeats(t, p) {
-		return &seats, false, nil
+	plan, seats := morePlan, moreSeat
+	var out buyable
+	if t, ok := perSeat(b, p); largerPlan(b, l, func(ext.PlanTerms) int { return 1 }) {
+		out = buyable{what: &plan, upgrade: true}
+	} else if ok && sellsMoreSeats(t, p) {
+		out = buyable{what: &seats}
+	} else if largerPlan(b, l, maxSeats) {
+		out = buyable{what: &plan}
 	}
-	if largerPlan(b, l, maxSeats) {
-		return &plan, false, nil
+	if out.what != nil && p.Status == store.StatusPastDue {
+		return buyable{due: true}, nil
 	}
-	return nil, false, nil
+	return out, nil
 }
 
 // largerPlan reports whether a plan on sale gives more mailboxes or AI-sorted emails than l, one sold

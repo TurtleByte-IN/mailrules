@@ -18,7 +18,8 @@
   let name = $state('');
   let url = $state('');
   // The first kind this build offers until another is picked.
-  let kind = $derived<Kind>(notifications.kinds[0] ?? 'webhook');
+  let picked = $state<Kind>();
+  const kind = $derived<Kind>(picked && notifications.kinds.includes(picked) ? picked : (notifications.kinds[0] ?? 'webhook'));
   let adding = $state(false);
   // A field the daemon refused in the last add ("name", "kind" or "url"), and why.
   let refused = $state<{ path: string; message: string } | null>(null);
@@ -154,7 +155,7 @@
         </div>
         <div class="flex flex-col gap-1.5">
           <label for="notif-kind" class="text-[13px] font-semibold">Kind</label>
-          <select id="notif-kind" class="field h-11 px-2.5" bind:value={kind} {...bad('kind')}>
+          <select id="notif-kind" class="field h-11 px-2.5" bind:value={() => kind, (k) => (picked = k)} {...bad('kind')}>
             {#each notifications.kinds as k (k)}
               <option value={k}>{wording[k]?.label ?? k}</option>
             {/each}

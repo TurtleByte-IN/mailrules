@@ -51,18 +51,14 @@ it("offers a teammate's mailbox that needs reconnecting no Reconnect: only the p
     detail: 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.', chip: 'chip-trash' }));
 
 it.each([
-  ['one-click', true, true, 'Sign-in revoked or expired. Reconnect to sign in again.'],
-  ["teammate's one-click", true, false, 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.'],
-  ['sign-in-form', false, true, 'Sign-in revoked or expired. Reconnect to sign in again.'],
-  ["teammate's sign-in-form", false, false, 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.'],
-])("says that the plan's end stopped a %s mailbox only while no plan runs", (_, one_click, mine, reconnect) => {
-  const a = account({ status: 'reconnect_needed', module: true, one_click, mine, last_error: 'Your MailRules plan ended.', plan_ended: true });
-  plan.value = { read_only: true } as typeof plan.value;
-  expect(health(a).detail).toBe('Your MailRules plan ended.');
-  plan.value = { read_only: false } as typeof plan.value;
-  expect(health(a).detail).toBe(reconnect);
-  plan.value = null;
-  expect(health(a).detail).toBe(reconnect);
+  ['one-click', true, true],
+  ["teammate's one-click", true, false],
+  ['sign-in-form', false, true],
+  ["teammate's sign-in-form", false, false],
+])("shows the daemon's reason for a %s mailbox that the plan's end stopped", (_, one_click, mine) => {
+  const a = account({ status: 'reconnect_needed', module: true, one_click, mine, last_error: 'Deleted when your plan ended.', plan_ended: true });
+  expect(health(a).detail).toBe('Deleted when your plan ended.');
+  expect(health(a).label).toBe(mine ? 'Reconnect' : undefined);
 });
 
 it('offers nothing to do for a mailbox whose key service is unreachable: the daemon retries it', () =>

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { auth } from './auth.svelte';
 import { limits } from './limits.svelte';
-import { mailboxReturn, setupReturn, startOneClick } from './oneclick';
+import { mailboxReturn, reason, setupReturn, startOneClick } from './oneclick';
 
 it.each([
   ['', {}],
@@ -27,6 +27,17 @@ it.each([
   auth.user = null;
 });
 
+it('tells a returning owner with no place that a payment due comes first, once the limits say so', () => {
+  auth.user = { ...auth.user!, role: 'owner' };
+  expect(mailboxReturn('mailbox_error=no_place').needsLimits).toBe('no_place');
+  limits.value = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null, payment_due: true };
+  expect(reason('no_place')).toBe("Your plan has no room for this mailbox, so it stays stopped. Your last payment failed, so your plan can't be made larger yet. Update the payment method on Plan and billing, or remove a mailbox or a teammate first.");
+  auth.user = { ...auth.user!, role: 'admin' };
+  expect(mailboxReturn('mailbox_error=no_place')).toEqual({ error: 'Your plan has no room for this mailbox, so it stays stopped. Ask an Owner of your team for more room.' });
+  auth.user = null;
+  limits.value = null;
+});
+
 const room = "Your plan has no room for another mailbox, so this one wasn't connected. ";
 const over = "Your plan has ended, so the mailbox wasn't connected. ";
 it.each([
@@ -39,7 +50,7 @@ it.each([
   ['member', 'plan_ended', null, over + 'Ask an Owner of your team to subscribe, then connect it again.'],
 ] as const)('tells an %s refused with %s (a seat gives %s) what they can do', (role, code, seat_gives, said) => {
   auth.user = { ...auth.user!, role };
-  limits.value = { mailboxes: { used: 10, limit: 10, refusal: 'Full.', seat_gives }, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null };
+  limits.value = { mailboxes: { used: 10, limit: 10, refusal: 'Full.', seat_gives }, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null, payment_due: false };
   const back = mailboxReturn('mailbox_error=' + code);
   expect(back.error).toBe(said);
   expect(!!back.needsLimits).toBe(role === 'owner' && code === 'mailbox_limit');

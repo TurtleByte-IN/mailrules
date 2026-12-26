@@ -105,7 +105,10 @@ export interface paths {
          *     and the mailboxes' passwords and sign-in tokens are deleted, and, when they are their
          *     team's only member, its stored model API keys and the addresses of its notification
          *     destinations. The rest (rules, activity, settings) is removed 30 days later; a member of
-         *     a team takes the mailboxes they own and the team keeps the rest. Signing in again, with
+         *     a team takes the mailboxes they own and the team keeps the rest. In a build that sells
+         *     plans, the paid plan of a person who is their team's only member ends at once: it is
+         *     cancelled at the billing service, tried until the service confirms it, with no automatic
+         *     refund. A team that stays keeps its plan. Signing in again, with
          *     the same login or another, makes a new, empty account: the deleted one never comes
          *     back. The answer clears the session cookie; the client then goes where `sign_out` in
          *     the Session says, as after logout.
@@ -242,7 +245,7 @@ export interface paths {
         put?: never;
         /**
          * Drop the connection and connect again
-         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again. Either is refused while the plan's other mailboxes take all its places.
+         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again, or the plan had ended) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again. Either is refused while the plan's other mailboxes take all its places.
          */
         post: operations["reconnectAccount"];
         delete?: never;
@@ -2127,7 +2130,7 @@ export interface components {
             username: string;
             watch_folder: string;
             status: components["schemas"]["AccountStatus"];
-            /** @description Why the status is what it is; empty when all is well. Once the plan ended and the mailbox's secret was deleted it says what the reader can do: an Owner to subscribe, an Admin or Member to ask an Owner */
+            /** @description Why the status is what it is; empty when all is well. Once the plan ended and the mailbox's secret was deleted it says what the reader can do, as things are when it is read. While the plan is ended: an Owner to subscribe, an Admin or Member to ask an Owner. Then, and once a plan runs again: enter a new password or reconnect, or that the person who added the mailbox needs to, when it is not `mine` */
             last_error: string;
             /**
              * Format: int64
@@ -3158,12 +3161,14 @@ export interface components {
                 limit: number;
             } | null;
             /**
-             * @description What an Owner can buy to raise the limits, for every role, in a build that sells plans. `seats`: the plan is sold by the seat and more seats can be bought now. `plan`: another plan with more is on sale, one sold by the seat with enough seats included. null = neither
+             * @description What an Owner can buy to raise the limits, for every role, in a build that sells plans. `seats`: the plan is sold by the seat and more seats can be bought now. `plan`: another plan with more is on sale, one sold by the seat with enough seats included. null = neither, or `payment_due`
              * @enum {string|null}
              */
             more: "plan" | "seats" | null;
-            /** @description Where to raise the limits: Plan and billing (`#/plan`), to an Owner, while a plan on sale gives more, one sold by the seat already with one seat. null = no upgrade is offered; always to an Admin or Member, who cannot buy one */
+            /** @description Where to raise the limits: Plan and billing (`#/plan`), to an Owner, while a plan on sale gives more, one sold by the seat already with one seat. null = no upgrade is offered, as while `payment_due`; always to an Admin or Member, who cannot buy one */
             upgrade_url: string | null;
+            /** @description There is something an Owner could buy to raise the limits, but the last payment failed and the billing service refuses every change of the plan until it is made. For every role; false when there is nothing to buy */
+            payment_due: boolean;
         };
         PlanChoice: {
             /**

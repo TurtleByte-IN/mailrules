@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { auth, deleteAccount } from '../../lib/state/auth.svelte';
+  import { plan, readOnly } from '../../lib/state/plan.svelte';
 
   // Shown only when a module signs people in (features.delete_account): the hosted version.
   // Self-host has no such card.
@@ -17,6 +18,8 @@
   // The daemon compares the same way: without case and surrounding spaces.
   const matches = $derived(email !== '' && typed.trim().toLowerCase() === email.toLowerCase());
   const team = $derived(auth.members > 1);
+  // A plan being paid for, which ends when nobody is left in the team.
+  const paid = $derived(!team && plan.value?.subscribed === true && !readOnly());
 
   async function open() {
     asking = true;
@@ -72,6 +75,11 @@
           <p>
             <span class="font-semibold">Right away:</span> you are signed out, your mailboxes stop being sorted, and their passwords and sign-in tokens are deleted{team ? '.' : ', with your model API keys and notification addresses.'}
           </p>
+          {#if paid}
+            <p>
+              Your paid plan ends at once and won't renew. If a payment is already being taken, we'll refund it. To ask for a refund within 14 days of your first payment, write to support@mailrules.app.
+            </p>
+          {/if}
           {#if team}
             <p><span class="font-semibold">Within 30 days:</span> your mailboxes and their activity are deleted. Your team keeps its rules and settings.</p>
           {:else}

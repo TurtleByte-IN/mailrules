@@ -123,13 +123,24 @@ jobs:
         with:
           name: cask
           path: cask
+      # The key is a deploy key of TurtleByte-IN/homebrew-tap with write access; it opens no other
+      # repository. A fork has no such key, so it skips this step.
       - name: Push the cask to the tap
+        if: github.repository == 'TurtleByte-IN/mailrules'
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           TAG: ${{ github.ref_name }}
+          # GitHub's own, from https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+          HOST_KEY: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
         run: |
-          if [ -z "$TAP_TOKEN" ]; then echo "HOMEBREW_TAP_TOKEN is not set: the cask is not published"; exit 0; fi
-          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/TurtleByte-IN/homebrew-tap.git" tap
+          if [ -z "$TAP_KEY" ]; then echo "::error::The secret HOMEBREW_TAP_DEPLOY_KEY is not set: the cask is not published"; exit 1; fi
+          # The agent keeps the key in memory: it is never written to a file.
+          eval "$(ssh-agent -s)" > /dev/null
+          trap 'ssh-agent -k > /dev/null' EXIT
+          printf '%s\n' "$TAP_KEY" | ssh-add -q -
+          printf '%s\n' "$HOST_KEY" > "$RUNNER_TEMP/github_host_key"
+          export GIT_SSH_COMMAND="ssh -F none -o IdentityFile=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile='$RUNNER_TEMP/github_host_key'"
+          git clone --depth 1 git@github.com:TurtleByte-IN/homebrew-tap.git tap
           mkdir -p tap/Casks
           cp cask/mailrules.rb tap/Casks/mailrules.rb
           cd tap

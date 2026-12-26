@@ -136,7 +136,8 @@ var featureNames = map[string]string{"suggest": "Suggest from my mail", "notific
 	"team": "Members and invitations"}
 
 // planRequired answers 403 plan_required for a feature the tenant's plan does not include: an Owner
-// is told to choose a plan that does, anyone else to ask one.
+// is told to choose a plan that does, anyone else to ask one. While a payment is due, which stops every
+// change of the plan, both are told what has to come first.
 func (s *server) planRequired(w http.ResponseWriter, r *http.Request, feature string) {
 	name, ok := featureNames[feature]
 	if !ok {
@@ -150,9 +151,22 @@ func (s *server) planRequired(w http.ResponseWriter, r *http.Request, feature st
 	}
 	msg := name + " is not part of your plan."
 	if len(on) > 0 {
-		msg = name + " is part of " + strings.Join(on, " and ") + ". Choose it on Plan and billing to use it."
-		if !allowed(r, store.RoleOwner) {
-			msg = name + " is part of " + strings.Join(on, " and ") + ". Ask an Owner of your team to choose it on Plan and billing."
+		p, err := s.store.TenantPlan(r.Context(), viewer(r).TenantID, s.now().Unix())
+		if err != nil {
+			internalError(w, r, err)
+			return
+		}
+		owner, due := allowed(r, store.RoleOwner), p.Status == store.StatusPastDue
+		msg = name + " is part of " + strings.Join(on, " and ") + ". "
+		switch {
+		case owner && due:
+			msg += "Your last payment failed, so your plan can't be changed yet. Update the payment method on Plan and billing, then choose it there to use it."
+		case owner:
+			msg += "Choose it on Plan and billing to use it."
+		case due:
+			msg += "The last payment for your team's plan failed, so the plan can't be changed yet. Ask an Owner of your team to update the payment method, then to choose it on Plan and billing."
+		default:
+			msg += "Ask an Owner of your team to choose it on Plan and billing."
 		}
 	}
 	writeError(w, http.StatusForbidden, "plan_required", msg, "")
@@ -619,8 +633,14 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Email: who.Email, Plan: c.plan, Interval: c.interval,
-		Seats: c.seats, Record: p.Record, OwnerEmails: owners})
+	opened, err := s.store.Checkout(r.Context(), who.TenantID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	checkout, err := s.billing().Checkout(r.Context(), ext.CheckoutRequest{TenantID: who.TenantID, Made: time.Unix(p.Made, 0), Email: who.Email,
+		Plan: c.plan, Interval: c.interval, Seats: c.seats, Record: p.Record, OwnerEmails: owners, Opened: opened,
+		Keep: func(ctx context.Context, opened string) error { return s.store.KeepCheckout(ctx, who.TenantID, opened) }})
 	if errors.Is(err, ext.ErrPaymentPending) {
 		writeError(w, http.StatusConflict, "payment_pending",
 			"A payment for this workspace is already going through. Your plan changes here once it is confirmed, so please don't pay again.", "")
@@ -918,6 +938,15 @@ func (h host) SetPlan(ctx context.Context, tenantID int64, p ext.Plan) error {
 	return nil
 }
 
+// EndPlan has a reported subscription of a tenant nobody is left in ended (ext.Host).
+func (h host) EndPlan(ctx context.Context, tenantID int64, record string) (time.Time, bool, error) {
+	made, left, err := h.s.store.EndReportedPlan(ctx, tenantID, record, h.s.now().Unix())
+	if err != nil || !left {
+		return time.Time{}, false, err
+	}
+	return time.Unix(made, 0), true, nil
+}
+
 // Plan returns the tenant's plan as the daemon has it now (ext.Host), with whether it may use
 // company sign-in and, for a tenant that lost it, when it stops (checkCompanySignIn, which
 // may save that date).
@@ -939,7 +968,7 @@ func (h host) Plan(ctx context.Context, tenantID int64) (ext.PlanState, error) {
 		return time.Unix(sec, 0)
 	}
 	return ext.PlanState{Plan: ext.Plan{Plan: p.Plan.Plan, Interval: p.Interval, Status: p.Status, PeriodEnd: t(p.PeriodEnd), Record: p.Record,
-		Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}, TrialEnd: t(p.TrialEnd), EndedAt: t(p.EndedAt),
+		Seats: p.Seats, CompanySignInAddOn: p.CompanySignInAddOn}, Made: t(p.Made), TrialEnd: t(p.TrialEnd), EndedAt: t(p.EndedAt),
 		CompanySignIn: h.s.portalTeam() != nil && companySignInAllowed(h.s.billing(), p), CompanySignInEnds: t(companySignInEnds(p))}, nil
 }
 
@@ -980,12 +1009,12 @@ func contentPolicy(b *ext.Billing) string {
 // checkBilling refuses a Billing the daemon cannot serve: a plan the build sells missing or
 // unnamed, a feature that is not one of the build's, a Team plan not sold by the seat or
 // another plan that is, a MaxSeats below its MinSeats or past seatCeiling, no Checkout,
-// ChangePlan, Portal or Subscription, a Script that is not one of the module's Public GET routes, a source that is not an https origin, or company sign-in
+// ChangePlan, Portal, Subscription or End, a Script that is not one of the module's Public GET routes, a source that is not an https origin, or company sign-in
 // terms it cannot serve (checkCompanySignIn).
 func checkBilling(m ext.Module, publicGet map[string]bool, built map[string]bool) error {
 	b := m.Billing
-	if b.Checkout == nil || b.ChangePlan == nil || b.Portal == nil || b.Subscription == nil {
-		return fmt.Errorf("module %s: Billing needs Checkout, ChangePlan, Portal and Subscription", m.Name)
+	if b.Checkout == nil || b.ChangePlan == nil || b.Portal == nil || b.Subscription == nil || b.End == nil {
+		return fmt.Errorf("module %s: Billing needs Checkout, ChangePlan, Portal, Subscription and End", m.Name)
 	}
 	if err := checkCompanySignIn(m, built[companySignInFeature]); err != nil {
 		return err

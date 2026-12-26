@@ -40,7 +40,7 @@ const pro = (over: Partial<PlanInfo> = {}) => info({ plan: 'pro', interval: 'mon
 const teamTerms: PlanInfo['plans'][number] = {
   id: 'team', name: 'Team', prices: { month: '$8 a month', year: '$80 a year' }, includes: ['Shared rules', 'Audit log'], mailboxes: 10, ai_emails: 10000, features: ['team'], per_seat: true, min_seats: 2, max_seats: 20, company_sign_in: null,
 };
-const selfHostLimits = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null };
+const selfHostLimits = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null, payment_due: false };
 
 /** The daemon: GET /api/plan answers `current`; any other call `other(call, body)`. */
 function daemon(current: () => PlanInfo, other: (call: string, body: unknown) => [number, unknown?] = () => [404, error('not_found', 'Not found.')]) {
@@ -319,6 +319,15 @@ describe('company sign-in on the Team plan', () => {
     await fireEvent.click(s.getByRole('button', { name: 'Add company sign-in' }));
     expect(await screen.findByText('Waiting for the billing service to confirm…')).toBeTruthy();
     expect(calls.find((c) => c.call === 'POST /api/plan/company-sign-in')?.body).toEqual({ add_on: true });
+  });
+
+  it('says when it stops for a team that lost it, beside the way to keep it', async () => {
+    const lost = team(3, { allowed: false, add_on: false });
+    daemon(() => ({ ...lost, company_sign_in: { ...lost.company_sign_in!, ends_at: Math.floor(Date.now() / 1000) + 86400 * 9 } }));
+    render(Plan);
+    const s = await section();
+    expect(s.getByText(/^Company sign-in stops on .+\. From then on your team signs in by email\.$/)).toBeTruthy();
+    expect(s.getByRole('button', { name: 'Add company sign-in' })).toBeTruthy();
   });
 
   it('asks before removing an add-on the team needs, and says it ends', async () => {

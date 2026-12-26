@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { close, open, subscribe, type Events } from './events';
+import { close, onReconnect, open, subscribe, type Events } from './events';
 
 // Shaped like MessageAction in api/openapi.yaml.
 const undoneAction: Events['action.undone'] = {
@@ -11,6 +11,7 @@ class FakeEventSource {
   static made: FakeEventSource[] = [];
   listeners = new Map<string, (e: MessageEvent) => void>();
   closed = false;
+  readyState = 0;
   constructor(public url: string) {
     FakeEventSource.made.push(this);
   }
@@ -61,6 +62,77 @@ describe('events', () => {
     stop();
     FakeEventSource.made[0].emit('action.undone', undoneAction);
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  describe('after a break', () => {
+    let stop = () => {};
+    const again = vi.fn();
+    beforeEach(() => {
+      vi.useFakeTimers();
+      again.mockClear();
+      stop = onReconnect(again);
+      open();
+    });
+    afterEach(() => {
+      stop();
+      vi.useRealTimers();
+    });
+    const made = FakeEventSource;
+    const answered = (i: number) => made.made[i].emit('open', null);
+    const lost = (i: number, readyState: number) => {
+      made.made[i].readyState = readyState;
+      made.made[i].emit('error', null);
+    };
+
+    it('says so once the stream is open again, not when it first opens', () => {
+      answered(0);
+      expect(again).not.toHaveBeenCalled();
+      lost(0, 0); // the browser connects again by itself
+      lost(0, 0);
+      expect(again).not.toHaveBeenCalled();
+      answered(0);
+      expect(again).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(120_000);
+      expect(made.made).toHaveLength(1);
+      stop();
+      lost(0, 0);
+      answered(0);
+      expect(again).toHaveBeenCalledOnce();
+    });
+
+    it('opens a new stream when an error answer ended it for good, less and less often until one opens', () => {
+      lost(0, 2);
+      vi.advanceTimersByTime(2999);
+      expect(made.made).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(made.made).toHaveLength(2);
+      lost(1, 2);
+      vi.advanceTimersByTime(5999);
+      expect(made.made).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(made.made).toHaveLength(3);
+      for (let i = 2; i < 10; i++) {
+        lost(i, 2);
+        vi.advanceTimersByTime(60_000);
+        expect(made.made).toHaveLength(i + 2);
+      }
+      expect(again).not.toHaveBeenCalled();
+      answered(10); // something may have happened since the page was loaded, though none was ever open
+      expect(again).toHaveBeenCalledOnce();
+      lost(10, 2);
+      vi.advanceTimersByTime(3000);
+      expect(made.made).toHaveLength(12);
+    });
+
+    it('opens none once the person signed out', () => {
+      lost(0, 2);
+      close();
+      vi.advanceTimersByTime(120_000);
+      expect(made.made).toHaveLength(1);
+      open(); // signed in again: everything is loaded then
+      answered(1);
+      expect(again).not.toHaveBeenCalled();
+    });
   });
 
   it('close() ends the stream and lets open() start a new one', () => {

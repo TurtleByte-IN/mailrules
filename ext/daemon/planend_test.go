@@ -82,6 +82,7 @@ func TestPlansNeedAMailServer(t *testing.T) {
 			Subscription: func(record string) string { return record },
 			ChangePlan:   func(context.Context, ext.PlanChange) (int, error) { return 0, nil },
 			Portal:       func(context.Context, int64, string) (string, error) { return "", nil },
+			End:          func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error) { return ext.PlanEndAnswer{}, nil },
 			Script:       "/api/billing/checkout.js",
 		}}
 	dir := t.TempDir()

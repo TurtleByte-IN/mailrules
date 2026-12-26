@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -83,7 +84,7 @@ func TestLimitsSayWhatAnOwnerCanBuy(t *testing.T) {
 		ms[1].Billing.Plans[store.PlanPersonal] = termsGiving("Personal", ext.Limits{Mailboxes: 1, AIEmails: 50, Seats: 1})
 		return ms
 	})
-	check := func(what string, more, upgrade any) {
+	check := func(what string, more, upgrade any, due bool) {
 		t.Helper()
 		for _, e := range []*env{w.owner, w.admin, w.member} {
 			got := e.call(http.MethodGet, "/api/limits", "", http.StatusOK)
@@ -92,22 +93,30 @@ func TestLimitsSayWhatAnOwnerCanBuy(t *testing.T) {
 			if e != w.owner {
 				want = nil
 			}
-			if got["more"] != more || got["upgrade_url"] != want {
-				t.Errorf("%s: more %v, upgrade_url %v; want %v and %v", what, got["more"], got["upgrade_url"], more, want)
+			if got["more"] != more || got["upgrade_url"] != want || got["payment_due"] != due {
+				t.Errorf("%s: more %v, upgrade_url %v, payment_due %v; want %v, %v and %v", what, got["more"], got["upgrade_url"], got["payment_due"], more, want, due)
 			}
 		}
 	}
 	w.onSeats(t, 3, store.StatusActive)
-	check("a Team that can add seats", "seats", nil)
-	w.onSeats(t, 3, store.StatusPastDue)
-	check("one whose payment is due", "plan", nil)
+	check("a Team that can add seats", "seats", nil, false)
+	w.onSeats(t, 3, store.StatusPastDue) // nothing can be bought until it is paid (MAI-464)
+	check("one whose payment is due", nil, nil, true)
 	w.onSeats(t, 6, store.StatusActive)
-	check("one with the most seats", nil, nil)
-	if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
-		Status: store.StatusActive, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
-		t.Fatal(err)
+	check("one with the most seats", nil, nil, false)
+	w.onSeats(t, 6, store.StatusPastDue)
+	check("one with the most seats whose payment is due", nil, nil, false)
+	for status, due := range map[string]bool{store.StatusActive: false, store.StatusPastDue: true} {
+		if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
+			Status: status, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if due {
+			check("Personal whose payment is due", nil, nil, true)
+		} else {
+			check("Personal", "plan", "#/plan", false)
+		}
 	}
-	check("Personal", "plan", "#/plan")
 }
 
 func TestPlanEndedByRole(t *testing.T) {
@@ -150,24 +159,34 @@ func TestPlanRequiredByRole(t *testing.T) {
 	})
 	w.owner.call(http.MethodPost, "/api/rules/import", rulesYAML, http.StatusOK)
 	rule := fmt.Sprintf("/api/rules/%d", id(w.owner.call(http.MethodGet, "/api/rules", "", http.StatusOK)["items"].([]any)[0].(map[string]any)["id"]))
-	if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
-		Status: store.StatusActive, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
-		t.Fatal(err)
+	onPersonal := func(status string) {
+		t.Helper()
+		if _, _, err := w.owner.st.SetPlan(t.Context(), w.tenant, store.Plan{Plan: store.PlanPersonal, Interval: store.IntervalMonth,
+			Status: status, Record: "sub_t"}, w.owner.ck.t.Unix()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const drafts, choose = "Draft replies is part of Pro and Team. ", "Choose it on Plan and billing to use it."
 	const suggest, ask = "Suggest from my mail is part of Pro and Team. ", "Ask an Owner of your team to choose it on Plan and billing."
+	const payFirst = "Your last payment failed, so your plan can't be changed yet. Update the payment method on Plan and billing, then choose it there to use it."
+	const askFirst = "The last payment for your team's plan failed, so the plan can't be changed yet. Ask an Owner of your team to update the payment method, then to choose it on Plan and billing."
 	for _, c := range []struct {
 		who                string
 		e                  *env
 		method, path, body string
-		want               string
+		want, due          string // and while a payment is due (MAI-464)
 	}{
-		{"owner", w.owner, http.MethodPatch, rule, draftOn, drafts + choose},
-		{"admin", w.admin, http.MethodPatch, rule, draftOn, drafts + ask},
-		{"owner", w.owner, http.MethodPost, "/api/rules/suggest", `{}`, suggest + choose},
-		{"admin", w.admin, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask},
-		{"member", w.member, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask}, // a Member cannot change shared rules
+		{"owner", w.owner, http.MethodPatch, rule, draftOn, drafts + choose, drafts + payFirst},
+		{"admin", w.admin, http.MethodPatch, rule, draftOn, drafts + ask, drafts + askFirst},
+		{"owner", w.owner, http.MethodPost, "/api/rules/suggest", `{}`, suggest + choose, suggest + payFirst},
+		{"admin", w.admin, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask, suggest + askFirst},
+		{"member", w.member, http.MethodPost, "/api/rules/suggest", `{}`, suggest + ask, suggest + askFirst}, // a Member cannot change shared rules
 	} {
+		onPersonal(store.StatusPastDue)
+		if r := c.e.do(c.method, c.path, c.body); r.status != http.StatusForbidden || r.body.Error.Code != "plan_required" || r.body.Error.Message != c.due {
+			t.Errorf("%s, a payment due = %d %s, want %q", c.who, r.status, r.raw, c.due)
+		}
+		onPersonal(store.StatusActive)
 		if r := c.e.do(c.method, c.path, c.body); r.status != http.StatusForbidden || r.body.Error.Code != "plan_required" || r.body.Error.Message != c.want {
 			t.Errorf("%s = %d %s, want %q", c.who, r.status, r.raw, c.want)
 		}
@@ -234,74 +253,151 @@ func TestBillingRefusalsByRole(t *testing.T) {
 	}
 }
 
-// A mailbox whose secret went after the plan ended says so to each reader by the role they have now:
-// also one that stopped before this was told by role, whose stored text is an Owner's (MAI-403).
-func TestDeletedSecretStatusByRole(t *testing.T) {
+// A mailbox whose secret went after the plan ended says so to each reader by the role they have, by
+// whose mailbox it is and by whether a plan runs, all of it as it is now: also one that stopped before
+// this was told so, whose stored text is an Owner's (MAI-403, MAI-463).
+func TestDeletedSecretStatusByReader(t *testing.T) {
 	w := newTeamWorld(t)
-	st, ctx := w.owner.st, t.Context()
-	w.mailboxes(t, 1, 2)
-	accounts, err := st.TenantAccounts(ctx, w.tenant)
-	if err != nil || len(accounts) != 2 {
-		t.Fatalf("accounts = %v, %v", accounts, err)
-	}
+	st, ctx, now := w.owner.st, t.Context(), w.owner.ck.t.Unix()
 	const password, signIn = "Your MailRules plan ended, so this mailbox's password was deleted. ", "Your MailRules plan ended, so this mailbox's sign-in was deleted. "
 	stored := []string{password + "Subscribe on Plan and billing, then enter a new app password to sort again.",
 		signIn + "Subscribe on Plan and billing, then reconnect to sort again."}
-	asks := []string{password + "Ask an Owner of your team to subscribe, then enter a new app password to sort again.",
-		signIn + "Ask an Owner of your team to subscribe, then reconnect to sort again."}
-	for i, a := range accounts {
-		if err := errors.Join(st.SetAccountShared(ctx, a.ID, true), st.SetAccountStatus(ctx, a.ID, "auth_failed", stored[i], w.owner.ck.t.Unix())); err != nil {
+	ids := map[string][]int64{}
+	for _, who := range []string{"owner", "admin", "member"} {
+		for i, says := range stored {
+			a, err := st.CreateAccount(ctx, store.Account{UserID: w.ids[who], Label: "x", Preset: "generic", Host: "h", Port: 993,
+				TLSMode: "implicit", Username: fmt.Sprintf("%s%d@example.test", who, i)}, "pw")
+			if err == nil {
+				err = errors.Join(st.SetAccountShared(ctx, a.ID, true), st.SetAccountStatus(ctx, a.ID, "auth_failed", says, now))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids[who] = append(ids[who], a.ID)
+		}
+	}
+	setPlan := func(p store.Plan) {
+		t.Helper()
+		p.Record = "sub_t"
+		if _, _, err := st.SetPlan(ctx, w.tenant, p, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	reads := func(who string, e *env, want []string) {
+	// reads checks what e reads on the two mailboxes of whose.
+	reads := func(what string, e *env, whose string, want []string) {
 		t.Helper()
-		for _, path := range []string{"/api/accounts", "/api/stats/summary"} {
-			got := e.call(http.MethodGet, path, "", http.StatusOK)
-			list, _ := got["items"].([]any)
-			if list == nil {
-				list = got["accounts"].([]any)
-			}
-			if len(list) != 2 {
-				t.Fatalf("%s: GET %s has %d mailboxes, want 2", who, path, len(list))
-			}
-			for i, a := range list {
-				if said := a.(map[string]any)["last_error"]; said != want[i] {
-					t.Errorf("%s: GET %s = %q, want %q", who, path, said, want[i])
+		for path, key := range map[string][2]string{"/api/accounts": {"items", "id"}, "/api/stats/summary": {"accounts", "account_id"}} {
+			seen := 0
+			for _, a := range e.call(http.MethodGet, path, "", http.StatusOK)[key[0]].([]any) {
+				a := a.(map[string]any)
+				i := slices.Index(ids[whose], id(a[key[1]]))
+				if i < 0 {
+					continue
 				}
-				if ended := a.(map[string]any)["plan_ended"]; path == "/api/accounts" && ended != strings.HasPrefix(want[i], "Your MailRules plan ended") {
-					t.Errorf("%s: plan_ended = %v beside %q", who, ended, want[i])
+				seen++
+				if a["last_error"] != want[i] {
+					t.Errorf("%s: GET %s = %q, want %q", what, path, a["last_error"], want[i])
 				}
+				if key[0] == "items" && a["plan_ended"] != strings.Contains(want[i], "MailRules plan ended") {
+					t.Errorf("%s: plan_ended = %v beside %q", what, a["plan_ended"], want[i])
+				}
+			}
+			if seen != len(want) {
+				t.Errorf("%s: GET %s has %d of the mailboxes, want %d", what, path, seen, len(want))
 			}
 		}
 	}
-	reads("the owner", w.owner, stored)
-	reads("the admin", w.admin, asks)
-	reads("the member", w.member, asks)
-
-	// An event sent on a stream that was open before the role changed.
-	s := &server{store: st}
-	event := func(who string) string {
-		return s.eventData(ctx, store.Viewer{UserID: w.ids[who], TenantID: w.tenant}, events.Event{Data: store.Account{ID: accounts[0].ID, LastError: stored[0]}}).(accountJSON).LastError
+	const subscribe, ask = "Subscribe on Plan and billing", "Ask an Owner of your team to subscribe"
+	own := func(act string) []string {
+		return []string{password + act + ", then enter a new app password to sort again.", signIn + act + ", then reconnect to sort again."}
 	}
-	if got := event("admin"); got != asks[0] {
+	theirs := func(act string) []string {
+		return []string{password + act + "; then the person who added this mailbox needs to enter a new app password.",
+			signIn + act + "; then the person who added this mailbox needs to reconnect it."}
+	}
+
+	setPlan(store.Plan{Plan: store.PlanEnded})
+	reads("ended, the owner, their own", w.owner, "owner", own(subscribe))
+	reads("ended, the owner, a teammate's", w.owner, "admin", theirs(subscribe))
+	for who, e := range map[string]*env{"admin": w.admin, "member": w.member} {
+		reads("ended, the "+who+", their own", e, who, own(ask))
+		reads("ended, the "+who+", a teammate's", e, "owner", theirs(ask))
+	}
+
+	// An event sent on a stream that was open before anything changed.
+	s := &server{store: st, now: w.owner.ck.now}
+	event := func(who, whose string) string {
+		return s.eventData(ctx, store.Viewer{UserID: w.ids[who], TenantID: w.tenant},
+			events.Event{Data: store.Account{ID: ids[whose][0], UserID: w.ids[whose], LastError: stored[0]}}).(accountJSON).LastError
+	}
+	if got := event("admin", "admin"); got != own(ask)[0] {
 		t.Errorf("event to the admin = %q", got)
 	}
-	if err := st.SetRole(ctx, w.tenant, w.ids["owner"], w.ids["admin"], store.RoleOwner, w.owner.ck.t.Unix()); err != nil {
+	if err := st.SetRole(ctx, w.tenant, w.ids["owner"], w.ids["admin"], store.RoleOwner, now); err != nil {
 		t.Fatal(err)
 	}
-	reads("the admin made an owner", w.admin, stored)
-	if got := event("admin"); got != stored[0] {
+	reads("ended, the admin made an owner", w.admin, "admin", own(subscribe))
+	if got := event("admin", "admin"); got != own(subscribe)[0] {
 		t.Errorf("event to the admin made an owner = %q", got)
 	}
-	if err := st.SetRole(ctx, w.tenant, w.ids["admin"], w.ids["owner"], store.RoleMember, w.owner.ck.t.Unix()); err != nil {
+	if err := st.SetRole(ctx, w.tenant, w.ids["admin"], w.ids["owner"], store.RoleMember, now); err != nil {
 		t.Fatal(err)
 	}
-	reads("the owner made a member", w.owner, asks)
+	reads("ended, the owner made a member", w.owner, "owner", own(ask))
+
+	// Once a plan runs again nobody is to subscribe.
+	setPlan(store.Plan{Plan: store.PlanTeam, Interval: store.IntervalMonth, Status: store.StatusActive, Seats: 3})
+	const passwordWas, signInWas = "This mailbox's password was deleted when your MailRules plan ended. ", "This mailbox's sign-in was deleted when your MailRules plan ended. "
+	mine := []string{passwordWas + "Enter a new app password to sort again.", signInWas + "Reconnect to sort again."}
+	for who, e := range map[string]*env{"owner": w.owner, "admin": w.admin, "member": w.member} {
+		reads("a plan runs, "+who+", their own", e, who, mine)
+		whose := "owner"
+		if who == whose {
+			whose = "admin"
+		}
+		reads("a plan runs, "+who+", a teammate's", e, whose, []string{passwordWas + "The person who added this mailbox needs to enter a new app password.",
+			signInWas + "The person who added this mailbox needs to reconnect it."})
+	}
+	if got := event("member", "member"); got != mine[0] {
+		t.Errorf("event once a plan runs = %q, want %q", got, mine[0])
+	}
 
 	// Any other error reads the same to all.
-	if err := st.SetAccountStatus(ctx, accounts[0].ID, "auth_failed", "login refused", w.owner.ck.t.Unix()); err != nil {
+	if err := st.SetAccountStatus(ctx, ids["member"][0], "auth_failed", "login refused", now); err != nil {
 		t.Fatal(err)
 	}
-	reads("the member, another error", w.member, []string{"login refused", asks[1]})
+	reads("another error", w.member, "member", []string{"login refused", mine[1]})
+	reads("another error, to a teammate", w.admin, "member", []string{"login refused", signInWas + "The person who added this mailbox needs to reconnect it."})
+}
+
+// Reconnect and Test of a mailbox whose secret the plan's end deleted give that as the reason, not the
+// person's own sign-in, once a plan runs again (MAI-463).
+func TestReconnectAfterThePlanEnded(t *testing.T) {
+	w := newTeamWorld(t)
+	st, ctx, end := w.owner.st, t.Context(), w.owner.ck.t.Unix()
+	w.mailboxes(t, 1, 1)
+	accounts, err := st.TenantAccounts(ctx, w.tenant)
+	if err != nil || len(accounts) != 1 {
+		t.Fatalf("accounts = %v, %v", accounts, err)
+	}
+	if _, _, err := st.SetPlan(ctx, w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, end); err != nil {
+		t.Fatal(err)
+	}
+	const day = 24 * 60 * 60
+	for _, who := range w.ids {
+		if err := st.PlanWarned(ctx, w.tenant, end, 2, who, end+23*day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.DeleteTenantSecrets(ctx, w.tenant, end, end+30*day); err != nil {
+		t.Fatal(err)
+	}
+	w.onSeats(t, 3, store.StatusActive)
+	const want = "This mailbox's password was deleted when your MailRules plan ended. Enter a new app password to sort again."
+	for _, action := range []string{"reconnect", "test"} {
+		r := w.owner.do(http.MethodPost, fmt.Sprintf("/api/accounts/%d/%s", accounts[0].ID, action), "")
+		if r.status != http.StatusUnprocessableEntity || r.body.Error.Code != "auth_failed" || r.body.Error.Message != want {
+			t.Errorf("%s = %d %s, want %q", action, r.status, r.raw, want)
+		}
+	}
 }
