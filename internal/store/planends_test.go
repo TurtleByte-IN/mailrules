@@ -147,7 +147,7 @@ func TestPlanEndOutlivesTheTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := planEnds(t, w.s, fNow)[0]
-	if err := w.s.PlanEndRetry(ctx, e, "tried", fNow+60); err != nil {
+	if err := w.s.PlanEndRetry(ctx, e, "tried", fNow, fNow+60); err != nil {
 		t.Fatal(err)
 	}
 	if es := planEnds(t, w.s, fNow+59); len(es) != 0 {
@@ -161,7 +161,7 @@ func TestPlanEndOutlivesTheTenant(t *testing.T) {
 		t.Fatalf("the tenant's plan after its removal = %v", err)
 	}
 	es := planEnds(t, w.s, fDue+400*day)
-	want := []PlanEnd{{TenantID: w.solo.TenantID, Made: made, Since: ms(fNow), Gone: ms(fNow), Records: []string{"sub_solo"}, State: "tried"}}
+	want := []PlanEnd{{TenantID: w.solo.TenantID, Made: made, Since: ms(fNow), Gone: ms(fNow), Records: []string{"sub_solo"}, State: "tried", FailingSince: fNow}}
 	if !reflect.DeepEqual(wishless(es), want) {
 		t.Fatalf("plans to end long after the removal = %+v, want %+v", es, want)
 	}
@@ -368,7 +368,7 @@ func TestPlanEndMoment(t *testing.T) {
 	}
 }
 
-// Migration 0041: teams left before it get their row from the day they were left, one with its
+// Migration 0042: teams left before it get their row from the day they were left, one with its
 // period while somebody may come back; others and the self-host tenant get none. On Postgres it runs
 // as the owner, whom row-level security applies to.
 func TestMigrationPlanEnds(t *testing.T) {
@@ -410,7 +410,7 @@ func TestMigrationPlanEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.DownTo(ctx, 40); err != nil {
+	if _, err := p.DownTo(ctx, 41); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, owner); err != nil {
@@ -479,6 +479,9 @@ func TestPlanEndOfAPlanThatIsOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := st.EndedAt + EndedRemovalDays*day
+	if err := warnAll(w.s, w.solo.TenantID, st.EndedAt, 3, gone-EndedNoticeDays*day); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.s.RemoveEndedTenant(ctx, w.solo.TenantID, st.EndedAt, gone); err != nil {
 		t.Fatal(err)
 	}

@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
+	"github.com/TurtleByte-IN/mailrules/internal/overdue"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -24,15 +27,16 @@ const (
 
 // planEndWorker has the billing module end the plan of each tenant nobody is left in
 // (store.PlanEnd), at least once: it stays queued, across restarts and for as long as it takes,
-// until the module says that nothing can be charged any more. One that keeps failing is an error,
-// so that a person can step in. A build that sells no plans (end is nil) has nothing to end.
+// until the module says that nothing can be charged any more. One that keeps failing is an error
+// (report), so that a person can step in. A build that sells no plans (end is nil) has nothing to end.
 type planEndWorker struct {
 	store *store.Store
 	end   func(ctx context.Context, e ext.PlanEnd) (ext.PlanEndAnswer, error)
 	every time.Duration    // 0 = planEndsEvery
 	now   func() time.Time // nil = time.Now
 
-	busyUntil time.Time // the billing service takes no requests before this (ext.BusyError)
+	busyUntil time.Time        // the billing service takes no requests before this (ext.BusyError)
+	causes    map[int64]string // why the module last failed, by tenant, for those that failed since the start
 }
 
 // planEnder is the billing module's End, nil in a build that sells no plans.
@@ -70,7 +74,7 @@ func (w *planEndWorker) Run(ctx context.Context) {
 
 // once handles the plans due, longest waiting first. One that fails does not hold up the rest,
 // unless the billing service takes no more requests: nothing is asked then until it does. The
-// errors are returned joined.
+// errors are returned joined. What hangs after that is reported.
 func (w *planEndWorker) once(ctx context.Context) error {
 	if w.clock().Before(w.busyUntil) {
 		return nil
@@ -94,6 +98,55 @@ func (w *planEndWorker) once(ctx context.Context) error {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("plan of tenant %d: %w", e.TenantID, err))
+		}
+	}
+	if ctx.Err() == nil {
+		errs = append(errs, w.report(ctx))
+	}
+	return errors.Join(errs...)
+}
+
+// report logs an error for the plans that cannot be ended, and one for those that cannot be made to
+// renew again: they ask for different things of a person. Each names every team it is about, comes
+// when one more begins to hang, and otherwise every overdue.Every. Its text says who hangs and for
+// how long, so that each is new to whoever is told of errors (package overdue). They are read once
+// the look has done its work, so none it settled is in them.
+func (w *planEndWorker) report(ctx context.Context) error {
+	now := w.clock()
+	hanging, err := w.store.HangingPlanEnds(ctx, now.Unix())
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, kind := range []struct {
+		cameBack   bool
+		what, text string
+	}{
+		{false, "plan end", ": the plans of these deleted teams cannot be ended at the billing service, and may still be charged; it is tried again"},
+		{true, "plan renewal", ": somebody came back to these teams, and their plans cannot be made to renew again at the billing service; it is tried again"},
+	} {
+		var items []overdue.Item
+		var of []store.PlanEnd
+		var teams []int64
+		var attempts []int
+		var causes []string
+		for _, e := range hanging {
+			if e.CameBack != kind.cameBack {
+				continue
+			}
+			items, of, teams, attempts = append(items, e.Item()), append(of, e), append(teams, e.TenantID), append(attempts, e.Attempts)
+			if c := w.causes[e.TenantID]; c != "" && !slices.Contains(causes, c) {
+				causes = append(causes, c)
+			}
+		}
+		if !overdue.Due(items, now.Unix()) {
+			continue
+		}
+		slog.ErrorContext(ctx, overdue.Text(kind.what, "team", items, now.Unix())+kind.text, "tenant_ids", teams, "attempts", attempts, "error", strings.Join(causes, "; "))
+		for _, e := range of {
+			if err := w.store.ReportPlanEndAt(ctx, e, now.Add(overdue.Every).Unix()); err != nil {
+				errs = append(errs, fmt.Errorf("plan of tenant %d: %w", e.TenantID, err))
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -125,34 +178,32 @@ func (w *planEndWorker) endOne(ctx context.Context, e store.PlanEnd) error {
 	a, err := w.end(callCtx, ask)
 	cancel()
 	if err == nil {
+		delete(w.causes, e.TenantID)
 		var again int64
 		if !a.Again.IsZero() {
 			again = a.Again.Unix()
 		}
 		return w.store.PlanEnded(keep, e, a.State, again)
 	}
-	wait := retryAfter(e.Attempts)
+	wait, failed := retryAfter(e.Attempts), w.clock().Unix()
 	if busy := (*ext.BusyError)(nil); errors.As(err, &busy) {
 		w.busyUntil = w.clock().Add(busy.After)
 		wait = max(wait, busy.After)
 	}
 	switch {
 	case ctx.Err() != nil:
-		wait = 0 // stopping: it is asked again after the restart
+		wait, failed = 0, 0 // stopping: it is asked again after the restart
 	case unwanted: // it stopped as it should; what is wanted now is due
 	default:
-		// By the longest pause it has failed for over an hour: the billing service is down, or
-		// refuses for a reason that does not pass by itself.
-		level, msg := slog.LevelWarn, "the plan of a deleted team is not ended yet; it is tried again"
-		switch late := wait >= noticeRetryMax; {
-		case late && e.CameBack:
-			level, msg = slog.LevelError, "the plan of a team somebody came back to still cannot be made to renew again at the billing service; it is tried again every hour"
-		case late:
-			level, msg = slog.LevelError, "the plan of a deleted team still cannot be ended at the billing service, and may be charged; it is tried again every hour"
-		case e.CameBack:
+		if w.causes == nil {
+			w.causes = map[int64]string{}
+		}
+		w.causes[e.TenantID] = err.Error()
+		msg := "the plan of a deleted team is not ended yet; it is tried again"
+		if e.CameBack {
 			msg = "the plan of a team somebody came back to does not renew again yet; it is tried again"
 		}
-		slog.Log(ctx, level, msg, "tenant_id", e.TenantID, "attempts", e.Attempts+1, "error", err.Error())
+		slog.WarnContext(ctx, msg, "tenant_id", e.TenantID, "attempts", e.Attempts+1, "error", err.Error())
 	}
-	return w.store.PlanEndRetry(keep, e, a.State, w.clock().Add(wait).Unix())
+	return w.store.PlanEndRetry(keep, e, a.State, failed, w.clock().Add(wait).Unix())
 }

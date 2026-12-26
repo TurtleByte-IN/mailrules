@@ -76,7 +76,7 @@ func TestPlanEndWorker(t *testing.T) {
 		look()
 	}
 	now = left.Add(3 * time.Hour)
-	if look() != 1 || !strings.Contains(log.String(), "level=ERROR") || !strings.Contains(log.String(), "still cannot be ended") {
+	if look() != 1 || !strings.Contains(log.String(), "level=ERROR") || !strings.Contains(log.String(), "cannot be ended at the billing service") {
 		t.Fatalf("no error after three hours:\n%s", log.String())
 	}
 
@@ -231,4 +231,190 @@ func TestPlanEndWorkerSellingNothing(t *testing.T) {
 	if es, err := st.WaitingPlanEnds(ctx, time.Now().Unix(), 10); err != nil || len(es) != 0 {
 		t.Fatalf("still waiting: %+v, %v", es, err)
 	}
+}
+
+// loggedErrors collects the texts of the errors logged from now on, each cut to the characters an
+// error tracker tells them apart by.
+type loggedErrors struct {
+	slog.Handler
+	texts *[]string
+}
+
+func (l loggedErrors) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelError {
+		*l.texts = append(*l.texts, r.Message[:min(100, len(r.Message))])
+	}
+	return nil
+}
+
+func (l loggedErrors) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l loggedErrors) WithAttrs([]slog.Attr) slog.Handler { return l }
+
+func (l loggedErrors) WithGroup(string) slog.Handler { return l }
+
+func logErrors(t *testing.T) *[]string {
+	t.Helper()
+	before, texts := slog.Default(), &[]string{}
+	slog.SetDefault(slog.New(loggedErrors{slog.DiscardHandler, texts}))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	return texts
+}
+
+// hangWorld is teams whose owner's sign-in was deleted, and a billing module that fails for those
+// in failing.
+type hangWorld struct {
+	t       *testing.T
+	st      *store.Store
+	teams   []store.User
+	start   time.Time
+	failing map[int64]bool
+	logged  *[]string
+}
+
+func newHangWorld(t *testing.T, teams int) *hangWorld {
+	t.Helper()
+	st, _ := storetest.New(t)
+	w := &hangWorld{t: t, st: st, start: time.Unix(1_000_000, 0), failing: map[int64]bool{}, logged: logErrors(t)}
+	w.teams = leftTeams(t, st, teams, w.start.Add(-time.Minute))
+	return w
+}
+
+// look has a new worker look once, as after a restart, and wants these errors, by how each starts.
+func (w *hangWorld) look(after time.Duration, want ...string) {
+	w.t.Helper()
+	*w.logged = nil
+	now := w.start.Add(after)
+	worker := &planEndWorker{store: w.st, now: func() time.Time { return now }, end: func(_ context.Context, e ext.PlanEnd) (ext.PlanEndAnswer, error) {
+		if w.failing[e.TenantID] {
+			return ext.PlanEndAnswer{}, errors.New("billing service down")
+		}
+		return ext.PlanEndAnswer{}, nil
+	}}
+	if err := worker.once(w.t.Context()); err != nil {
+		w.t.Fatal(err)
+	}
+	if !slices.EqualFunc(*w.logged, want, strings.HasPrefix) {
+		w.t.Fatalf("after %s the errors are %q, want %q", after, *w.logged, want)
+	}
+}
+
+// again queues the end of the team's plan once more, for a payment reported later.
+func (w *hangWorld) again(team int, after time.Duration) {
+	w.t.Helper()
+	if _, left, err := w.st.EndReportedPlan(w.t.Context(), w.teams[team].TenantID, fmt.Sprint("late ", after), w.start.Add(after).Unix()); err != nil || !left {
+		w.t.Fatalf("queued again: %v, %v", left, err)
+	}
+}
+
+// What cannot be ended is one error for all teams, whose first 100 characters are new each time
+// (MAI-439): after an hour, as soon as one more hangs, and else once a day, whatever is tried and
+// restarted between.
+func TestHangingPlanEndsAreReported(t *testing.T) {
+	w := newHangWorld(t, 2)
+	first, second := w.teams[0].TenantID, w.teams[1].TenantID
+	w.failing[first] = true
+	for m := range 60 {
+		w.look(time.Duration(m) * time.Minute)
+	}
+	w.look(time.Hour, fmt.Sprintf("1 plan end hangs (team %d; for 1 hour)", first))
+	for m := 70; m < 180; m += 10 { // the hourly tries say nothing
+		w.look(time.Duration(m) * time.Minute)
+	}
+
+	w.failing[second] = true
+	w.again(1, 3*time.Hour)
+	w.look(3 * time.Hour)
+	w.look(4*time.Hour, fmt.Sprintf("2 plan ends hang (teams %d, %d; the oldest for 4 hours)", second, first))
+	for h := 5; h < 28; h++ {
+		w.look(time.Duration(h) * time.Hour)
+	}
+	w.look(28*time.Hour, fmt.Sprintf("2 plan ends hang (teams %d, %d; the oldest for 1 day)", second, first))
+
+	// A payment reported for one that hangs already changes nothing for a person.
+	w.again(0, 30*time.Hour)
+	w.look(30 * time.Hour)
+	w.look(32 * time.Hour)
+
+	delete(w.failing, first)
+	delete(w.failing, second)
+	for h := 33; h < 100; h += 3 {
+		w.look(time.Duration(h) * time.Hour)
+	}
+}
+
+// What a look settles is not in its error, and brings none for the others before their time.
+func TestPlanEndSettledInTheSameLookIsNotReported(t *testing.T) {
+	w := newHangWorld(t, 2)
+	first, second := w.teams[0].TenantID, w.teams[1].TenantID
+	w.failing[first], w.failing[second] = true, true
+	w.look(0)
+	delete(w.failing, second)
+	// Both have failed for an hour as this look begins.
+	w.look(time.Hour, fmt.Sprintf("1 plan end hangs (team %d; for 1 hour)", first))
+
+	w.failing[second] = true
+	w.again(1, 2*time.Hour)
+	w.look(2 * time.Hour)
+	delete(w.failing, second)
+	w.look(3 * time.Hour) // the second would hang from now on
+
+	delete(w.failing, first)
+	w.look(25 * time.Hour) // the first is due to be reported again
+	w.look(60 * time.Hour)
+}
+
+// The plan of a team somebody came back to is an error of its own, since something else is to be
+// done; it hangs from its own first failure, not from the end's.
+func TestHangingPlanRenewalIsReported(t *testing.T) {
+	w := newHangWorld(t, 2)
+	first, second := w.teams[0].TenantID, w.teams[1].TenantID
+	w.failing[first], w.failing[second] = true, true
+	w.look(0)
+	w.look(time.Hour, "2 plan ends hang ")
+	back := func(after time.Duration) {
+		t.Helper()
+		if _, err := w.st.SignInIdentity(t.Context(), teamOwner("owner0"), w.start.Add(after).Unix(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back(2 * time.Hour)
+	w.look(2 * time.Hour)
+	w.look(2*time.Hour + 59*time.Minute)
+	w.look(3*time.Hour, fmt.Sprintf("1 plan renewal hangs (team %d; for 1 hour)", first))
+	for h := 4; h < 25; h++ {
+		w.look(time.Duration(h) * time.Hour)
+	}
+	w.look(25*time.Hour, fmt.Sprintf("1 plan end hangs (team %d; for 1 day)", second))
+	w.look(27*time.Hour, fmt.Sprintf("1 plan renewal hangs (team %d; for 1 day)", first))
+
+	// They leave again: the end is wanted once more, and hangs from its own first failure.
+	if _, err := w.st.ForgetIdentity(t.Context(), "workos", "owner0", w.start.Add(28*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	w.look(28 * time.Hour)
+	w.look(29*time.Hour, fmt.Sprintf("2 plan ends hang (teams %d, %d; ", first, second))
+
+	back(30 * time.Hour)
+	delete(w.failing, first)
+	delete(w.failing, second)
+	for h := 30; h < 100; h += 3 {
+		w.look(time.Duration(h) * time.Hour)
+	}
+}
+
+// A daemon that stops while the module is asked has not failed: nothing hangs after a long pause.
+func TestPlanEndStoppedIsNoFailure(t *testing.T) {
+	w := newHangWorld(t, 1)
+	ctx, stop := context.WithCancel(t.Context())
+	worker := &planEndWorker{store: w.st, now: func() time.Time { return w.start }, end: func(ctx context.Context, _ ext.PlanEnd) (ext.PlanEndAnswer, error) {
+		stop()
+		return ext.PlanEndAnswer{}, ctx.Err()
+	}}
+	if err := worker.once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.failing[w.teams[0].TenantID] = true
+	w.look(5 * time.Hour)
+	w.look(6*time.Hour, "1 plan end hangs ")
 }

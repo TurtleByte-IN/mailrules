@@ -239,7 +239,7 @@ var anAddress = regexp.MustCompile(`\S+@\S+`)
 
 // aboutUs are words of an answer that refuses us, not the address, whatever its code: some
 // servers answer 5.1.1 to a sender on a blocklist.
-var aboutUs = regexp.MustCompile(`(?i)block|blacklist|deny ?list|spam|\b(?:dns)?[br]bl\b|reputation|\bpolic(?:y|ies)\b|\bbanned\b|\bsender\b|\bclient host\b|\brelay|\b(?:spf|dkim|dmarc)\b`)
+var aboutUs = regexp.MustCompile(`(?i)block|black[ -]?list|deny[ -]?list|access denied|spam|\b(?:dns|(?:dns)?[br])bl\b|reputation|\bpolic(?:y|ies)\b|\bbanned\b|\bsender\b|\bclient host\b|\brelay|\b(?:spf|dkim|dmarc)\b`)
 
 // recipient is wrapped, the wrap of err, the server's answer to a recipient; it is ErrAddress
 // too when that answer says the address does not exist and nothing about us. In doubt it is a

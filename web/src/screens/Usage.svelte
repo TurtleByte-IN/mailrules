@@ -2,6 +2,7 @@
   import type { ModelUsage, StatsUsage } from '../lib/api/usage';
   import { day as shortDay, money } from '../lib/format';
   import { accounts } from '../lib/state/accounts.svelte';
+  import MoreAi from '../lib/components/MoreAi.svelte';
   import PlanMeters from '../lib/components/PlanMeters.svelte';
   import { limits, load as loadLimits } from '../lib/state/limits.svelte';
   import { load, totals, usage } from '../lib/state/usage.svelte';
@@ -46,7 +47,7 @@
       {#if ai?.paused}
         <p role="status" class="rounded border border-warn-line bg-warn-bg px-3 py-2.5 text-[13px] text-warn">
           This month's AI-sorted emails are used up. Until {resets(ai.resets_at)}, email that needs AI waits in Needs review; sender rules and rules built from conditions keep sorting.
-          <a href="#/settings" class="font-semibold underline">Add your own model key</a>{#if l.upgrade_url}{' or '}<a href={l.upgrade_url} class="font-semibold underline">upgrade</a>{/if} to have AI sort new mail again.
+          <MoreAi limits={l} />
         </p>
       {:else if ai?.counted}
         <p class="text-[12.5px] text-muted">

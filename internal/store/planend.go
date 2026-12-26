@@ -7,15 +7,54 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // What a mailbox shows once the end-of-plan job deleted its secret (DeleteTenantSecrets). A
 // mailbox a module connected (oauth or module) shows planEndedOAuthMessage and
-// reconnect_needed instead of auth_failed.
+// reconnect_needed instead of auth_failed. These are what is stored; PlanEndedError gives each reader
+// theirs, so a change of either leaves the mailboxes that have it stored with the old one: match that
+// too then.
 const (
 	planEndedMessage      = "Your MailRules plan ended, so this mailbox's password was deleted. Subscribe on Plan and billing, then enter a new app password to sort again."
 	planEndedOAuthMessage = "Your MailRules plan ended, so this mailbox's sign-in was deleted. Subscribe on Plan and billing, then reconnect to sort again."
 )
+
+// PlanEndedReader is who reads why a mailbox stopped (PlanEndedError).
+type PlanEndedReader struct {
+	Ended bool // no plan runs now
+	Owner bool // they can buy one
+	Mine  bool // they added the mailbox, so only they can start it again
+}
+
+// PlanEndedError reports whether a's LastError is that its secret was deleted after the plan ended, and
+// is it as r reads it now: what they can do about it, and whom else it takes.
+func PlanEndedError(a Account, r PlanEndedReader) (says string, ok bool) {
+	lost, again, theirs := "password", "enter a new app password to sort again.", "enter a new app password."
+	switch a.LastError {
+	case planEndedMessage:
+	case planEndedOAuthMessage:
+		lost, again, theirs = "sign-in", "reconnect to sort again.", "reconnect it."
+	default:
+		return "", false
+	}
+	theirs = "he person who added this mailbox needs to " + theirs
+	if !r.Ended {
+		says = "This mailbox's " + lost + " was deleted when your MailRules plan ended. "
+		if r.Mine {
+			return says + strings.ToUpper(again[:1]) + again[1:], true
+		}
+		return says + "T" + theirs, true
+	}
+	says = "Your MailRules plan ended, so this mailbox's " + lost + " was deleted. Ask an Owner of your team to subscribe"
+	if r.Owner {
+		says = "Your MailRules plan ended, so this mailbox's " + lost + " was deleted. Subscribe on Plan and billing"
+	}
+	if r.Mine {
+		return says + ", then " + again, true
+	}
+	return says + "; then t" + theirs, true
+}
 
 // ErrPlanNotEnded is what the end-of-plan steps return, changing nothing, for a tenant whose
 // plan no longer ended when the caller saw it end: one bought again meanwhile, or one that
@@ -27,12 +66,16 @@ var ErrPlanNotEnded = errors.New("the tenant's plan has not ended")
 // in again until then.
 var ErrNobodyLeft = errors.New("every member of the tenant deleted their sign-in")
 
-// EndedPlan is a tenant's plan as the end-of-plan job sees it: TenantPlan's state, and
-// when the latest warning email was sent.
+// ErrNotWarned is what the end-of-plan deletions return, changing nothing, while a member does not
+// have their notice in full: the warning announcing the deletion did not reach them, or less than
+// EndedNoticeDays ago (mayDelete).
+var ErrNotWarned = errors.New("the tenant was not warned of the deletion in time")
+
+// EndedPlan is a tenant's plan as the end-of-plan job sees it: TenantPlan's state, but SecretsDeleted also holds when nothing is left to delete
+// though the job deleted nothing: the secrets went with the sign-in of the last member (forget),
+// before or after the plan ended.
 type EndedPlan struct {
 	PlanState
-	// WarnedAt is when warning number Warned was sent (PlanWarned); 0 while none was.
-	WarnedAt int64
 }
 
 // PlanEndTenants lists, by id, the tenants other than SelfHostTenant whose plan may have
@@ -67,8 +110,7 @@ func (s *Store) PlanEndTenants(ctx context.Context, now int64) ([]int64, error) 
 	return out, nil
 }
 
-// EndedPlan returns the tenant's plan at now (TenantPlan) with when its latest warning
-// was sent. ErrNotFound for a tenant that does not exist.
+// EndedPlan returns the tenant's plan at now (TenantPlan). ErrNotFound for a tenant that does not exist.
 func (s *Store) EndedPlan(ctx context.Context, tenantID, now int64) (EndedPlan, error) {
 	ctx = WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -80,16 +122,67 @@ func (s *Store) EndedPlan(ctx context.Context, tenantID, now int64) (EndedPlan, 
 	if err != nil {
 		return EndedPlan{}, err
 	}
-	out := EndedPlan{PlanState: st}
-	if st.Warned > 0 {
-		var at sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT warned_at FROM plans WHERE tenant_id = ?`, tenantID).Scan(&at)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	return endedPlan(ctx, tx, tenantID, st)
+}
+
+// endedPlan is EndedPlan, in tx, of the tenant's plan st.
+func endedPlan(ctx context.Context, tx *txn, tenantID int64, st PlanState) (out EndedPlan, err error) {
+	out.PlanState = st
+	if st.Ended() && !out.SecretsDeleted {
+		if out.SecretsDeleted, err = secretsGone(ctx, tx, tenantID); err != nil {
 			return EndedPlan{}, fmt.Errorf("read the tenant's plan: %w", err)
 		}
-		out.WarnedAt = at.Int64
 	}
 	return out, nil
+}
+
+// Deletions are what the end-of-plan job did and will do to a tenant whose plan ended, as its people
+// are told. The zero value is a tenant whose plan runs.
+type Deletions struct {
+	SecretsDeleted bool // EndedPlan's
+	// SecretsAt and RemovedAt are when the secrets go, and everything else, as far as is known: the
+	// planned day, or a later one while a member does not have their notice in full (deletionAt),
+	// never one that has passed. SecretsAt is 0 once they are gone. Both are 0 while a warning was
+	// tried and reached nobody: nothing is deleted then, and nobody knows until when.
+	SecretsAt, RemovedAt int64
+}
+
+// Deletions returns the tenant's at now. ErrNotFound for a tenant that does not exist.
+func (s *Store) Deletions(ctx context.Context, tenantID, now int64) (Deletions, error) {
+	ctx = WithTenant(ctx, tenantID)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Deletions{}, fmt.Errorf("read when a tenant is deleted: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	st, err := s.tenantPlan(ctx, tx, tenantID, now)
+	if err != nil || !st.Ended() {
+		return Deletions{}, err
+	}
+	p, err := endedPlan(ctx, tx, tenantID, st)
+	if err != nil {
+		return Deletions{}, err
+	}
+	removed, err := deletionAt(ctx, tx, tenantID, st.EndedAt, 3, st.EndedAt+EndedRemovalDays*day, now)
+	if err != nil || p.SecretsDeleted {
+		return Deletions{SecretsDeleted: p.SecretsDeleted, RemovedAt: removed}, err
+	}
+	secrets, err := deletionAt(ctx, tx, tenantID, st.EndedAt, 2, st.EndedAt+EndedSecretsDays*day, now)
+	if err != nil || secrets == 0 || removed == 0 { // the secrets go first
+		return Deletions{}, err
+	}
+	return Deletions{SecretsAt: secrets, RemovedAt: max(secrets, removed)}, nil
+}
+
+// secretsGone reports, in tx, whether what DeleteTenantSecrets deletes was deleted already. A
+// tenant that never had a mailbox or a notification destination lost nothing: false.
+func secretsGone(ctx context.Context, tx *txn, tenantID int64) (gone bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT
+		(EXISTS (SELECT 1 FROM accounts WHERE tenant_id = ?1) OR EXISTS (SELECT 1 FROM notify_destinations WHERE tenant_id = ?1))
+		AND NOT EXISTS (SELECT 1 FROM accounts WHERE tenant_id = ?1 AND length(secret_enc) > 0)
+		AND NOT EXISTS (SELECT 1 FROM notify_destinations WHERE tenant_id = ?1 AND length(secret_enc) > 0)
+		AND NOT EXISTS (SELECT 1 FROM settings WHERE tenant_id = ?1 AND `+providerKeys+`)`, tenantID).Scan(&gone)
+	return gone, err
 }
 
 // EndTrial records, at now, the end of a trial over with no plan bought: a plans row with
@@ -125,27 +218,6 @@ func (s *Store) EndTrial(ctx context.Context, tenantID, now int64) (bool, error)
 	return n > 0, nil
 }
 
-// PlanWarned records that warning n (1 to 3) about the plan that ended at endedAt was sent
-// at now. A lower or equal number than the one recorded changes nothing. ErrPlanNotEnded,
-// changing nothing, when the plan no longer ended at endedAt. Never the self-host tenant.
-func (s *Store) PlanWarned(ctx context.Context, tenantID, endedAt int64, n int, now int64) error {
-	if n < 1 || n > 3 {
-		return fmt.Errorf("record plan warning %d: there are 3", n)
-	}
-	return s.endedStep(WithTenant(ctx, tenantID), tenantID, endedAt, now, 0, "record plan warning", func(tx *txn) error {
-		// No row yet is a trial that ended: the row EndTrial would write, with the warning.
-		_, err := tx.ExecContext(ctx, `INSERT INTO plans (tenant_id, plan, ended_at, warned, warned_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (tenant_id) DO UPDATE SET warned = excluded.warned, warned_at = excluded.warned_at,
-			  updated_at = excluded.updated_at
-			WHERE plans.warned < excluded.warned`, tenantID, PlanEnded, endedAt, n, now, now)
-		if err != nil {
-			return err
-		}
-		return reachable(ctx, tx, tenantID)
-	})
-}
-
 // DeleteTenantSecrets deletes, in one transaction, the secrets of a tenant whose plan ended
 // at endedAt, once EndedSecretsDays have passed since by now: every mailbox's password or
 // token (as ForgetIdentity deletes an only member's: each one a module connected is queued
@@ -154,13 +226,14 @@ func (s *Store) PlanWarned(ctx context.Context, tenantID, endedAt int64, n int, 
 // secrets; the plan records it (PlanState.SecretsDeleted). It returns the tenant's
 // mailboxes, whose supervisors the caller stops before and after. Everything else stays,
 // readable. ErrPlanNotEnded, changing nothing, when the plan no longer ended at endedAt or
-// not long enough ago; ErrNobodyLeft when every member is forgotten, whose secrets went then.
+// not long enough ago; ErrNobodyLeft when every member is forgotten, whose secrets went then;
+// ErrNotWarned while a member was not warned of it in time (mayDelete).
 // Never the self-host tenant.
 func (s *Store) DeleteTenantSecrets(ctx context.Context, tenantID, endedAt, now int64) ([]int64, error) {
 	var ids []int64
 	ctx = WithTenant(ctx, tenantID)
 	err := s.endedStep(ctx, tenantID, endedAt, now, EndedSecretsDays, "delete the tenant's secrets", func(tx *txn) error {
-		err := memberLeft(ctx, tx, tenantID)
+		err := mayDelete(ctx, tx, tenantID, endedAt, 2, endedAt+EndedSecretsDays*day, now)
 		if err != nil {
 			return err
 		}
@@ -188,12 +261,12 @@ func (s *Store) DeleteTenantSecrets(ctx context.Context, tenantID, endedAt, now 
 // still has its secret is queued for that module first. It returns what went; the caller
 // stops the mailboxes before. ErrPlanNotEnded, changing nothing, when the plan no longer
 // ended at endedAt or not long enough ago; ErrNobodyLeft when every member is forgotten, until
-// RemoveForgotten. Never the self-host tenant.
+// RemoveForgotten; ErrNotWarned while a member was not warned of it in time (mayDelete). Never the self-host tenant.
 func (s *Store) RemoveEndedTenant(ctx context.Context, tenantID, endedAt, now int64) (Removal, error) {
 	out := Removal{TenantID: tenantID, Tenant: true}
 	ctx = WithTenant(ctx, tenantID)
 	err := s.endedStep(ctx, tenantID, endedAt, now, EndedRemovalDays, "remove the tenant", func(tx *txn) error {
-		err := memberLeft(ctx, tx, tenantID)
+		err := mayDelete(ctx, tx, tenantID, endedAt, 3, endedAt+EndedRemovalDays*day, now)
 		if err != nil {
 			return err
 		}
@@ -262,6 +335,7 @@ func tenantAccountIDs(ctx context.Context, tx *txn, tenantID int64) ([]int64, er
 
 // PlanReader is a person an email about a tenant's plan goes to.
 type PlanReader struct {
+	ID    int64
 	Email string
 	Owner bool // may buy a plan
 }
@@ -296,7 +370,7 @@ func (s *Store) PlanReaders(ctx context.Context, tenantID int64) (to []PlanReade
 		if !ok {
 			continue // forgotten
 		}
-		to = append(to, PlanReader{Email: email, Owner: m.role == RoleOwner})
+		to = append(to, PlanReader{ID: id, Email: email, Owner: m.role == RoleOwner})
 		if m.role == RoleOwner && !m.leaving && len(unreadable) == 0 {
 			owners = append(owners, email)
 		}
@@ -316,7 +390,8 @@ const settingPlanUnreachable = "plan_unreachable"
 // addresses can take the emails about the trial or plan that ends, or ended, at end, and
 // records that it was: not again after a restart, nor by another daemon. The report is made
 // before the record is kept, so a daemon that stops between the two makes it again rather than
-// never. An email that reaches the tenant clears the record (PlanWarned, TrialReminded).
+// never. An email that reaches the tenant clears the record (PlanWarned, TrialReminded). For a
+// tenant removed meanwhile it does nothing: SQLite would keep the row, whose tenant nothing checks.
 func (s *Store) ReportUnreachable(ctx context.Context, tenantID, end int64, report func()) error {
 	const what = "record an unreachable tenant"
 	ctx = WithTenant(ctx, tenantID)
@@ -325,9 +400,9 @@ func (s *Store) ReportUnreachable(ctx context.Context, tenantID, end int64, repo
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
-	res, err := tx.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?)
+	res, err := tx.ExecContext(ctx, `INSERT INTO settings (tenant_id, key, value) SELECT id, CAST(? AS TEXT), CAST(? AS TEXT) FROM tenants WHERE id = ?
 		ON CONFLICT (tenant_id, key) DO UPDATE SET value = excluded.value WHERE settings.value != excluded.value`,
-		tenantID, settingPlanUnreachable, strconv.FormatInt(end, 10))
+		settingPlanUnreachable, strconv.FormatInt(end, 10), tenantID)
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
@@ -350,16 +425,6 @@ func (s *Store) ReportUnreachable(ctx context.Context, tenantID, end int64, repo
 func reachable(ctx context.Context, tx *txn, tenantID int64) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE tenant_id = ? AND key = ?`, tenantID, settingPlanUnreachable)
 	return err
-}
-
-// Unwarn takes back the warnings after the first for a tenant with nobody left to have had
-// them: whoever signs in again is sent the latest one due, and has its notice in full.
-func (s *Store) Unwarn(ctx context.Context, tenantID int64) error {
-	ctx = WithTenant(ctx, tenantID)
-	if _, err := s.db.ExecContext(ctx, `UPDATE plans SET warned = 1 WHERE tenant_id = ? AND warned > 1`, tenantID); err != nil {
-		return fmt.Errorf("take back plan warnings: %w", err)
-	}
-	return nil
 }
 
 // memberLeft answers ErrNobodyLeft, in tx, for a tenant whose every member is forgotten. tx

@@ -17,7 +17,9 @@ CREATE TABLE plan_ends (
   records   TEXT NOT NULL DEFAULT '[]', -- JSON array of the billing module's records; empty once done
   state     TEXT NOT NULL DEFAULT '',   -- the billing module's own, as it last gave it
   attempts  INTEGER NOT NULL DEFAULT 0, -- the module's failures in a row
-  next_at   INTEGER                     -- when the module is next asked; NULL = nothing left to do
+  next_at   INTEGER,                    -- when the module is next asked; NULL = nothing left to do
+  failing_since INTEGER,                -- the first of the module's failures since it last succeeded; NULL = none
+  report_at INTEGER NOT NULL DEFAULT 0  -- from when an error is to say (again) that it hangs; 0 = none did yet
 );
 CREATE INDEX plan_ends_next ON plan_ends(next_at);
 

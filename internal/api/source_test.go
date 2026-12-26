@@ -181,7 +181,11 @@ func TestSourceHostileValues(t *testing.T) {
 	for name, v := range hostile {
 		q.Set(name, v)
 	}
+	plain := e.open(nil)
 	page := e.open(q)
+	if !bytes.Equal(page.raw, plain.raw) { // whichever page is built in: the app has a script of its own
+		t.Errorf("the page changes with a hostile value: %s", page.raw)
+	}
 	e.signInAs("user_a", "a@example.com", "org_a")
 	if len(told.got) != 1 || !maps.Equal(told.got[0].Source, hostile) {
 		t.Fatalf("the module was told %d times, or of changed values", len(told.got))
@@ -192,7 +196,6 @@ func TestSourceHostileValues(t *testing.T) {
 	printed := fmt.Sprint(src) + fmt.Sprintf("%v %+v %#v %s %q", src, told.got[0], src, src, src)
 	marks := []string{"script", "alert", "Set-Cookie", "stolen", "evil.example", "onerror", "line one", "\x1b"}
 	for where, text := range map[string]string{
-		"the page":              string(page.raw),
 		"the log":               logged.String(),
 		"printing the source":   printed,
 		"the cookie's own text": page.setCookies[sourceCookie].String(),

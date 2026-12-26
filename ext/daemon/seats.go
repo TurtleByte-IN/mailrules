@@ -100,12 +100,14 @@ func (w *seatWorker) once(ctx context.Context) error {
 // seatsAtOnce and seatsCalls leave room for. The rest are due still at the next look. failed is told of each
 // that failed.
 func (w *seatWorker) start(ctx context.Context, failed func(error)) error {
+	// Read under the lock: a check that ends while the list is read is settled and not busy any more,
+	// and would be started again from an older list.
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	waiting, err := w.store.WaitingSeatChecks(ctx, w.clock().Unix(), seatsBatch)
 	if err != nil {
 		return err
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.busy == nil {
 		w.busy = map[int64]bool{}
 	}

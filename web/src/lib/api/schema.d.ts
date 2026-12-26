@@ -245,7 +245,7 @@ export interface paths {
         put?: never;
         /**
          * Drop the connection and connect again
-         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again. Either is refused while the plan's other mailboxes take all its places.
+         * @description Also how an account that stopped on `auth_failed`, `cert_changed` or `error` is started again. A mailbox a module connected that is in `reconnect_needed` comes back only when the person signs in to the provider again through the module, with the mailbox's id - a one-click mailbox through the module's one-click URL with `&account=<id>` (`Preset.one_click_url`), one a module's sign-in form connected through that form with `account_id` (`Preset.form_url`, `MailboxFormInput.account_id`). The outcome arrives over `account.status`. A mailbox whose secret was deleted (its owner's sign-in was deleted, then they signed in again, or the plan had ended) answers 422 `auth_failed` (path `password`) until `PATCH /api/accounts/{id}` sends a new password, or 422 `reconnect_needed` for a mailbox a module connected until the person signs in to the provider again. Either is refused while the plan's other mailboxes take all its places.
          */
         post: operations["reconnectAccount"];
         delete?: never;
@@ -1281,7 +1281,7 @@ export interface paths {
          *     14 days from its creation, then on the plan it bought, or ended. Once ended, nothing
          *     is sorted and the app is read-only; `secrets_deleted_at` and `removed_at` say when its
          *     mailbox passwords, tokens and model keys, then everything else, are deleted unless a
-         *     plan is bought before. The `plan.changed` event says when it changed.
+         *     plan is bought before, and `secrets_deleted` that the first are gone. The `plan.changed` event says when it changed.
          *
          *     Every role may read it, so everyone sees the trial ending or the plan ended. An Admin
          *     or Member gets the status alone: `plans` is empty and `note` is null, so no prices; only
@@ -1316,7 +1316,8 @@ export interface paths {
          *     Only the newest checkout of a tenant can be paid: asking for another, in a second tab or
          *     by another owner, ends the one before, so a checkout closed without paying never stops
          *     a new one. Once a payment is made or being processed, and until the billing service
-         *     reports the plan, another is refused (409 `payment_pending`).
+         *     reports the plan, another is refused (409 `payment_pending`). A buyer whose email address
+         *     the billing service does not accept cannot buy (409 `email_refused`).
          */
         post: operations["planCheckout"];
         delete?: never;
@@ -1346,11 +1347,13 @@ export interface paths {
          *     fewer seats at the same interval is refused (409 `cancellation_scheduled`): there is no
          *     next bill to credit. A dearer plan, more seats or the other interval still goes
          *     through. While a renewal is unpaid every change is refused (409 `payment_due`), and so is
-         *     a change whose own payment is declined.
+         *     a change whose own payment is declined. A change charged at once is refused for a
+         *     subscription without a payment method (409 `no_payment_method`) and for one charged too
+         *     often lately (409 `charge_limit`: again in an hour, or the next day).
          *
          *     A team that has more seats than the plan sells (support gave them) keeps that number at
          *     the other interval, unless the billing service does not sell it there (409
-         *     `seats_not_sold`): then nothing changed. The number it has is `seats_agreed`.
+         *     `seats_not_sold`): then nothing changed, and a seat freed before no longer lowers it. The number it has is `seats_agreed`.
          *
          *     When the billing service does not answer (503), the change may have been made. A number
          *     of seats chosen then stays if it was, and the change may be asked for again.
@@ -1752,7 +1755,7 @@ export interface paths {
          *     the daemon first has the billing service agree to the seats the team then needs, a
          *     missing one added at once and charged for the rest of the period, and keeps the
          *     invitation only once it agrees, or when it does not answer and the seats it last
-         *     agreed to are enough (503 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when a renewal is unpaid or the payment for the seat is declined; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
+         *     agreed to are enough (503 `billing_error`, nobody invited, otherwise; 409 `payment_due`, nobody invited, when a renewal is unpaid or the payment for the seat is declined; 409 `no_payment_method` or `charge_limit`, nobody invited, when there is no payment method to charge, or the subscription was charged too often lately; 409 `seats_not_sold`, nobody invited, when the billing service sells no more seats; 403 `plan_required` when the subscription has moved to a plan without seats); past the most seats
          *     the plan sells (`seats.max`), and on any other plan, it is refused (409 `seat_limit`,
          *     the message says what to do). Refused for a member (409 `already_member`), for an address with a MailRules account of its own in any team
          *     (409 `has_account`, at `email`: that person must delete their own account first) and
@@ -2127,7 +2130,7 @@ export interface components {
             username: string;
             watch_folder: string;
             status: components["schemas"]["AccountStatus"];
-            /** @description Why the status is what it is; empty when all is well */
+            /** @description Why the status is what it is; empty when all is well. Once the plan ended and the mailbox's secret was deleted it says what the reader can do, as things are when it is read. While the plan is ended: an Owner to subscribe, an Admin or Member to ask an Owner. Then, and once a plan runs again: enter a new password or reconnect, or that the person who added the mailbox needs to, when it is not `mine` */
             last_error: string;
             /**
              * Format: int64
@@ -2155,6 +2158,8 @@ export interface components {
             one_click: boolean;
             /** @description A module connected the mailbox: with one-click sign-in (`one_click`), or through its sign-in form (`Preset.form_url`), with a password the person never saw. Its password and server are the module's: PATCH refuses `password`, `host`, `port` and `tls_mode` for it, and in `reconnect_needed` it comes back by signing in through the module again (the one-click URL, or the form with `account_id`) */
             module: boolean;
+            /** @description The mailbox stopped because its password or sign-in was deleted after the plan ended, not because the provider refused it: `last_error` says so and what to do */
+            plan_ended: boolean;
         };
         AccountEnvelope: {
             account: components["schemas"]["Account"];
@@ -3125,10 +3130,12 @@ export interface components {
             mailboxes: {
                 /** @description Mailboxes the tenant has connected */
                 used: number;
-                /** @description Mailboxes it may have; may be below `used` after the limit went down */
+                /** @description Mailboxes it may have, by the smallest plan it may be on, a smaller one asked for and not reported yet included; may be below `used` after the limit went down */
                 limit: number;
-                /** @description While the tenant has no room for another mailbox, the sentence a new one is refused with, to show in place of the add-mailbox wizard; null while it has */
+                /** @description While the tenant has no room for another mailbox, the sentence a new one is refused with, to show in place of the add-mailbox wizard: it tells an Owner what they can do, and an Admin or Member whom to ask; null while it has */
                 refusal: string | null;
+                /** @description While the tenant has no room: how many mailboxes one more seat brings, to an Owner who can buy one now that makes room. null otherwise, and always to an Admin or Member */
+                seat_gives: number | null;
             } | null;
             /** @description null = no allowance. The emails a model decided for the tenant on the operator's keys this month: an email counts once when live sorting decides it, and once for each cleanup check that asks a model about it. Sender rules, rules without an intent and the tenant's own keys are never counted */
             ai_emails: {
@@ -3153,8 +3160,15 @@ export interface components {
                 used: number;
                 limit: number;
             } | null;
-            /** @description Where to raise the limits: Plan and billing (`#/plan`) while a plan with more is sold, in a build that sells plans. null = no upgrade is offered */
+            /**
+             * @description What an Owner can buy to raise the limits, for every role, in a build that sells plans. `seats`: the plan is sold by the seat and more seats can be bought now. `plan`: another plan with more is on sale, one sold by the seat with enough seats included. null = neither, or `payment_due`
+             * @enum {string|null}
+             */
+            more: "plan" | "seats" | null;
+            /** @description Where to raise the limits: Plan and billing (`#/plan`), to an Owner, while a plan on sale gives more, one sold by the seat already with one seat. null = no upgrade is offered, as while `payment_due`; always to an Admin or Member, who cannot buy one */
             upgrade_url: string | null;
+            /** @description There is something an Owner could buy to raise the limits, but the last payment failed and the billing service refuses every change of the plan until it is made. For every role; false when there is nothing to buy */
+            payment_due: boolean;
         };
         PlanChoice: {
             /**
@@ -3246,14 +3260,16 @@ export interface components {
              * @description When the trial or plan ended; null while one runs
              */
             ended_at: number | null;
+            /** @description Once ended: the mailbox passwords, sign-in tokens and model keys are gone already, deleted on their day or with the sign-in of the last member */
+            secrets_deleted: boolean;
             /**
              * Format: int64
-             * @description Once ended: when the mailbox passwords, sign-in tokens and model keys are deleted (30 days after); null otherwise
+             * @description Once ended: when the mailbox passwords, sign-in tokens and model keys are deleted: 30 days after, or later while a member has not had 7 days' notice; never a day that has passed. null once they are gone, while the plan runs, and while no member could be warned, when nothing is deleted
              */
             secrets_deleted_at: number | null;
             /**
              * Format: int64
-             * @description Once ended: when everything else is removed (90 days after); null otherwise
+             * @description Once ended: when everything else is removed: 90 days after, or later in the same way. null while the plan runs, and while no member could be warned
              */
             removed_at: number | null;
             /** @description The plan has ended: nothing is sorted and changes are refused (403 `plan_ended`) */
@@ -3676,7 +3692,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorBody"];
             };
         };
-        /** @description `csrf_failed`: missing or wrong X-CSRF-Token header. `role_required`: the route needs the role its `x-role` names, or one above it, and the message says who may. `plan_required`: the tenant's plan does not include the feature */
+        /** @description `csrf_failed`: missing or wrong X-CSRF-Token header. `role_required`: the route needs the role its `x-role` names, or one above it, and the message says who may. The plan and billing routes also answer it to an owner who is being removed or is deleting their account, while the team has another owner. `plan_required`: the tenant's plan does not include the feature. `plan_ended`: the plan has ended and the app is read-only. The messages of the last two tell an Owner what to choose, and an Admin or Member to ask an Owner */
         Forbidden: {
             headers: {
                 [name: string]: unknown;

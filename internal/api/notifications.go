@@ -217,7 +217,7 @@ func (s *server) notifyProblem(w http.ResponseWriter, r *http.Request, path stri
 		if err != nil {
 			internalError(w, r, err)
 		} else {
-			s.planRequired(w, "notifications")
+			s.planRequired(w, r, "notifications")
 		}
 		return false
 	}

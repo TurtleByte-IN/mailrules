@@ -233,7 +233,7 @@ func TestRemovedMailboxWithoutItsModule(t *testing.T) {
 	if _, err := w.st.SignInIdentity(ctx, store.Identity{Provider: "workos", Subject: "user_jo", Email: "jo@example.test", Tenant: "org_jo"}, now.Unix(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.st.SetAccountSecretWithin(ctx, w.gmail.ID, "refresh-2", store.NoLimit); err != nil {
+	if err := w.st.SetAccountSecretWithin(ctx, w.gmail.ID, "refresh-2", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.st.DeleteAccount(ctx, w.gmail.ID, now.Unix()); err != nil {

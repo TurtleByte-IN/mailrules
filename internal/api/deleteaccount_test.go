@@ -249,3 +249,14 @@ func TestDeleteAccountNotAvailable(t *testing.T) {
 		t.Errorf("the service was asked %v", calls)
 	}
 }
+
+// A team that stays keeps its plan, so a member who goes is no error.
+func TestLeavingAPayingTeamIsNotReported(t *testing.T) {
+	w := newTwoOwners(t, true)
+	log := errorsLogged(t)
+	w.admin.call(http.MethodPost, deletePath, `{"email":"admin@team.test"}`, http.StatusNoContent)
+	w.kept(t, map[string]string{"owner": store.RoleOwner, "member": store.RoleMember})
+	if log.Len() != 0 {
+		t.Errorf("logged: %s", log)
+	}
+}

@@ -14,6 +14,9 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
 	end := teamEnd(t, w)
 	now := end + EndedRemovalDays*day
+	if err := warnAll(s, team, end, 3, now-EndedNoticeDays*day); err != nil {
+		t.Fatal(err)
+	}
 	for _, sub := range []string{"user_mate", "user_leaver"} {
 		if _, err := s.ForgetIdentity(ctx, "workos", sub, now-day); err != nil {
 			t.Fatal(err)
@@ -31,8 +34,91 @@ func TestPlanEndDeletionsNeedAMember(t *testing.T) {
 	if _, err := s.SignInIdentity(ctx, identity("user_mate", "mate@example.com", "org_team"), now, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Back at once, before the job ran with nobody there: the warnings they had count no more.
+	if _, err := s.DeleteTenantSecrets(ctx, team, end, now); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("DeleteTenantSecrets with a member back = %v, want ErrNotWarned", err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, end, now); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("RemoveEndedTenant with a member back = %v, want ErrNotWarned", err)
+	}
+	if err := warnAll(s, team, end, 3, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, end, now+EndedNoticeDays*day-1); !errors.Is(err, ErrNotWarned) {
+		t.Errorf("RemoveEndedTenant within the notice = %v, want ErrNotWarned", err)
+	}
+	if _, err := s.RemoveEndedTenant(ctx, team, end, now+EndedNoticeDays*day); err != nil {
+		t.Errorf("after the notice: %v", err)
+	}
+}
+
+// The secrets count as deleted once none is left, whoever deleted them; a tenant that never had
+// any lost none, and one whose plan runs is not asked about.
+func TestEndedPlanSecretsGone(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+	end := teamEnd(t, w)
+	gone := func(tenant, at int64) bool {
+		t.Helper()
+		p, err := s.EndedPlan(ctx, tenant, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.SecretsDeleted
+	}
+	empty, err := s.SignInIdentity(ctx, identity("user_empty", "empty@example.com", "org_empty"), 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gone(team, end) || gone(empty.TenantID, end+day) {
+		t.Error("secrets there, or never there, count as deleted")
+	}
+	for _, sub := range []string{"user_mate", "user_leaver"} {
+		if _, err := s.ForgetIdentity(ctx, "workos", sub, end-day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gone(team, end-1) || !gone(team, end) {
+		t.Error("want the secrets that went with the last sign-in to count as deleted once the plan ended")
+	}
+	for what, put := range map[string]string{
+		"a mailbox's password":     fmt.Sprintf(`UPDATE accounts SET secret_enc = ? WHERE id = %d`, w.mateBox),
+		"a notification's address": fmt.Sprintf(`UPDATE notify_destinations SET secret_enc = ? WHERE tenant_id = %d`, team),
+	} {
+		for _, secret := range [][]byte{[]byte("x"), {}} {
+			if _, err := w.db.ExecContext(ctx, put, secret); err != nil {
+				t.Fatal(err)
+			}
+			if gone(team, end) != (len(secret) == 0) {
+				t.Errorf("%s of %d bytes: secrets deleted = %v", what, len(secret), len(secret) != 0)
+			}
+		}
+	}
+	if err := s.SetSetting(ctx, team, "key.anthropic_api_key", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if gone(team, end) {
+		t.Error("a model key is left, and the secrets count as deleted")
+	}
+}
+
+// A tenant removed while it is being reported leaves nothing behind.
+func TestReportUnreachableRemovedTenant(t *testing.T) {
+	w := forgetWorld(t)
+	s, ctx, team := w.s, t.Context(), w.leaver.TenantID
+	end := teamEnd(t, w)
+	now := end + EndedRemovalDays*day
+	if err := warnAll(s, team, end, 3, now-EndedNoticeDays*day); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.RemoveEndedTenant(ctx, team, end, now); err != nil {
-		t.Errorf("with a member back: %v", err)
+		t.Fatal(err)
+	}
+	if err := s.ReportUnreachable(ctx, team, end, func() { t.Error("a removed tenant was reported") }); err != nil {
+		t.Error(err)
+	}
+	if n := w.tenantRows(t, team)["settings"]; n != 0 {
+		t.Errorf("%d settings rows of a removed tenant", n)
 	}
 }
 
@@ -101,7 +187,7 @@ func TestReportUnreachable(t *testing.T) {
 	}{
 		{nil, end, 1},
 		{nil, end, 0},
-		{func() error { return s.PlanWarned(ctx, team, end, 1, end) }, end, 1},
+		{func() error { return warnAll(s, team, end, 1, end) }, end, 1},
 		{nil, end, 0},
 		{func() error { return s.TrialReminded(ctx, team, end) }, end, 1},
 		{nil, end + day, 1},

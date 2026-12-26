@@ -234,7 +234,7 @@ func (h host) SignIn(w http.ResponseWriter, r *http.Request, id ext.Identity) (i
 	if in.Provider == "" || in.Subject == "" || in.Email == "" || in.Tenant == "" {
 		return 0, errIdentity
 	}
-	made, err := h.s.store.SignIn(r.Context(), in, h.s.now().Unix(), h.s.seatLimit())
+	made, err := h.s.signInSeated(r.Context(), in)
 	if err != nil {
 		return 0, err
 	}

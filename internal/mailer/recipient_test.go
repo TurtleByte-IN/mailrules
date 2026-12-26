@@ -23,6 +23,10 @@ func TestRecipientRefusals(t *testing.T) {
 		{550, "5.1.1 <a@example.com>: undeliverable address: host mx.example.com said: 550 blocked using zen.spamhaus.org", false},
 		{550, "5.1.1 rejected by our spam policy", false},
 		{550, "5.1.1 Client host [192.0.2.1] refused, see the RBL", false},
+		{550, "5.1.1 <a@example.com>: 192.0.2.1 is DNSBL listed", false},
+		{550, "5.1.1 your server is on our black list", false},
+		{550, "5.1.1 on our Black-List or deny-list", false},
+		{550, "5.1.1 <a@example.com>: Recipient address rejected: Access denied", false},
 		{550, "no such user", false}, // no enhanced code: it does not say why
 		{550, "5.7.1 relaying denied", false},
 		{554, "5.7.1 blocked", false},

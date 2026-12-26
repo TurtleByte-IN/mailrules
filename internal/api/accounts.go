@@ -71,6 +71,8 @@ type accountJSON struct {
 	// form, so its password and server are the module's and it reconnects through the
 	// module (store.Account.Module).
 	Module bool `json:"module"`
+	// PlanEnded: its secret was deleted after the plan ended, which is why it stopped (LastError).
+	PlanEnded bool `json:"plan_ended"`
 }
 
 // certJSON is a server certificate as the person checks it before accepting it.
@@ -91,9 +93,10 @@ type folderJSON struct {
 // accountJSON shapes an account as v sees it.
 func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Account) accountJSON {
 	out := accountJSON{ID: a.ID, Label: a.Label, Preset: a.Preset, Host: a.Host, Port: a.Port, TLSMode: a.TLSMode,
-		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: a.LastError,
+		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: s.lastError(ctx, v, a),
 		LastEventAt: ts(a.LastEventAt), Capabilities: append([]string{}, a.Capabilities...), CreatedAt: a.CreatedAt,
 		Shared: a.Shared, Mine: a.UserID == v.UserID, CertFingerprint: a.CertFingerprint, OneClick: a.OAuth, Module: a.Module || a.OAuth}
+	_, out.PlanEnded = store.PlanEndedError(a, store.PlanEndedReader{})
 	for _, c := range a.Capabilities {
 		out.CanMove = out.CanMove || c == "MOVE" || c == "UIDPLUS"
 	}
@@ -104,6 +107,26 @@ func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Accoun
 		out.LastMailAt = ts(at)
 	}
 	return out
+}
+
+// lastError is a's LastError as v reads it. Why a mailbox stopped once the plan had ended follows the
+// plan as it is now, the reader's role and whether the mailbox is theirs (store.PlanEndedError): all of
+// it is read now, since an event stream outlives a change of any.
+func (s *server) lastError(ctx context.Context, v store.Viewer, a store.Account) string {
+	if _, ok := store.PlanEndedError(a, store.PlanEndedReader{}); !ok {
+		return a.LastError
+	}
+	u, err := s.store.User(ctx, v.UserID)
+	var p store.PlanState
+	if err == nil {
+		p, err = s.store.TenantPlan(ctx, v.TenantID, s.now().Unix())
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "could not read who sees a mailbox's status, or their plan; shown as stored", "account", a.ID, "error", err.Error())
+		return a.LastError
+	}
+	says, _ := store.PlanEndedError(a, store.PlanEndedReader{Ended: p.Ended(), Owner: u.Role == store.RoleOwner, Mine: a.UserID == v.UserID})
+	return says
 }
 
 func foldersJSON(folders []store.Folder) []folderJSON {
@@ -332,7 +355,7 @@ func (s *server) handleAccountTest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.mailboxRoom(w, r, viewer(r).TenantID); !ok {
+	if !s.mailboxRoom(w, r) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -354,7 +377,7 @@ func (s *server) handleStoredAccountTest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if a.SecretGone {
-		secretGone(w, a)
+		s.secretGone(w, r, a)
 		return
 	}
 	var secret string
@@ -374,17 +397,18 @@ func (s *server) handleStoredAccountTest(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// secretGone answers for a mailbox whose secret was deleted (its owner's sign-in was
-// deleted, then they signed in again): nothing can log in to it until they enter a new
-// password, or, for a mailbox a module connected, sign in to the provider again.
-func secretGone(w http.ResponseWriter, a store.Account) {
+// secretGone answers for a mailbox of the person's own whose secret was deleted (their sign-in was
+// deleted, then they signed in again, or the plan had ended): nothing can log in to it until they enter
+// a new password, or, for a mailbox a module connected, sign in to the provider again.
+func (s *server) secretGone(w http.ResponseWriter, r *http.Request, a store.Account) {
+	code, path, why := "auth_failed", "password", "This mailbox's password was deleted with your previous sign-in. Enter a new app password."
 	if a.OAuth || a.Module {
-		writeError(w, http.StatusUnprocessableEntity, "reconnect_needed",
-			"This mailbox's sign-in was deleted with your previous MailRules sign-in. Sign in to the provider again.", "")
-		return
+		code, path, why = "reconnect_needed", "", "This mailbox's sign-in was deleted with your previous MailRules sign-in. Sign in to the provider again."
 	}
-	writeError(w, http.StatusUnprocessableEntity, "auth_failed",
-		"This mailbox's password was deleted with your previous sign-in. Enter a new app password.", "password")
+	if _, ended := store.PlanEndedError(a, store.PlanEndedReader{}); ended {
+		why = s.lastError(r.Context(), viewer(r), a)
+	}
+	writeError(w, http.StatusUnprocessableEntity, code, why, path)
 }
 
 func (s *server) handleAccounts(w http.ResponseWriter, r *http.Request) {
@@ -415,8 +439,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	max, ok := s.mailboxRoom(w, r, viewer(r).TenantID)
-	if !ok {
+	if !s.mailboxRoom(w, r) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -432,7 +455,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "account_exists", "This mailbox is already connected.", "username")
 		return
 	}
-	acct, err := s.saveAccount(ctx, user(r).ID, c, in.Password, max)
+	acct, err := s.saveAccount(ctx, user(r), c, in.Password)
 	var full *store.MailboxLimitError
 	if errors.As(err, &full) { // another mailbox took the last place meanwhile
 		writeError(w, http.StatusConflict, "mailbox_limit", full.Error(), "")
@@ -462,13 +485,16 @@ func (s *server) alreadyConnected(ctx context.Context, tenantID int64, host, use
 	return false, nil
 }
 
-// saveAccount stores a mailbox for userID with its secret and what first connect found
+// saveAccount stores a mailbox for u with its secret and what first connect found
 // (folders, and the watch position: only mail that arrives from now on is sorted), and
-// starts watching it. The user's tenant may have max mailboxes (store.NoLimit: any number);
-// one over it is a *store.MailboxLimitError, and nothing is stored.
-func (s *server) saveAccount(ctx context.Context, userID int64, c connected, secret string, max int) (store.Account, error) {
-	c.account.UserID, c.account.CreatedAt = userID, s.now().Unix()
-	acct, err := s.store.CreateAccountWithin(ctx, c.account, secret, max)
+// starts watching it. One over the mailboxes their tenant may have (mailboxLimit) is a
+// *store.MailboxLimitError, saying what u can do about it, and nothing is stored.
+func (s *server) saveAccount(ctx context.Context, u store.User, c connected, secret string) (store.Account, error) {
+	c.account.UserID, c.account.CreatedAt = u.ID, s.now().Unix()
+	acct, err := s.store.CreateAccountWithin(ctx, c.account, secret, s.mailboxLimit(), c.account.CreatedAt)
+	if full := (*store.MailboxLimitError)(nil); errors.As(err, &full) {
+		return store.Account{}, s.mailboxesFull(ctx, u, *full)
+	}
 	if err == nil {
 		err = s.store.SaveFolders(ctx, acct.ID, c.folders)
 	}
@@ -548,10 +574,8 @@ func (s *server) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 		invalid(w, "tls_mode", "The TLS mode is implicit or starttls.")
 		return
 	}
-	places := store.NoLimit
 	if sent["password"] {
-		var err error
-		if places, err = s.placeFor(ctx, a); err != nil {
+		if err := s.placeFor(ctx, a); err != nil {
 			noPlace(w, r, err)
 			return
 		}
@@ -587,7 +611,7 @@ func (s *server) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if sent["password"] {
 		// First: when someone took the last place meanwhile, nothing else is saved either.
-		if err := s.store.SetAccountSecretWithin(ctx, a.ID, password, places); err != nil {
+		if err := s.setSecret(ctx, a.ID, password); err != nil {
 			noPlace(w, r, err)
 			return
 		}
@@ -641,7 +665,7 @@ func (s *server) tryMove(w http.ResponseWriter, r *http.Request, a store.Account
 	if password == "" {
 		password, err = s.store.AccountSecret(r.Context(), a.ID)
 		if errors.Is(err, store.ErrNoSecret) {
-			secretGone(w, a)
+			s.secretGone(w, r, a)
 			return false
 		}
 		if err != nil {
@@ -689,7 +713,7 @@ func (s *server) handleAccountReconnect(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if a.SecretGone {
-		secretGone(w, a)
+		s.secretGone(w, r, a)
 		return
 	}
 	s.StartAccount(a)

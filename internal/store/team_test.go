@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strconv"
@@ -38,12 +39,19 @@ type team struct {
 
 func newTeam(t *testing.T) team {
 	t.Helper()
-	s, _ := open(t)
+	tm, _ := teamOn(t)
+	return tm
+}
+
+// teamOn is newTeam, with the raw handle to its database (open).
+func teamOn(t *testing.T) (team, *sql.DB) {
+	t.Helper()
+	s, db := open(t)
 	owner, err := s.SignInIdentity(t.Context(), identity("user_owner", "owner@team.test", "org_team"), 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return team{s: s, owner: owner, tenant: owner.TenantID}
+	return team{s: s, owner: owner, tenant: owner.TenantID}, db
 }
 
 // as is ctx acting as u.
@@ -742,7 +750,7 @@ func TestAuditRecordsChanges(t *testing.T) {
 	if err := s.UpdateAccount(ctx, a); err != nil { // the same again: nothing to record
 		t.Fatal(err)
 	}
-	if err := s.SetAccountSecretWithin(ctx, a.ID, "new-app-password", NoLimit); err != nil {
+	if err := s.SetAccountSecretWithin(ctx, a.ID, "new-app-password", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RenewAccountSecret(WithoutActor(ctx), a.ID, "new-app-password", "rotated"); err != nil { // a provider's rotation

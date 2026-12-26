@@ -9,7 +9,13 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/TurtleByte-IN/mailrules/internal/overdue"
 )
+
+// PlanEndAlertAfter is how long the billing module fails before a person is told (HangingPlanEnds):
+// the billing service is down then, or refuses for a reason that does not pass by itself.
+const PlanEndAlertAfter = time.Hour
 
 // Plans to end (MAI-412). When the last person of a tenant goes, what the tenant pays for has to
 // end at the billing service as well, or it goes on being charged with nobody there. The
@@ -40,14 +46,24 @@ type PlanEnd struct {
 	Records  []string // the billing module's records of its plan (Plan.Record) and checkouts, each once
 	State    string   // the module's own, as it last gave it
 	Attempts int      // the module's failures in a row
+	// FailingSince is the unix second of the first of them; 0 = none. Unlike Attempts it stays when
+	// the same end is queued again.
+	FailingSince int64
+	// ReportAt is the unix second from which an error is to say (again) that it hangs.
+	ReportAt int64
 }
 
-const planEndCols = `tenant_id, made, wish, since, COALESCE(gone_at, 0), came_back, records, state, attempts`
+// Item is e as a thing that hangs.
+func (e PlanEnd) Item() overdue.Item {
+	return overdue.Item{ID: e.TenantID, Since: e.FailingSince, ReportAt: e.ReportAt}
+}
+
+const planEndCols = `tenant_id, made, wish, since, COALESCE(gone_at, 0), came_back, records, state, attempts, COALESCE(failing_since, 0), report_at`
 
 func scanPlanEnd(row interface{ Scan(...any) error }, more ...any) (PlanEnd, error) {
 	var e PlanEnd
 	var records string
-	if err := row.Scan(append([]any{&e.TenantID, &e.Made, &e.Wish, &e.Since, &e.Gone, &e.CameBack, &records, &e.State, &e.Attempts}, more...)...); err != nil {
+	if err := row.Scan(append([]any{&e.TenantID, &e.Made, &e.Wish, &e.Since, &e.Gone, &e.CameBack, &records, &e.State, &e.Attempts, &e.FailingSince, &e.ReportAt}, more...)...); err != nil {
 		return PlanEnd{}, err
 	}
 	if err := json.Unmarshal([]byte(records), &e.Records); err != nil {
@@ -108,6 +124,7 @@ func queuePlanEnd(ctx context.Context, tx *txn, tenantID, now int64, mayComeBack
 }
 
 // writePlanEnd stores, in tx, e with records added, due at now when there is anything to ask about.
+// One that hangs goes on hanging, unless somebody had come back: then something else is wanted.
 func writePlanEnd(ctx context.Context, tx *txn, e PlanEnd, now int64, records ...string) error {
 	for _, r := range records {
 		if r != "" && !slices.Contains(e.Records, r) {
@@ -127,7 +144,9 @@ func writePlanEnd(ctx context.Context, tx *txn, e PlanEnd, now int64, records ..
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plan_ends (tenant_id, made, wish, since, gone_at, records, state, next_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (tenant_id) DO UPDATE SET wish = excluded.wish, since = excluded.since, gone_at = excluded.gone_at, came_back = FALSE,
-		  records = excluded.records, attempts = 0, next_at = excluded.next_at`,
+		  records = excluded.records, attempts = 0, next_at = excluded.next_at,
+		  failing_since = CASE WHEN plan_ends.came_back THEN NULL ELSE plan_ends.failing_since END,
+		  report_at = CASE WHEN plan_ends.came_back THEN 0 ELSE plan_ends.report_at END`,
 		e.TenantID, e.Made, rand.Text(), e.Since, gone, string(raw), e.State, next); err != nil {
 		return fmt.Errorf("queue the end of a plan: %w", err)
 	}
@@ -138,7 +157,7 @@ func writePlanEnd(ctx context.Context, tx *txn, e PlanEnd, now int64, records ..
 // only to stop renewing because everyone's sign-in was deleted. The module may have stopped it
 // already, or be doing so at this moment, so it is asked to undo that, due at now.
 func keepPlan(ctx context.Context, tx *txn, tenantID, now int64) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE plan_ends SET came_back = TRUE, wish = ?, attempts = 0, next_at = ?
+	if _, err := tx.ExecContext(ctx, `UPDATE plan_ends SET came_back = TRUE, wish = ?, attempts = 0, next_at = ?, failing_since = NULL, report_at = 0
 		WHERE tenant_id = ? AND gone_at IS NULL AND came_back = FALSE`, rand.Text(), now, tenantID); err != nil {
 		return fmt.Errorf("keep the plan: %w", err)
 	}
@@ -276,15 +295,54 @@ func (s *Store) PlanEnded(ctx context.Context, e PlanEnd, state string, again in
 	case e.CameBack:
 		return s.planEndAsked(ctx, e, state, `DELETE FROM plan_ends`)
 	case again > 0:
-		return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = 0, next_at = ?`, again)
+		return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = 0, failing_since = NULL, report_at = 0, next_at = ?`, again)
 	}
-	return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = 0, next_at = NULL, records = '[]'`)
+	return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = 0, failing_since = NULL, report_at = 0, next_at = NULL, records = '[]'`)
 }
 
 // PlanEndRetry records that the billing module could not do what e asks yet, with the state it
 // returned; it is asked again at next, unless e was queued again since it was read: that one is due.
-func (s *Store) PlanEndRetry(ctx context.Context, e PlanEnd, state string, next int64) error {
-	return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = attempts + 1, next_at = ?`, next)
+// failed is when it failed; 0 = it did not, the daemon stopped meanwhile.
+func (s *Store) PlanEndRetry(ctx context.Context, e PlanEnd, state string, failed, next int64) error {
+	if failed == 0 {
+		return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET next_at = ?`, next)
+	}
+	return s.planEndAsked(ctx, e, state, `UPDATE plan_ends SET attempts = attempts + 1, failing_since = COALESCE(failing_since, ?), next_at = ?`, failed, next)
+}
+
+// HangingPlanEnds lists the plans to end, or to have renew again, at which the billing module has
+// failed for PlanEndAlertAfter by now, whenever each is asked about next.
+func (s *Store) HangingPlanEnds(ctx context.Context, now int64) ([]PlanEnd, error) {
+	var hanging []PlanEnd
+	err := s.eachTenant(ctx, tenantsPlanEnds, func(ctx context.Context, _ int64) error {
+		rows, err := s.db.QueryContext(ctx, `SELECT `+planEndCols+` FROM plan_ends WHERE next_at IS NOT NULL AND failing_since <= ? ORDER BY tenant_id`,
+			now-int64(PlanEndAlertAfter/time.Second))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			e, err := scanPlanEnd(rows)
+			if err != nil {
+				return err
+			}
+			hanging = append(hanging, e)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list plans that cannot be ended: %w", err)
+	}
+	return hanging, nil
+}
+
+// ReportPlanEndAt has an error say again from at on that e hangs, if it still does. One queued again
+// since e was read is left as it is.
+func (s *Store) ReportPlanEndAt(ctx context.Context, e PlanEnd, at int64) error {
+	if _, err := s.db.ExecContext(WithTenant(ctx, e.TenantID), `UPDATE plan_ends SET report_at = ? WHERE tenant_id = ? AND wish = ?`, at, e.TenantID, e.Wish); err != nil {
+		return fmt.Errorf("record that a plan's end was reported: %w", err)
+	}
+	return nil
 }
 
 // planEndAsked stores the state of the module, and runs change on the row while its wish is e's.

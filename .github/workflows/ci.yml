@@ -91,6 +91,26 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false # the next step's instead
+      # setup-go keeps one cache for every job, from whichever job saved it first, and that one does
+      # not hold SQLite and the other modules as built for the race detector. Building them again
+      # took about 115 seconds of each run (MAI-441). `make test-postgres` never takes a test's
+      # result from it.
+      - run: echo "GO=$(go env GOVERSION)" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-${{ runner.os }}-${{ env.GO }}-${{ hashFiles('go.sum', 'Makefile') }}
+          restore-keys: go-race-${{ runner.os }}-${{ env.GO }}-
+      # Each test drops its database, and every drop writes all of the server's to disk first. This
+      # server is thrown away after the run, so nothing has to survive a crash of it.
+      - run: |
+          docker exec "$PG" psql -U postgres -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
+        env:
+          PG: ${{ job.services.postgres.id }}
       - run: make test-postgres
         env:
           MAILRULES_TEST_POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable

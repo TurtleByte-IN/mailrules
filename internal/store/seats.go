@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // Seat checks (MAI-247). The paid seats of a plan sold by the seat follow the team: an
@@ -201,21 +200,42 @@ func (s *Store) KeepSeats(ctx context.Context, c SeatCheck, kept []SeatsChosen) 
 	return nil
 }
 
+// ChooseSeats stores a number of seats an Owner chose, before the billing service is asked for it,
+// where no seat check waits (KeepSeats is for one that does): a check that by itself gives nothing
+// back (its Freed is 0) and only says what was chosen (SeatCheck.Kept), should an invitation that
+// fails make it one that does (SeatBuying, QueueSeatCheck). The worker deletes it at due, or once a
+// report of the plan came (reportedSeats). A check queued meanwhile stays as it is.
+func (s *Store) ChooseSeats(ctx context.Context, tenantID, now, due int64, chosen SeatsChosen) error {
+	kept, err := json.Marshal([]SeatsChosen{chosen})
+	if err != nil {
+		return fmt.Errorf("store the seats chosen: %w", err)
+	}
+	if _, err := s.db.ExecContext(WithTenant(ctx, tenantID), `INSERT INTO seat_checks (tenant_id, created_at, next_at, freed, kept)
+		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT), 0, CAST(? AS TEXT) FROM plans WHERE tenant_id = ? AND seats > 0
+		ON CONFLICT (tenant_id) DO NOTHING`, now, due, string(kept), tenantID); err != nil {
+		return fmt.Errorf("store the seats chosen: %w", err)
+	}
+	return nil
+}
+
 // SeatBuying records, before the billing module is asked for a seat for an invitation, that one
 // may soon be paid for with nobody on it: a seat check due at due, late enough for the invitation
 // to be kept (SeatBought) or refused (QueueSeatCheck) first, so that only a stop of the daemon in
-// between leaves it to the worker. One queued already keeps its time.
+// between leaves it to the worker. One queued already keeps its time, unless it had nothing to do
+// (ChooseSeats).
 func (s *Store) SeatBuying(ctx context.Context, tenantID, now, due int64) error {
 	if _, err := s.db.ExecContext(WithTenant(ctx, tenantID), `INSERT INTO seat_checks (tenant_id, created_at, next_at)
 		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT) FROM plans WHERE tenant_id = ? AND seats > 0
-		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, freed = seat_checks.freed + 1`, now, due, tenantID); err != nil {
+		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, freed = seat_checks.freed + 1,
+		  next_at = CASE WHEN seat_checks.freed = 0 AND NOT seat_checks.cover THEN excluded.next_at ELSE seat_checks.next_at END`, now, due, tenantID); err != nil {
 		return fmt.Errorf("record that a seat is being bought: %w", err)
 	}
 	return nil
 }
 
 // SeatBought takes back one SeatBuying: the invitation is kept, and the seat used, or the billing
-// module clearly refused to sell one. The check goes with it unless a seat was freed besides, or one may be missing.
+// module clearly refused to sell one. The check goes with it unless a seat was freed besides, or one
+// may be missing. So does one of ChooseSeats: either answer tells whether that choice was made.
 func (s *Store) SeatBought(ctx context.Context, tenantID int64) error {
 	ctx = WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -243,16 +263,6 @@ func (s *Store) CoverSeats(ctx context.Context, tenantID, now int64) error {
 		SELECT tenant_id, CAST(? AS BIGINT), CAST(? AS BIGINT), 0, TRUE FROM plans WHERE tenant_id = ? AND seats > 0
 		ON CONFLICT (tenant_id) DO UPDATE SET version = seat_checks.version + 1, cover = TRUE, attempts = 0, next_at = excluded.next_at`, now, now, tenantID); err != nil {
 		return fmt.Errorf("queue a check that seats cover the team: %w", err)
-	}
-	return nil
-}
-
-// SetSeatsAgreed stores that the tenant's subscription had seats seats at the moment at: the
-// billing service's answer to a change, reported only later (PlanState.SeatsAgreed).
-func (s *Store) SetSeatsAgreed(ctx context.Context, tenantID int64, seats int, at time.Time) error {
-	if _, err := s.db.ExecContext(WithTenant(ctx, tenantID), `UPDATE plans SET seats_agreed = ?, seats_agreed_at = ? WHERE tenant_id = ?`,
-		seats, at.UnixMilli(), tenantID); err != nil {
-		return fmt.Errorf("store the seats agreed to: %w", err)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -175,12 +176,62 @@ func TestUnsettledLeavings(t *testing.T) {
 		t.Fatal(err)
 	}
 	due(over, due(now+60, second.ID)[0].UserID)
-	// One of the first version, which did not say who asked.
-	if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET value = '205' WHERE tenant_id = ? AND key LIKE 'leaving.%'`, tm.tenant); err != nil {
+	// One of the first version, which did not say who asked, nor in its key when it began.
+	if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET key = ?, value = '205' WHERE tenant_id = ? AND key LIKE 'leaving.%'`, fmt.Sprintf("leaving.%d.X", second.ID), tm.tenant); err != nil {
 		t.Fatal(err)
 	}
-	if l := due(205, second.ID)[0]; l.By != 0 || l.Own() || !l.Overdue(205) || l.Reported().Overdue(1<<40) {
+	if l := due(205, second.ID)[0]; l.By != 0 || l.Own() || l.Item().ReportAt != 205 || !l.Hangs(205) {
 		t.Errorf("read back as %+v", l)
+	}
+}
+
+// When it began and when it is reported again are kept however often the service is asked, also
+// for a mark of the version before, which forgot both once it was reported.
+func TestHangingLeavings(t *testing.T) {
+	const now, after = 1000, int64(LeavingAlertAfter / time.Second)
+	for _, old := range []bool{false, true} {
+		tm, second, _, _ := leavingTeam(t)
+		s, ctx := tm.s, t.Context()
+		l, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if old {
+			if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET key = ?, value = ? WHERE key = ?`,
+				fmt.Sprintf("leaving.%d.X", second.ID), Leaving{askAt: now + after, By: tm.owner.ID}.value(), l.key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		one := func(at int64) Leaving {
+			t.Helper()
+			ls, err := s.HangingLeavings(ctx, at)
+			if err != nil || len(ls) != 1 {
+				t.Fatalf("old %v: hanging at %d = %+v, %v", old, at, ls, err)
+			}
+			return ls[0]
+		}
+		if ls, err := s.HangingLeavings(ctx, now+after-1); err != nil || len(ls) != 0 {
+			t.Errorf("old %v: hanging too early: %+v, %v", old, ls, err)
+		}
+		if l = one(now + after); l.Item().ReportAt != now+after {
+			t.Errorf("old %v: not to be reported: %+v", old, l)
+		}
+		if err := s.ReportLeavingAt(ctx, l, now+3*after); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AskLeavingAt(ctx, one(now+after), now+5*after); err != nil {
+			t.Fatal(err)
+		}
+		l = one(now + after)
+		if l.Item().ReportAt != now+3*after || l.Item().Since != now || l.By != tm.owner.ID {
+			t.Errorf("old %v: read back as %+v", old, l)
+		}
+		if err := s.StopLeaving(ctx, l); err != nil {
+			t.Fatal(err)
+		}
+		if ls, err := s.HangingLeavings(ctx, now+9*after); err != nil || len(ls) != 0 {
+			t.Errorf("old %v: still hanging: %+v, %v", old, ls, err)
+		}
 	}
 }
 
@@ -368,26 +419,67 @@ func TestAcceptInvitationWhileAnOwnerLeaves(t *testing.T) {
 	}
 }
 
-// The sign-in service deletes an owner while the only other one is leaving: that one may yet
-// stay, so nobody else is made an owner until they have gone.
-func TestNextOwnerWaitsForTheOneLeaving(t *testing.T) {
-	tm, second, admin, member := leavingTeam(t)
-	s, ctx := tm.s, t.Context()
-	if _, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, 200); err != nil {
-		t.Fatal(err)
+// The sign-in service deletes an owner while the only other one is leaving. That one decides
+// nothing about its people until it is settled, so the team gets another at once (MAI-429).
+func TestNextOwnerWhileTheOtherIsLeaving(t *testing.T) {
+	// deleted is a team whose second owner is leaving, and who else, when the first is deleted.
+	deleted := func(t *testing.T, alsoLeaving func(admin, member User) []User) (tm team, second, admin, member User, l Leaving) {
+		t.Helper()
+		tm, second, admin, member = leavingTeam(t)
+		l, err := tm.s.StartRemoval(t.Context(), tm.tenant, tm.owner.ID, second.ID, 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range alsoLeaving(admin, member) {
+			if _, err := tm.s.StartRemoval(t.Context(), tm.tenant, tm.owner.ID, u.ID, 200); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tm.s.ForgetIdentity(t.Context(), "workos", "user_owner", 201); err != nil {
+			t.Fatal(err)
+		}
+		return tm, second, admin, member, l
 	}
-	if _, err := s.ForgetIdentity(ctx, "workos", "user_owner", 201); err != nil {
-		t.Fatal(err)
+	check := func(t *testing.T, tm team, when string, want map[int64]string) {
+		t.Helper()
+		if got := tm.roles(t); !maps.Equal(got, want) {
+			t.Errorf("%s: roles = %v, want %v", when, got, want)
+		}
 	}
-	if got, want := tm.roles(t), (map[int64]string{second.ID: RoleOwner, admin.ID: RoleAdmin, member.ID: RoleMember}); !maps.Equal(got, want) {
-		t.Errorf("while the other owner is leaving: roles = %v, want %v", got, want)
-	}
-	if _, err := s.RemoveMember(ctx, "workos", "user_second", 202); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := tm.roles(t), (map[int64]string{admin.ID: RoleOwner, member.ID: RoleMember}); !maps.Equal(got, want) {
-		t.Errorf("once they have gone: roles = %v, want %v", got, want)
-	}
+	nobody := func(_, _ User) []User { return nil }
+	t.Run("they go", func(t *testing.T) {
+		tm, second, admin, member, _ := deleted(t, nobody)
+		check(t, tm, "while the other owner is leaving", map[int64]string{second.ID: RoleOwner, admin.ID: RoleOwner, member.ID: RoleMember})
+		if err := tm.s.SetRole(t.Context(), tm.tenant, admin.ID, member.ID, RoleAdmin, 202); err != nil {
+			t.Errorf("the next owner manages the team: %v", err)
+		}
+		if _, err := tm.s.RemoveMember(t.Context(), "workos", "user_second", 203); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tm, "once they have gone", map[int64]string{admin.ID: RoleOwner, member.ID: RoleAdmin})
+	})
+	t.Run("they stay", func(t *testing.T) {
+		tm, second, admin, member, l := deleted(t, nobody)
+		if err := tm.s.StopLeaving(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tm, "they stay", map[int64]string{second.ID: RoleOwner, admin.ID: RoleOwner, member.ID: RoleMember})
+		if err := tm.s.SetRole(t.Context(), tm.tenant, second.ID, admin.ID, RoleAdmin, 202); err != nil {
+			t.Errorf("the owner who stays gives the other their role back: %v", err)
+		}
+	})
+	t.Run("the admin is leaving too", func(t *testing.T) {
+		tm, second, admin, member, _ := deleted(t, func(admin, _ User) []User { return []User{admin} })
+		check(t, tm, "a member stays", map[int64]string{second.ID: RoleOwner, admin.ID: RoleAdmin, member.ID: RoleOwner})
+	})
+	t.Run("everyone is leaving", func(t *testing.T) {
+		tm, second, admin, member, _ := deleted(t, func(admin, member User) []User { return []User{admin, member} })
+		check(t, tm, "an owner is among them", map[int64]string{second.ID: RoleOwner, admin.ID: RoleAdmin, member.ID: RoleMember})
+		if _, err := tm.s.RemoveMember(t.Context(), "workos", "user_second", 202); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tm, "the owner has gone", map[int64]string{admin.ID: RoleOwner, member.ID: RoleMember})
+	})
 }
 
 // While a team has a mark that cannot be read, someone is leaving and it is not known who, so

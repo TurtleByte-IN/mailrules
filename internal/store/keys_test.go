@@ -316,14 +316,14 @@ func TestReplaceUnopenableTenantKeys(t *testing.T) {
 		t.Fatalf("with the right key: dropped %d, %v", n, err)
 	}
 	s := w.s.WithKeys(crypto.MasterKey(bytes.Repeat([]byte{8}, 32)))
-	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "again", NoLimit); !errors.Is(err, crypto.ErrDecrypt) {
+	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "again", nil, 0); !errors.Is(err, crypto.ErrDecrypt) {
 		t.Fatalf("before replacing: %v, want ErrDecrypt", err)
 	}
 	n, err := s.ReplaceUnopenableTenantKeys(ctx)
 	if err != nil || n != 4 { // admin, solo, team, other
 		t.Fatalf("dropped %d, %v; want 4", n, err)
 	}
-	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "again", NoLimit); err != nil {
+	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "again", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if pw, err := s.AccountSecret(ctx, w.soloBox); err != nil || pw != "again" {

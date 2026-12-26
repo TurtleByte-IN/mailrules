@@ -380,7 +380,9 @@ type Limits struct {
 	// private ones included. A mailbox over it is refused on every path that adds one: the
 	// add-mailbox wizard (409 mailbox_limit) and Host.AddMailbox (ErrMailboxLimit). The
 	// mailboxes it has already are left alone when the number goes down, but the tenant
-	// cannot move to a plan that allows fewer than it has (409 downgrade_refused).
+	// cannot move to a plan that allows fewer than it has (409 downgrade_refused). A smaller plan
+	// an Owner asked for counts from then on, and a freed seat gives no mailboxes any more, before the
+	// billing service has reported either; one that a cancelled or past-due subscription keeps for now still does.
 	Mailboxes int
 	// AIEmails is how many emails a month (a calendar month in UTC) a model may decide for
 	// the tenant on keys the operator holds (MAILRULES_MODE=cloud, the tenant has no key of
@@ -492,14 +494,17 @@ type Billing struct {
 	// Record, or has ended) and that has no more mailboxes than plan allows. The daemon learns
 	// of a payment only from Host.SetPlan, and several checkouts can be asked for before that
 	// (a second tab, a reload, another owner): the module makes sure that only one of them can
-	// be paid, and returns ErrPaymentPending when the tenant has paid, or is paying, already.
+	// be paid, and returns ErrPaymentPending when the tenant has paid, or is paying, already. It
+	// returns ErrEmailRefused when the billing service does not take c.Email.
 	Checkout func(ctx context.Context, c CheckoutRequest) (json.RawMessage, error)
 	// ChangePlan moves a tenant that subscribed (its plan has a Record) to c.Plan and
 	// c.Interval, with c.Seats seats of a plan sold by the seat, at once, at the billing
 	// service: an upgrade charged for what is left of the period, a downgrade credited on
 	// the next bill. The daemon refuses a move to a plan that allows fewer mailboxes, or
 	// fewer seats, than the tenant has before it calls this. The new plan is what the module
-	// then reports with Host.SetPlan; ChangePlan's success alone changes nothing.
+	// then reports with Host.SetPlan; ChangePlan's success alone changes nothing, but that from the
+	// moment it is asked no mailbox starts past what the new plan allows (MAI-407). A clear refusal,
+	// one of the errors below but not any other, ends that at once.
 	//
 	// For a plan sold by the seat the daemon also calls it on its own, for the seats alone
 	// (MAI-247), with c.SeatsOnly set: SeatsAdded before it keeps any invitation, for the seats
@@ -522,12 +527,13 @@ type Billing struct {
 	//
 	// A change the billing service refuses for as long as the subscription stands as it does
 	// is ErrCancellationScheduled, ErrPauseScheduled, ErrPaused or ErrPaymentDue, wrapped or
-	// not; one whose payment is refused is ErrPaymentDeclined or ErrChargeLimit. A cancellation, a
-	// payment due or a payment declined is told to the Owner as the reason. A freed seat
+	// not; one whose payment is refused is ErrPaymentDeclined, ErrNoPaymentMethod or ErrChargeLimit.
+	// A cancellation, a payment due or declined, a missing payment method and too many charges are
+	// told to the Owner as the reason. A freed seat
 	// waits until the module reports the subscription active (Host.SetPlan), and is asked about
 	// again before that in case the report was lost: once the paid period is over, and with
-	// ErrPaused or ErrPaymentDue about once a day. So is a seat missing after ErrPaymentDeclined or
-	// ErrChargeLimit, so that a card is not tried over and over. ErrRenewing is asked again after
+	// ErrPaused or ErrPaymentDue about once a day. So is a seat missing after ErrPaymentDeclined,
+	// ErrNoPaymentMethod or ErrChargeLimit, so that a card is not tried over and over. ErrRenewing is asked again after
 	// half an hour. The module should answer such a repeat from what the subscription is, without
 	// having the billing service refuse it again. Any other error is a failure that may pass.
 	//
@@ -576,6 +582,12 @@ type Billing struct {
 	//
 	// When the person comes back (PlanEnd.CameBack) End undoes what it did for later.
 	End func(ctx context.Context, e PlanEnd) (PlanEndAnswer, error)
+	// Subscription names the subscription that a Plan.Record is of: the same for every record of
+	// one subscription, whatever else changes in it, and another for each other subscription of
+	// the tenant's. The daemon never shows or stores it. An answer to ChangePlan can come when the tenant's plan is
+	// another subscription's already, and then says nothing of the plan: that is told by this
+	// (MAI-413). It reads the record and calls nobody, and is empty for a record that names none.
+	Subscription func(record string) string
 	// Script is the path of the module's Public GET route that serves the checkout script.
 	// Plan and billing loads it (same origin) and calls what it defines:
 	// window.mailrulesCheckout.open(checkout, done), where checkout is what Checkout
@@ -752,7 +764,8 @@ type PlanChange struct {
 	// Owner may have changed them since (MAI-386). Empty for a change an Owner asked for.
 	SeatsOnly SeatChange
 	// Kept, with SeatsFreed only, is what the Owner chose after the seat was freed, where the
-	// answer was lost or the daemon stopped before it had one (MAI-408): a subscription that has
+	// answer was lost or the daemon stopped before it had one (MAI-408), and the seats it kept where
+	// the other interval does not sell them (ErrSeatsNotSold, MAI-425): a subscription that has
 	// one of these numbers of seats, billed at its interval, is the Owner's choice made. It is
 	// left as it is, with no error, whatever else would refuse the change. A choice made for another
 	// subscription than Record's says nothing of this one: the module tells by SeatChoice.Record.
@@ -797,8 +810,11 @@ var (
 	// no longer on a plan sold by the seat: an Owner switched, and it is not reported yet.
 	ErrNotSoldBySeat = errors.New("the subscription is not on a plan sold by the seat")
 	// ErrPaymentDeclined is Billing.ChangePlan refusing a change that is charged at once because
-	// the payment for it was refused, or there is no payment method to charge. Nothing changed.
+	// the payment for it was refused. Nothing changed.
 	ErrPaymentDeclined = errors.New("the payment for the change was declined")
+	// ErrNoPaymentMethod is Billing.ChangePlan refusing a change that is charged at once because the
+	// subscription has no payment method to charge. No payment was tried and nothing changed.
+	ErrNoPaymentMethod = errors.New("the subscription has no payment method: no change that is charged at once")
 	// ErrChargeLimit is Billing.ChangePlan refusing a change that is charged at once because the
 	// subscription was charged too often lately. Nothing changed.
 	ErrChargeLimit = errors.New("the subscription was charged too often lately: no change that is charged at once for now")
@@ -1519,6 +1535,11 @@ var (
 	// ErrTenantMismatch is what Host.SignIn returns for a returning person who arrived
 	// under a different organisation than the one they signed up with. Nothing changed.
 	ErrTenantMismatch = store.ErrTenantMismatch
+	// ErrStillLeaving is what Host.SignIn returns instead of ErrTenantMismatch for a person
+	// who is being removed from their team, or is deleting their account, while the daemon
+	// does not know yet whether the sign-in service has let go of them. Trying again in a few
+	// minutes is the answer: SignInUnavailable says so. Nothing changed.
+	ErrStillLeaving = store.ErrStillLeaving
 	// ErrEmailInUse is what Host.SignIn returns when another user of the daemon already
 	// has the email. Nothing changed.
 	ErrEmailInUse = store.ErrEmailInUse
@@ -1538,7 +1559,8 @@ const ForgetDays = store.ForgetDays
 
 // The codes Host.SignInFailed sends the browser back to the sign-in screen with.
 const (
-	// SignInUnavailable: the sign-in service could not be reached.
+	// SignInUnavailable: the sign-in service could not be reached, or Host.SignIn returned
+	// ErrStillLeaving.
 	SignInUnavailable = "unavailable"
 	// SignInRefused: the service refused the sign-in (a bad or expired code, a state
 	// mismatch).
@@ -1609,9 +1631,10 @@ type Host interface {
 	// (Provider, Subject), or makes one in that tenant who has no password, sets the user's
 	// email to id.Email, and starts the browser's session as a password sign-in does. The
 	// person who makes a tenant is its owner; one who joins a tenant that exists gets the
-	// role of the invitation waiting for their email (Team), or joins as a member. It
-	// fails, changing nothing, with ErrTenantMismatch, ErrEmailInUse, ErrSeatLimit or
-	// ErrRemovedMember (answer those with SignInFailed and the matching code), or with an
+	// role of the invitation waiting for their email (Team), or joins as a member; when
+	// nobody is left in it who is an owner, one of its members is made one. It
+	// fails, changing nothing, with ErrTenantMismatch, ErrStillLeaving, ErrEmailInUse,
+	// ErrSeatLimit or ErrRemovedMember (answer those with SignInFailed and the matching code), or with an
 	// error of the database. Whoever signed in, it takes the visitor's source out of the
 	// browser, and when it made a user it tells the modules that ask (Module.SignedUp), which
 	// is the exact word on whether this sign-in made the user or the tenant.
@@ -1754,12 +1777,16 @@ var (
 	ErrBadPlan = store.ErrBadPlan
 	// ErrPlanEnded is what Host.AddMailbox and Host.ReconnectMailbox return while the
 	// signed-in user's tenant's plan has ended: nothing is connected until a plan is bought.
-	// Its text is the sentence to show. Nothing changed.
+	// The text of the error returned, which matches it, is the sentence to show the signed-in user.
+	// Nothing changed.
 	ErrPlanEnded error = planEnded{}
 	// ErrPaymentPending is what Billing.Checkout returns (or wraps) for a tenant that has
 	// paid for a subscription the daemon has not been told of yet, or whose payment is being
 	// processed: a second checkout would be a second subscription. The person is told to wait.
 	ErrPaymentPending = errors.New("a payment for this tenant is already made or being processed")
+	// ErrEmailRefused is what Billing.Checkout returns (or wraps) when the billing service sells
+	// nothing to the buyer's email address: trying again does not help. Nothing was sold.
+	ErrEmailRefused = errors.New("the billing service does not accept the buyer's email address")
 	// ErrNoInvitation is what Host.AcceptInvitation and AcceptInvitationSent return for an
 	// address the tenant has no such invitation for: used, revoked, expired, or never sent.
 	ErrNoInvitation = errors.New("no such invitation")

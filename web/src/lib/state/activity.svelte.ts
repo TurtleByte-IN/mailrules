@@ -59,13 +59,24 @@ function params(cursor?: string | null): activityApi.ActivityQuery {
 
 let asked = 0;
 
-/** The first page for the filters in force; a slower earlier answer never replaces a later one. */
-export async function load() {
+/** The first page for the filters in force. */
+export const load = () => read(0);
+
+/** The feed as far down as it was read, again. */
+export const reload = () => read(activity.list.length);
+
+/** Reads the feed from the top, down to `atLeast` rows; a slower earlier answer never replaces a later one. */
+async function read(atLeast: number) {
   const mine = ++asked;
   try {
-    const page = await activityApi.list(params());
+    let page = await activityApi.list(params());
+    const items = page.items;
+    while (mine === asked && page.next_cursor && items.length < atLeast) {
+      page = await activityApi.list(params(page.next_cursor));
+      items.push(...page.items);
+    }
     if (mine !== asked) return;
-    activity.list = page.items;
+    activity.list = items;
     activity.next = page.next_cursor;
     activity.loaded = true;
     activity.error = '';

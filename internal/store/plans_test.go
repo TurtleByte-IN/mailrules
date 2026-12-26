@@ -291,7 +291,7 @@ func TestSeatsAgreedAndReports(t *testing.T) {
 			if _, _, err := s.SetPlan(ctx, id, team, 10); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.SetSeatsAgreed(ctx, id, 8, agreedAt); err != nil {
+			if _, err := s.SetSeatsAgreed(ctx, id, anyRecord, 8, agreedAt); err != nil {
 				t.Fatal(err)
 			}
 			team.Seats, team.AtMilli = c.seats, c.at
@@ -321,7 +321,7 @@ func TestSeatsAgreedAreTheSubscriptions(t *testing.T) {
 		if _, _, err := s.SetPlan(ctx, id, Plan{Plan: PlanTeam, Status: StatusCancelsAtPeriodEnd, PeriodEnd: 100, Record: "a", Seats: 3}, 10); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetSeatsAgreed(ctx, id, 5, time.Unix(99, 0)); err != nil {
+		if _, err := s.SetSeatsAgreed(ctx, id, anyRecord, 5, time.Unix(99, 0)); err != nil {
 			t.Fatal(err)
 		}
 		agreed := func(when string) {
@@ -336,6 +336,46 @@ func TestSeatsAgreedAreTheSubscriptions(t *testing.T) {
 		}
 		agreed("once that is stored")
 	}
+}
+
+// A check that only says what an Owner chose has nothing to do until its time; one that a seat being
+// bought joins is due when that is, should the daemon stop half-way, and keeps what was chosen.
+func TestSeatBuyingAfterAChoice(t *testing.T) {
+	s, _ := open(t)
+	ctx := t.Context()
+	id, err := s.CreateTenant(ctx, "workos", "org", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SetPlan(ctx, id, Plan{Plan: PlanTeam, Status: StatusActive, Record: "a", Seats: 3}, 10); err != nil {
+		t.Fatal(err)
+	}
+	chosen := SeatsChosen{Record: "a", Interval: IntervalMonth, Seats: 5}
+	due := func(at int64, want, freed int) {
+		t.Helper()
+		got, err := s.WaitingSeatChecks(ctx, at, 10)
+		if err != nil || len(got) != want {
+			t.Fatalf("due at %d: %+v, %v; want %d", at, got, err, want)
+		}
+		if want == 1 && (got[0].Freed != freed || !slices.Equal(got[0].Kept, []SeatsChosen{chosen})) {
+			t.Errorf("due at %d: %+v; want %d freed and the seats chosen", at, got[0], freed)
+		}
+	}
+	if err := s.ChooseSeats(ctx, id, 20, 90_000, chosen); err != nil {
+		t.Fatal(err)
+	}
+	due(89_999, 0, 0)
+	due(90_000, 1, 0)
+	if err := s.SeatBuying(ctx, id, 30, 630); err != nil {
+		t.Fatal(err)
+	}
+	due(629, 0, 0)
+	due(630, 1, 1)
+	if err := s.ChooseSeats(ctx, id, 40, 50, SeatsChosen{Record: "a", Interval: IntervalMonth, Seats: 6}); err != nil {
+		t.Fatal(err)
+	}
+	due(629, 0, 0)
+	due(630, 1, 1)
 }
 
 // A seat bought for an invitation settles only its own part of a seat check.
@@ -379,3 +419,6 @@ func TestSeatBoughtLeavesTheRest(t *testing.T) {
 		})
 	}
 }
+
+// anyRecord takes an answer for the plan's, whatever its record.
+func anyRecord(string) bool { return true }

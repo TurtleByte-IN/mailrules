@@ -2,9 +2,10 @@
   import type { Interval, PlanInfo, PlanTerms } from '../lib/api/plan';
   import * as planApi from '../lib/api/plan';
   import { openCheckout } from '../lib/checkout';
+  import CompanySignInStops from '../lib/components/CompanySignInStops.svelte';
   import ConfirmBox from '../lib/components/ConfirmBox.svelte';
   import PlanMeters from '../lib/components/PlanMeters.svelte';
-  import { fullDay } from '../lib/format';
+  import { day, fullDay } from '../lib/format';
   import { auth } from '../lib/state/auth.svelte';
   import { limits, load as loadLimits } from '../lib/state/limits.svelte';
   import { load, plan, waitFor } from '../lib/state/plan.svelte';
@@ -174,6 +175,7 @@
               </p>
             {/if}
           {:else}
+            <CompanySignInStops {info} />
             <p class="text-[13px] text-secondary">
               Your team signs in through your company's identity provider (SAML or OIDC). {cs.included_seats !== null ? `Included from ${cs.included_seats} seats, or add it now for ${price}.` : `Add it for ${price}.`}
             </p>
@@ -208,9 +210,17 @@
         <!-- Seats agreed to and not reported yet may come with another interval than the one reported: only the daemon can tell. -->
         {@const current = samePlan && (seats === null || (seats === info.seats_agreed && seats === info.seats))}
         {@const ends = current ? '' : endsCompanySignIn(info, p, seats)}
+        <!-- The trial runs on Personal's terms. -->
+        {@const onTrial = info.plan === 'trial' && p.id === 'personal'}
         <article aria-label={p.name} class="flex flex-col gap-2.5 rounded-md bg-surface p-[18px] {samePlan ? 'border-2 border-ink' : 'border border-line-card'}">
-          <h2 class="text-[15px]">{p.name}</h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-[15px]">{p.name}</h2>
+            {#if onTrial}<span class="chip chip-neutral">Your trial</span>{/if}
+          </div>
           <div class="text-[22px] font-semibold">{p.prices[interval] ?? ''}</div>
+          {#if onTrial}
+            <p class="text-[13px] text-secondary">Your free trial has these limits. Choose Personal to keep them after {day(info.trial_ends_at)}.</p>
+          {/if}
           {#if p.per_seat}
             <div class="-mt-2 text-[12.5px] text-muted">Per seat{p.min_seats ? `, from ${p.min_seats} to ${p.max_seats} seats` : ''}</div>
           {/if}

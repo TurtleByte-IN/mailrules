@@ -100,7 +100,7 @@ func TestRemovedMailboxesQueued(t *testing.T) {
 	if _, err := s.SignInIdentity(ctx, identity("user_solo", "solo@example.com", "org_solo"), fNow+1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "refresh-new", NoLimit); err != nil {
+	if err := s.SetAccountSecretWithin(ctx, w.soloBox, "refresh-new", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DeleteAccount(ctx, w.soloBox, fNow+2); err != nil {

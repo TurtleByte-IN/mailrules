@@ -252,7 +252,7 @@ func TestKeyringKeyServiceUnreachable(t *testing.T) {
 	if !errors.Is(err, crypto.ErrKeyUnavailable) || errors.Is(err, crypto.ErrDecrypt) {
 		t.Fatalf("after its time: %v, want ErrKeyUnavailable", err)
 	}
-	if err := ks.SetAccountSecretWithin(ctx, acct, "new", NoLimit); !errors.Is(err, crypto.ErrKeyUnavailable) {
+	if err := ks.SetAccountSecretWithin(ctx, acct, "new", nil, 0); !errors.Is(err, crypto.ErrKeyUnavailable) {
 		t.Fatalf("sealing: %v, want ErrKeyUnavailable", err)
 	}
 	if _, err := ks.ReplaceUnopenableTenantKeys(ctx); !errors.Is(err, crypto.ErrKeyUnavailable) {

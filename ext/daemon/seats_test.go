@@ -43,7 +43,8 @@ func TestSeatWorker(t *testing.T) {
 	var asked []int
 	refuse := 1
 	billing := &ext.Billing{
-		Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+		Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+		Subscription: func(record string) string { return record },
 		ChangePlan: func(_ context.Context, c ext.PlanChange) (int, error) {
 			if c.TenantID != tenant || c.Record != "sub_t" || c.Plan != store.PlanTeam || c.Interval != store.IntervalMonth {
 				t.Errorf("change = %+v", c)
@@ -151,7 +152,8 @@ func TestSeatWorkerWaitsOutARefusal(t *testing.T) {
 			report(plan)
 			asked, refusal := 0, c.refusal
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(context.Context, ext.PlanChange) (int, error) {
 					asked++
 					return 3, refusal
@@ -229,7 +231,8 @@ func TestSeatWorkerOutlivesAMissedReport(t *testing.T) {
 			var asked []ext.PlanChange
 			answer := ext.ErrCancellationScheduled
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
 					return ch.Seats, answer
@@ -313,7 +316,8 @@ func TestSeatWorkerAfterATakeover(t *testing.T) {
 			}
 			var asked []ext.PlanChange
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}, store.PlanPro: {Name: "Pro"}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}, store.PlanPro: {Name: "Pro"}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked = append(asked, ch)
 					if ch.Record == "sub_a" {
@@ -410,7 +414,8 @@ func TestSeatWorkerAcrossAPause(t *testing.T) {
 			seats, asked := 5, 0
 			answer := ext.ErrPauseScheduled
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					asked++
 					if answer == nil {
@@ -528,6 +533,40 @@ func TestSeatWorkerStuckOnOneTeam(t *testing.T) {
 	<-ended
 }
 
+// A check that ends while a look begins is not started again (MAI-454).
+func TestSeatWorkerStartsAnEndedCheckOnce(t *testing.T) {
+	ctx := t.Context()
+	st, _ := storetest.New(t)
+	seatTeams(t, st, 1, false)
+	waiting, err := st.WaitingSeatChecks(ctx, 1, 1)
+	if err != nil || len(waiting) != 1 {
+		t.Fatalf("waiting = %v, %v", waiting, err)
+	}
+	c := waiting[0]
+	var started atomic.Int32
+	w := &seatWorker{store: st, lower: func(context.Context, int64, time.Time, func(store.SeatCheck, error) error) error {
+		started.Add(1)
+		return nil
+	}}
+	// The check runs, and the look waits for the lock that its end takes.
+	w.busy = map[int64]bool{c.TenantID: true}
+	w.mu.Lock()
+	looked := make(chan error, 1)
+	go func() { looked <- w.once(ctx) }()
+	time.Sleep(200 * time.Millisecond)
+	if err := st.SeatCheckDone(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	delete(w.busy, c.TenantID)
+	w.mu.Unlock()
+	if err := <-looked; err != nil {
+		t.Fatal(err)
+	}
+	if n := started.Load(); n != 0 {
+		t.Errorf("the ended check was started %d times more", n)
+	}
+}
+
 // doneOnce settles the tenant's check as handled.
 func doneOnce(ctx context.Context, st *store.Store, tenant int64, settle func(store.SeatCheck, error) error) error {
 	c, err := st.SeatCheck(ctx, tenant)
@@ -576,7 +615,8 @@ func TestSeatWorkerManyTeams(t *testing.T) {
 			seatTeams(t, st, c.teams, c.cover)
 			var calls atomic.Int32
 			billing := &ext.Billing{
-				Plans: map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Plans:        map[string]ext.PlanTerms{store.PlanTeam: {Name: "Team", PerSeat: true, MinSeats: 2}},
+				Subscription: func(record string) string { return record },
 				ChangePlan: func(_ context.Context, ch ext.PlanChange) (int, error) {
 					calls.Add(1)
 					if ch.SeatsOnly == ext.SeatsFreed && c.cover {

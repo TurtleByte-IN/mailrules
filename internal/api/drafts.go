@@ -43,7 +43,7 @@ func (s *server) draftProblem(w http.ResponseWriter, r *http.Request, path strin
 		if err != nil {
 			internalError(w, r, err)
 		} else {
-			s.planRequired(w, "draft_replies")
+			s.planRequired(w, r, "draft_replies")
 		}
 		return false
 	}

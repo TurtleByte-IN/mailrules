@@ -130,7 +130,7 @@ func (h host) AddMailbox(ctx context.Context, m ext.NewMailbox) (int64, error) {
 	if !ok {
 		return 0, errNoUser
 	}
-	if err := h.s.planEnded(ctx, who.TenantID); err != nil {
+	if err := h.s.planEnded(ctx, who); err != nil {
 		return 0, err
 	}
 	preset, ok := presets.Get(m.Provider)
@@ -177,7 +177,7 @@ func (h host) AddMailbox(ctx context.Context, m ext.NewMailbox) (int64, error) {
 	if exists {
 		return 0, ext.ErrMailboxExists
 	}
-	max, err := h.s.mailboxRoomFor(ctx, who.TenantID)
+	err = h.s.mailboxRoomFor(ctx, who)
 	if errors.Is(err, ext.ErrMailboxLimit) {
 		return 0, err // its text is the sentence to show
 	}
@@ -198,7 +198,7 @@ func (h host) AddMailbox(ctx context.Context, m ext.NewMailbox) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("add mailbox: %w", err)
 	}
-	acct, err := h.s.saveAccount(ctx, who.ID, c, secret, max)
+	acct, err := h.s.saveAccount(ctx, who, c, secret)
 	if errors.Is(err, ext.ErrMailboxLimit) {
 		return 0, err // another mailbox took the last place meanwhile
 	}
@@ -216,7 +216,7 @@ func (h host) ReconnectMailbox(ctx context.Context, accountID int64, address, se
 	if !ok {
 		return errNoUser
 	}
-	if err := h.s.planEnded(ctx, who.TenantID); err != nil {
+	if err := h.s.planEnded(ctx, who); err != nil {
 		return err
 	}
 	a, err := h.s.store.Account(ctx, accountID)
@@ -235,7 +235,7 @@ func (h host) ReconnectMailbox(ctx context.Context, accountID int64, address, se
 	if secret == "" {
 		return errors.New("reconnect mailbox: a secret is needed")
 	}
-	places, err := h.s.placeFor(ctx, a)
+	err = h.s.placeFor(ctx, a)
 	if errors.Is(err, ext.ErrMailboxNoPlace) {
 		return err // its text is the sentence to show
 	}
@@ -254,7 +254,7 @@ func (h host) ReconnectMailbox(ctx context.Context, accountID int64, address, se
 	}
 	_ = mb.Close()
 	h.s.StopAccount(a.ID) // before the row changes, so the old supervisor cannot write over it
-	err = h.s.store.SetAccountSecretWithin(ctx, a.ID, secret, places)
+	err = h.s.setSecret(ctx, a.ID, secret)
 	if errors.Is(err, ext.ErrMailboxNoPlace) {
 		return err // a teammate took the last place meanwhile
 	}

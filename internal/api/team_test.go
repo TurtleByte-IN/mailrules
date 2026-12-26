@@ -53,6 +53,8 @@ func teamModules(ft *fakeTeam, fb *fakeBilling) []ext.Module {
 						h.SignInFailed(w, r, ext.SignInSeatsFull)
 					case errors.Is(err, ext.ErrRemovedMember):
 						h.SignInFailed(w, r, ext.SignInRemoved)
+					case errors.Is(err, ext.ErrStillLeaving):
+						h.SignInFailed(w, r, ext.SignInUnavailable)
 					case errors.Is(err, ext.ErrTenantMismatch):
 						h.SignInFailed(w, r, ext.SignInTenantMismatch)
 					case err != nil:
@@ -403,6 +405,18 @@ func TestSeatsAboveTheMost(t *testing.T) {
 	}
 }
 
+// seatsStay settles the seats freed as an Owner does who chooses to keep them, with their mailboxes.
+func (w teamWorld) seatsStay(t *testing.T) {
+	t.Helper()
+	c, err := w.owner.st.SeatCheck(t.Context(), w.tenant)
+	if err == nil {
+		err = w.owner.st.SettleSeatCheck(t.Context(), c)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Refusing a smaller plan, the Owner is told what they can do about mailboxes that are not
 // theirs, while the plan runs and once it has ended.
 func TestDowngradeNamesWhoCanRemove(t *testing.T) {
@@ -413,6 +427,7 @@ func TestDowngradeNamesWhoCanRemove(t *testing.T) {
 		return "/api/accounts/" + strconv.FormatInt(id(a["id"]), 10)
 	}
 	o.call(http.MethodDelete, "/api/members/"+strconv.FormatInt(w.ids["admin"], 10), "", http.StatusNoContent)
+	w.seatsStay(t)
 	mine := []string{add(o, "o1"), add(o, "o2"), add(o, "o3"), add(o, "o4"), add(o, "o5")}
 	const two = `{"plan":"team","interval":"month","seats":2}`
 	refused := func(path, start, end string) {
@@ -453,6 +468,7 @@ func TestReturningMemberFindsNoPlace(t *testing.T) {
 	if r := o.browser().do(http.MethodPost, teamForget+"?sub=user_m", ""); r.status != http.StatusNoContent {
 		t.Fatalf("forget = %d %s", r.status, r.raw)
 	}
+	w.seatsStay(t)
 	var mine []string
 	for i := range 6 {
 		mine = append(mine, add(o, fmt.Sprint("o", i)))
@@ -495,6 +511,7 @@ func TestTwoReturnAtOnceToOnePlace(t *testing.T) {
 			t.Fatalf("forget = %d %s", r.status, r.raw)
 		}
 	}
+	w.seatsStay(t)
 	for i := range 5 {
 		add(o, fmt.Sprint("o", i))
 	}
@@ -859,5 +876,78 @@ func TestEndedTeamMovesToSmallerPlan(t *testing.T) {
 	}
 	if p := o.call(http.MethodGet, "/api/plan", "", http.StatusOK); p["plan"] != "ended" || p["seats_used"] != float64(1) {
 		t.Errorf("plan before the purchase is reported = %v", p)
+	}
+}
+
+// Who can still join a team whose plan ended, and so put its deletion off by having to be warned
+// first (MAI-453): nobody while somebody is in it, since an ended plan has one seat, no invitation
+// can be sent, and those sent before expired long before the second warning. A team everybody left
+// lets one in, and the next only once that one deleted their sign-in too.
+func TestEndedTeamLetsNobodyJoinTheOthers(t *testing.T) {
+	const day = 24 * 60 * 60
+	w := newTeamWorld(t)
+	e, st, ctx := w.owner.browser(), w.owner.st, t.Context()
+	w.owner.call(http.MethodPost, "/api/invitations", `{"email":"invited@team.test","role":"member"}`, http.StatusCreated)
+	end := e.ck.t.Unix()
+	if _, _, err := st.SetPlan(ctx, w.tenant, store.Plan{Plan: store.PlanEnded, Record: "sub_t"}, end); err != nil {
+		t.Fatal(err)
+	}
+	warn := func(at int64) {
+		t.Helper()
+		e.ck.t = time.Unix(at, 0)
+		to, _, err := st.PlanReaders(ctx, w.tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range to {
+			if err := st.PlanWarned(ctx, w.tenant, end, 3, r.ID, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// warned checks whether everyone in the team was warned, so that the deletion waits for nobody.
+	warned := func(want bool, when string) {
+		t.Helper()
+		to, _, err := st.PlanReaders(ctx, w.tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		had, err := st.PlanNotices(ctx, w.tenant, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if all := !slices.ContainsFunc(to, func(r store.PlanReader) bool { return had[r.ID].Warning < 3 }); all != want {
+			t.Errorf("%s: everyone was warned: %v, want %v", when, all, want)
+		}
+	}
+	forget := func(sub string) {
+		t.Helper()
+		if r := e.do(http.MethodPost, teamForget+"?sub="+sub, ""); r.status != http.StatusNoContent {
+			t.Fatalf("forget %s = %d %s", sub, r.status, r.raw)
+		}
+	}
+	refused := func(sub string) {
+		t.Helper()
+		if loc := e.browser().teamSignIn(sub, sub+"@team.test"); loc != "/?signin_error=seats_full" {
+			t.Errorf("%s joining the others was sent to %q, want seats_full", sub, loc)
+		}
+		warned(true, sub+" refused")
+	}
+
+	warn(end + 83*day)
+	refused("invited") // the invitation is over
+	refused("new")
+	forget("user_a")
+	forget("user_m")
+	refused("new") // one member is enough
+	forget("user_o")
+	for i, sub := range []string{"next1", "next2", "next3"} {
+		if loc := e.browser().teamSignIn(sub, sub+"@team.test"); loc != "/" {
+			t.Fatalf("%s joining an empty team was sent to %q", sub, loc)
+		}
+		warned(false, sub+" joined")
+		warn(end + int64(84+i)*day)
+		refused("new")
+		forget(sub)
 	}
 }

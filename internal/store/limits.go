@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// NoLimit is a limit that does not limit (CreateAccountWithin, and the limits a module sets).
+// NoLimit is a limit that does not limit (MailboxLimit, and the limits a module sets).
 const NoLimit = -1
 
 // ErrMailboxLimit is what CreateAccountWithin returns, as a *MailboxLimitError, when the
@@ -16,9 +16,13 @@ const NoLimit = -1
 var ErrMailboxLimit = errors.New("the mailbox limit is reached")
 
 // MailboxLimitError is a mailbox refused because its tenant has Connected mailboxes and may
-// have Limit. Its text is the sentence the screen shows.
+// have Limit. Its text is the sentence the screen shows: what its reader can do about it, which
+// the store does not know (CreateAccountWithin sets the numbers alone).
 type MailboxLimitError struct {
 	Limit, Connected int
+	AskOwner         bool // the reader cannot change the plan: an Owner can
+	SeatGives        int  // the reader can buy one more seat, which brings this many mailboxes
+	MostSeats        bool // the reader's team has the most seats its plan sells
 }
 
 func (e *MailboxLimitError) Error() string {
@@ -28,7 +32,17 @@ func (e *MailboxLimitError) Error() string {
 	case 1:
 		return "Your plan allows 1 mailbox, and it is connected already. Remove it to connect another."
 	}
-	return fmt.Sprintf("Your plan allows %d mailboxes, and %d are connected already. Remove one to connect another.", e.Limit, e.Connected)
+	todo := "Remove one to connect another."
+	switch {
+	case e.AskOwner:
+		todo = "Ask an Owner of your team for more room, or remove a mailbox of your own first."
+	case e.SeatGives > 0:
+		todo = fmt.Sprintf("Add a seat on Plan and billing for %d more, or remove a mailbox first.", e.SeatGives)
+	case e.MostSeats:
+		// Only a build that sells plans sets it, so a self-hosted install never sends anyone there.
+		todo = "Remove one first, or write to support@mailrules.app for more."
+	}
+	return fmt.Sprintf("Your plan allows %d mailboxes, and %d are connected already. %s", e.Limit, e.Connected, todo)
 }
 
 // Is makes errors.Is(err, ErrMailboxLimit) true.
@@ -41,6 +55,7 @@ func (e *MailboxLimitError) Is(target error) bool { return target == ErrMailboxL
 type NoPlaceError struct {
 	Limit, Others int
 	Owner         bool // the person may change the plan and remove teammates
+	PaymentDue    bool // the plan cannot be changed until a payment is made
 }
 
 func (e *NoPlaceError) Error() string {
@@ -52,7 +67,10 @@ func (e *NoPlaceError) Error() string {
 		others = "other is"
 	}
 	todo := "Ask an Owner of your team for more room."
-	if e.Owner {
+	switch {
+	case e.Owner && e.PaymentDue:
+		todo = "Your last payment failed, so your plan can't be made larger yet. Update the payment method on Plan and billing, or remove a mailbox or a teammate first."
+	case e.Owner:
 		todo = "Choose a larger plan or more seats on Plan and billing, or remove a mailbox or a teammate first."
 	}
 	return fmt.Sprintf("This mailbox stays stopped: your plan allows %d %s, and %d %s connected. %s", e.Limit, mailboxes, e.Others, others, todo)
@@ -66,25 +84,31 @@ func (e *NoPlaceError) Is(target error) bool {
 	return target == ErrNoPlace || target == ErrMailboxLimit
 }
 
-// CreateAccountWithin is CreateAccount for a tenant that may have at most max mailboxes
-// (NoLimit: any number), counted as PlacedAccounts lists them. The count and the insert are
+// CreateAccountWithin is CreateAccount for a tenant that may have at most limit mailboxes at now,
+// counted as PlacedAccounts lists them. The limit, the count and the insert are
 // one write transaction, which holds the database's write lock (on Postgres, the tenant's)
-// from its start, so two mailboxes added at once cannot both take the last place. A tenant at
-// or over max gets a *MailboxLimitError and nothing is stored.
-func (s *Store) CreateAccountWithin(ctx context.Context, a Account, secret string, max int) (Account, error) {
+// from its start, so two mailboxes added at once cannot both take the last place, and none takes one
+// that a smaller plan, asked for or reported meanwhile, does not have (AskPlan). A tenant at
+// or over its limit gets a *MailboxLimitError and nothing is stored.
+func (s *Store) CreateAccountWithin(ctx context.Context, a Account, secret string, limit MailboxLimit, now int64) (Account, error) {
 	ctx = s.tenantFor(ctx, ofUser, a.UserID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, fmt.Errorf("create account: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
-	if max >= 0 {
+	if limit != nil {
+		var tenantID int64
 		var n int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM accounts WHERE tenant_id = (SELECT tenant_id FROM users WHERE id = ?) AND `+placedAccounts, a.UserID).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT tenant_id, (SELECT COUNT(*) FROM accounts WHERE tenant_id = u.tenant_id AND `+placedAccounts+`) FROM users u WHERE id = ?`,
+			a.UserID).Scan(&tenantID, &n); err != nil {
 			return Account{}, fmt.Errorf("create account: count mailboxes: %w", err)
 		}
-		if n >= max {
+		max, err := s.mailboxLimit(ctx, tx, tenantID, now, limit)
+		if err != nil {
+			return Account{}, fmt.Errorf("create account: %w", err)
+		}
+		if max >= 0 && n >= max {
 			return Account{}, &MailboxLimitError{Limit: max, Connected: n}
 		}
 	}

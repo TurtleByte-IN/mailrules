@@ -6,10 +6,11 @@
   import { readOnly } from '../lib/state/plan.svelte';
   import { clock, day } from '../lib/format';
   import { acceptCert, accounts, checkCert, edit, folderNames, load, loadPresets, reconnect, reconnectsByForm, reconnectsByGoogle, reconnectURL, remove, setPaused, statuses, test } from '../lib/state/accounts.svelte';
-  import { mailboxReturn } from '../lib/state/oneclick';
+  import { mailboxReturn, reason } from '../lib/state/oneclick';
   import { limits, load as loadLimits } from '../lib/state/limits.svelte';
   import { auth } from '../lib/state/auth.svelte';
   import { flash } from '../lib/state/toast.svelte';
+  import PlanText from '../lib/components/PlanText.svelte';
   import Toggle from '../lib/components/Toggle.svelte';
   import CertCheck from './accounts/CertCheck.svelte';
   import { editableServer, zohoRegions } from './accounts/connect.svelte';
@@ -23,7 +24,9 @@
   const reconnectAsked = Number(new URLSearchParams(router.querystring ?? '').get('reconnect')) || undefined;
   if (router.querystring) replace('/accounts');
   if (back.reconnected) flash((accounts.list.find((a) => a.id === back.reconnected)?.label ?? 'Your mailbox') + ' is connected again');
-  let returnError = $state(back.error);
+  let returnError = $state(back.needsLimits ? undefined : back.error);
+  const asked = back.needsLimits;
+  if (asked) loadLimits().then(() => (returnError = reason(asked)));
   /** A mailbox a one-click sign-in just connected: the wizard goes on at Rules for it. */
   let added = $state(back.added);
   /** A personal Google account came back from the Google Workspace sign-in: the wizard opens at Gmail's app-password guide. */
@@ -78,7 +81,7 @@
   const detail = (a: Account) =>
     a.status === 'live'
       ? a.capabilities.includes('IDLE') ? 'push (IDLE) connected' : 'checked once a minute'
-      : a.status === 'cert_changed' || a.status === 'reconnect_needed' ? '' : a.last_error || statuses[a.status].label.toLowerCase();
+      : a.status === 'cert_changed' || a.status === 'reconnect_needed' || a.plan_ended ? '' : a.last_error || statuses[a.status].label.toLowerCase();
 
   /**
    * A mailbox a module connected that needs reconnecting signs in through the module again: a one-click one at
@@ -208,14 +211,14 @@
 
   {#if returnError}
     <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded bg-trash-bg px-[18px] py-3 text-trash">
-      <span>{returnError}</span>
+      <span><PlanText text={returnError} /></span>
       <button type="button" class="btn" onclick={() => (returnError = undefined)}>Dismiss</button>
     </div>
   {/if}
 
   {#if full}
     <div role="status" class="flex flex-wrap items-center justify-between gap-2 rounded border border-warn-line bg-warn-bg px-[18px] py-3 text-warn">
-      <span>{full}{#if limits.value?.upgrade_url}{' '}<a href={limits.value.upgrade_url} class="font-semibold underline">Upgrade</a>{/if}</span>
+      <span><PlanText text={full} />{#if limits.value?.upgrade_url}{' '}<a href={limits.value.upgrade_url} class="font-semibold underline">Upgrade</a>{/if}</span>
       <button type="button" class="btn" onclick={() => (full = '')}>Dismiss</button>
     </div>
   {/if}
@@ -346,17 +349,17 @@
             </div>
             {#if a.status === 'auth_failed'}
               <div class="flex flex-[1_1_100%] flex-wrap items-center justify-between gap-2 rounded bg-trash-bg px-3 py-2 text-trash">
-                <span>Sign-in failed. Enter a new app password.</span>
+                <span>{a.plan_ended ? a.last_error : 'Sign-in failed. Enter a new app password.'}</span>
                 <button type="button" class="btn" aria-label="New app password for {a.label}" onclick={() => openEdit(a, 'password')}>New app password</button>
               </div>
             {/if}
             {#if a.status === 'reconnect_needed' && reconnectsByForm(a)}
               <div class="flex flex-[1_1_100%] flex-wrap items-center justify-between gap-2 rounded bg-trash-bg px-3 py-2 text-trash">
-                <span>{provider(a)} no longer accepts MailRules' sign-in. Sign in to {provider(a)} again to start sorting; the mailbox's rules, activity and undo history stay.</span>
+                <span>{#if a.plan_ended}{a.last_error}{:else}{provider(a)} no longer accepts MailRules' sign-in. Sign in to {provider(a)} again to start sorting; the mailbox's rules, activity and undo history stay.{/if}</span>
                 <button type="button" class="btn" aria-label="Sign in to {provider(a)} again for {a.label}" onclick={() => reconnectMailbox(a)}>Sign in again</button>
               </div>
             {:else if a.status === 'reconnect_needed'}
-              <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{provider(a)} no longer accepts MailRules' sign-in: access was revoked or has expired. Reconnect to sign in again.</p>
+              <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{#if a.plan_ended}{a.last_error}{:else}{provider(a)} no longer accepts MailRules' sign-in: access was revoked or has expired. Reconnect to sign in again.{/if}</p>
             {/if}
             {#if a.status === 'cert_changed'}
               {@const c = certs[a.id]}
@@ -372,9 +375,9 @@
               {/if}
             {/if}
           {:else if a.status === 'auth_failed'}
-            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">Sign-in failed. The person who added this mailbox needs to enter a new app password.</p>
+            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{a.plan_ended ? a.last_error : 'Sign-in failed. The person who added this mailbox needs to enter a new app password.'}</p>
           {:else if a.status === 'reconnect_needed'}
-            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{provider(a)} no longer accepts MailRules' sign-in. The person who added this mailbox needs to reconnect it.</p>
+            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{#if a.plan_ended}{a.last_error}{:else}{provider(a)} no longer accepts MailRules' sign-in. The person who added this mailbox needs to reconnect it.{/if}</p>
           {:else if a.status === 'cert_changed'}
             <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">The server's certificate changed. The person who added this mailbox needs to check and accept the new one.</p>
           {/if}
