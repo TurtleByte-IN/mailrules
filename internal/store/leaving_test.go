@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -175,12 +176,62 @@ func TestUnsettledLeavings(t *testing.T) {
 		t.Fatal(err)
 	}
 	due(over, due(now+60, second.ID)[0].UserID)
-	// One of the first version, which did not say who asked.
-	if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET value = '205' WHERE tenant_id = ? AND key LIKE 'leaving.%'`, tm.tenant); err != nil {
+	// One of the first version, which did not say who asked, nor in its key when it began.
+	if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET key = ?, value = '205' WHERE tenant_id = ? AND key LIKE 'leaving.%'`, fmt.Sprintf("leaving.%d.X", second.ID), tm.tenant); err != nil {
 		t.Fatal(err)
 	}
-	if l := due(205, second.ID)[0]; l.By != 0 || l.Own() || !l.Overdue(205) || l.Reported().Overdue(1<<40) {
+	if l := due(205, second.ID)[0]; l.By != 0 || l.Own() || l.Item().ReportAt != 205 || !l.Hangs(205) {
 		t.Errorf("read back as %+v", l)
+	}
+}
+
+// When it began and when it is reported again are kept however often the service is asked, also
+// for a mark of the version before, which forgot both once it was reported.
+func TestHangingLeavings(t *testing.T) {
+	const now, after = 1000, int64(LeavingAlertAfter / time.Second)
+	for _, old := range []bool{false, true} {
+		tm, second, _, _ := leavingTeam(t)
+		s, ctx := tm.s, t.Context()
+		l, err := s.StartRemoval(ctx, tm.tenant, tm.owner.ID, second.ID, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if old {
+			if _, err := s.db.ExecContext(WithTenant(ctx, tm.tenant), `UPDATE settings SET key = ?, value = ? WHERE key = ?`,
+				fmt.Sprintf("leaving.%d.X", second.ID), Leaving{askAt: now + after, By: tm.owner.ID}.value(), l.key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		one := func(at int64) Leaving {
+			t.Helper()
+			ls, err := s.HangingLeavings(ctx, at)
+			if err != nil || len(ls) != 1 {
+				t.Fatalf("old %v: hanging at %d = %+v, %v", old, at, ls, err)
+			}
+			return ls[0]
+		}
+		if ls, err := s.HangingLeavings(ctx, now+after-1); err != nil || len(ls) != 0 {
+			t.Errorf("old %v: hanging too early: %+v, %v", old, ls, err)
+		}
+		if l = one(now + after); l.Item().ReportAt != now+after {
+			t.Errorf("old %v: not to be reported: %+v", old, l)
+		}
+		if err := s.ReportLeavingAt(ctx, l, now+3*after); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AskLeavingAt(ctx, one(now+after), now+5*after); err != nil {
+			t.Fatal(err)
+		}
+		l = one(now + after)
+		if l.Item().ReportAt != now+3*after || l.Item().Since != now || l.By != tm.owner.ID {
+			t.Errorf("old %v: read back as %+v", old, l)
+		}
+		if err := s.StopLeaving(ctx, l); err != nil {
+			t.Fatal(err)
+		}
+		if ls, err := s.HangingLeavings(ctx, now+9*after); err != nil || len(ls) != 0 {
+			t.Errorf("old %v: still hanging: %+v, %v", old, ls, err)
+		}
 	}
 }
 
