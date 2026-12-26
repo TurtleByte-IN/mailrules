@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/events"
+	"github.com/TurtleByte-IN/mailrules/internal/overdue"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 )
 
@@ -123,7 +125,8 @@ func (s *server) finishLeaving(ctx context.Context, l store.Leaving) error {
 // the service. A person who is gone there is forgotten as the request would have done; one who
 // is still there is a member in full again; while the service cannot say, nothing is deleted,
 // the person counts as gone in what is decided about the team, and it is asked again. When it
-// has not said for store.LeavingAlertAfter, one error is logged for each removal.
+// has not said for store.LeavingAlertAfter, an error is logged, and again every overdue.Every
+// (report).
 type LeavingJob struct {
 	s          *server
 	unreadable map[string]bool // the marks reported as unreadable since the start
@@ -171,7 +174,8 @@ func (j LeavingJob) Once(ctx context.Context) error {
 		}
 	}
 	var errs []error
-	var overdue []store.Leaving
+	var unsaid []overdue.Item
+	answered := map[int64]bool{}
 	for _, l := range due {
 		if ctx.Err() != nil {
 			break
@@ -180,20 +184,47 @@ func (j LeavingJob) Once(ctx context.Context) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("user %d: %w", l.UserID, err))
 		}
-		if !said && l.Overdue(j.s.now().Unix()) {
-			overdue = append(overdue, l)
+		answered[l.UserID] = said
+		if !said {
+			unsaid = append(unsaid, l.Item())
 		}
 	}
-	if len(overdue) > 0 { // one error for all of them: the service is what they share
-		ids := make([]int64, len(overdue))
-		for i, l := range overdue {
-			ids[i] = l.UserID
+	if overdue.Due(unsaid, j.s.now().Unix()) && ctx.Err() == nil {
+		errs = append(errs, j.report(ctx, answered))
+	}
+	return errors.Join(errs...)
+}
+
+// report logs one error for everyone the service should have told us about by now, but those it has
+// just answered for: the service is what they share. It comes when one more begins to hang, and
+// otherwise every overdue.Every. Its text says who hangs and for how long, so that each is new to
+// whoever is told of errors (package overdue). It logs nothing when those it would have come for were
+// settled in the same run: someone may have two marks, of which only the first got no answer.
+func (j LeavingJob) report(ctx context.Context, answered map[int64]bool) error {
+	now := j.s.now()
+	hanging, err := j.s.store.HangingLeavings(ctx, now.Unix())
+	if err != nil {
+		return err
+	}
+	hanging = slices.DeleteFunc(hanging, func(l store.Leaving) bool { return answered[l.UserID] })
+	var items []overdue.Item
+	var ids []int64
+	for _, l := range hanging {
+		if i := slices.Index(ids, l.UserID); i >= 0 { // someone may have more than one mark
+			items[i].Since = min(items[i].Since, l.Item().Since)
+			items[i].ReportAt = min(items[i].ReportAt, l.Item().ReportAt)
+			continue
 		}
-		slog.ErrorContext(ctx, "the sign-in service has not said for hours whether it let go of people; nothing of theirs is deleted, and it is asked again", "people", len(ids), "user_ids", ids)
-		for _, l := range overdue {
-			if err := j.askAgain(ctx, l.Reported()); err != nil {
-				errs = append(errs, fmt.Errorf("user %d: %w", l.UserID, err))
-			}
+		items, ids = append(items, l.Item()), append(ids, l.UserID)
+	}
+	if !overdue.Due(items, now.Unix()) {
+		return nil
+	}
+	slog.ErrorContext(ctx, overdue.Text("removal", "user", items, now.Unix())+": the sign-in service has not said whether it let go of them; nothing of theirs is deleted, and it is asked again", "people", len(ids), "user_ids", ids)
+	var errs []error
+	for _, l := range hanging {
+		if err := j.s.store.ReportLeavingAt(ctx, l, now.Add(overdue.Every).Unix()); err != nil {
+			errs = append(errs, fmt.Errorf("user %d: %w", l.UserID, err))
 		}
 	}
 	return errors.Join(errs...)

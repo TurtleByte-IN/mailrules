@@ -6,10 +6,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TurtleByte-IN/mailrules/internal/overdue"
 )
 
 // Someone leaves a team in two steps: the sign-in service lets go of them, then the store
@@ -31,35 +34,37 @@ import (
 const LeavingFor = 5 * time.Minute
 
 // settingLeaving starts the key of the tenant's settings that hold the leaving marks:
-// leaving.<user id>.<random>, whose value is three numbers with spaces between: the unix
-// second from which the service is asked what became of it, the user id of who asked for it,
-// and the unix second from which it is an error that the service still has not said (0 once
-// that was reported). A person has as many as there are requests under way that take them out
-// of the team. They are the daemon's own: no route shows or changes them.
+// leaving.<user id>.<unix second it began>.<random>, whose value is three numbers with spaces
+// between: the unix second from which the service is asked what became of it, the user id of who
+// asked for it, and the unix second from which it is reported (again) that the service still has
+// not said. A person has as many as there are requests under way that take them out of the team.
+// They are the daemon's own: no route shows or changes them.
+//
+// Before MAI-439 the key did not say when it began, and the last number was 0 once it was
+// reported. Such a mark is read as one to report now (parseLeaving), and gets its new key when it
+// is next written.
 const settingLeaving = "leaving."
 
 // LeavingAlertAfter is how long after it began a removal whose outcome the sign-in service
-// cannot say is reported as an error (Leaving.Overdue).
+// cannot say is reported as an error, and from then on every overdue.Every (Leaving.Item).
 const LeavingAlertAfter = 2 * time.Hour
 
 // Leaving is one leaving mark: By takes UserID out of the tenant's team.
 type Leaving struct {
 	TenantID, UserID int64
 	By               int64 // 0 when it is not known
+	since            int64
 	askAt            int64
-	alertAt          int64 // 0 when it was reported
+	alertAt          int64
 	key              string
 }
 
-// Overdue is whether the service should have said by now what became of the person, and it
-// was not reported yet that it has not.
-func (l Leaving) Overdue(now int64) bool { return l.alertAt != 0 && l.alertAt <= now }
+// Hangs is whether the service should have said by now what became of the person.
+func (l Leaving) Hangs(now int64) bool { return l.since+int64(LeavingAlertAfter/time.Second) <= now }
 
-// Reported is l once it was reported that it is overdue: it is never again. AskLeavingAt
-// keeps that.
-func (l Leaving) Reported() Leaving {
-	l.alertAt = 0
-	return l
+// Item is the mark as the error about those that hang has it.
+func (l Leaving) Item() overdue.Item {
+	return overdue.Item{ID: l.UserID, Since: l.since, ReportAt: l.alertAt}
 }
 
 // Own is whether the person is deleting their own account.
@@ -68,7 +73,7 @@ func (l Leaving) Own() bool { return l.By == l.UserID }
 // parseLeaving reads a leaving mark from its row of the settings.
 func parseLeaving(tenantID int64, key, value string) (Leaving, error) {
 	l := Leaving{TenantID: tenantID, key: key}
-	user, _, _ := strings.Cut(strings.TrimPrefix(key, settingLeaving), ".")
+	user, rest, _ := strings.Cut(strings.TrimPrefix(key, settingLeaving), ".")
 	var err error
 	if l.UserID, err = strconv.ParseInt(user, 10, 64); err != nil {
 		return Leaving{}, err
@@ -82,10 +87,26 @@ func parseLeaving(tenantID int64, key, value string) (Leaving, error) {
 			return Leaving{}, err
 		}
 	}
-	if len(fields) < 3 { // the first version said only when
+	if began, _, ok := strings.Cut(rest, "."); ok {
+		l.since, err = strconv.ParseInt(began, 10, 64)
+		return l, err
+	}
+	// One of an earlier version. The first said only when to ask; the next forgot when it began
+	// once that was reported: at least LeavingAlertAfter ago.
+	if l.alertAt == 0 {
 		l.alertAt = l.askAt
 	}
+	l.since = l.alertAt - int64(LeavingAlertAfter/time.Second)
 	return l, nil
+}
+
+// dated is the mark's key, with when it began also for one of an earlier version.
+func (l Leaving) dated() string {
+	start := settingLeaving + strconv.FormatInt(l.UserID, 10) + "."
+	if rest := strings.TrimPrefix(l.key, start); !strings.Contains(rest, ".") {
+		return start + strconv.FormatInt(l.since, 10) + "." + rest
+	}
+	return l.key
 }
 
 // value is what the mark's row of the settings holds.
@@ -290,7 +311,8 @@ func (s *Store) MayManagePlan(ctx context.Context, tenantID, userID int64) error
 
 // startLeaving sets the leaving mark l when may, asked in the same transaction, allows it.
 func (s *Store) startLeaving(ctx context.Context, l Leaving, now int64, may func(roster, teammate) error) (Leaving, error) {
-	l.key = settingLeaving + strconv.FormatInt(l.UserID, 10) + "." + rand.Text()
+	l.since = now
+	l.key = settingLeaving + strconv.FormatInt(l.UserID, 10) + "." + strconv.FormatInt(now, 10) + "." + rand.Text()
 	l.askAt = now + int64(LeavingFor/time.Second)
 	l.alertAt = now + int64(LeavingAlertAfter/time.Second)
 	err := s.change(ctx, l.TenantID, "start leaving", func(ctx context.Context, tx *txn) error {
@@ -374,6 +396,13 @@ func (s *Store) UnsettledLeavings(ctx context.Context, now int64) (due []Leaving
 	return due, unreadable, nil
 }
 
+// HangingLeavings lists the leaving marks of every team about which the sign-in service should
+// have said something by now (Leaving.Hangs), whenever it is asked next.
+func (s *Store) HangingLeavings(ctx context.Context, now int64) ([]Leaving, error) {
+	all, _, err := s.UnsettledLeavings(ctx, math.MaxInt64)
+	return slices.DeleteFunc(all, func(l Leaving) bool { return !l.Hangs(now) }), err
+}
+
 // PeopleLeaving lists the subjects of the identities marked as leaving in the tenant of the
 // provider's organisation, whether they are being removed or delete their own account: nobody
 // when no tenant has it. A mark that cannot be read is an error, as anyone may be meant.
@@ -412,8 +441,19 @@ func (s *Store) PeopleLeaving(ctx context.Context, provider, organisation string
 // AskLeavingAt keeps the mark, for the sign-in service to be asked about from at.
 func (s *Store) AskLeavingAt(ctx context.Context, l Leaving, at int64) error {
 	l.askAt = at
-	if _, err := s.db.ExecContext(WithTenant(ctx, l.TenantID), `UPDATE settings SET value = ? WHERE tenant_id = ? AND key = ?`, l.value(), l.TenantID, l.key); err != nil {
-		return fmt.Errorf("ask about a removal later: %w", err)
+	return s.keepLeaving(ctx, l)
+}
+
+// ReportLeavingAt keeps the mark, for it to be reported from at that the service has not said.
+func (s *Store) ReportLeavingAt(ctx context.Context, l Leaving, at int64) error {
+	l.alertAt = at
+	return s.keepLeaving(ctx, l)
+}
+
+// keepLeaving writes the mark as l has it. One that is gone meanwhile stays gone.
+func (s *Store) keepLeaving(ctx context.Context, l Leaving) error {
+	if _, err := s.db.ExecContext(WithTenant(ctx, l.TenantID), `UPDATE settings SET key = ?, value = ? WHERE tenant_id = ? AND key = ?`, l.dated(), l.value(), l.TenantID, l.key); err != nil {
+		return fmt.Errorf("keep a removal for later: %w", err)
 	}
 	return nil
 }
