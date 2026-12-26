@@ -336,7 +336,7 @@
         <div class="flex flex-wrap gap-3.5">
           <div class="flex flex-[1_1_160px] flex-col gap-1.5">
             {#key sel.id}
-              <ModelPicker id="rule-model" value={sel.model} invalid={refused?.path === 'model' ? { 'aria-invalid': true } : {}} onchange={async (model) => void (await save({ model }))} />
+              <ModelPicker id="rule-model" value={sel.model} invalid={refused?.path === 'model' ? { 'aria-invalid': true } : {}} onchange={(model) => save({ model })} />
             {/key}
             {@render problem('model')}
           </div>

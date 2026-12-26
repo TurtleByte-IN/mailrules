@@ -1,3 +1,6 @@
+// Entries are compared by what they say: one typed away and back is the same entry.
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 /**
  * What a field shows: the saved value, or what is entered but not saved yet. The page reads what is
  * saved again by itself (refresh.ts), also while someone is choosing or typing, so an entry stays
@@ -22,11 +25,7 @@ export class Draft<T> {
   }
   set value(value: T) {
     // While a save is on its way the saved value is about to change, so going back to it is an entry too.
-    this.#entered = !this.#saving && this.#isSaved(value) ? null : { value, of: this.#of() };
-  }
-
-  #isSaved(value: T) {
-    return JSON.stringify(value) === JSON.stringify(this.#saved());
+    this.#entered = !this.#saving && same(value, this.#saved()) ? null : { value, of: this.#of() };
   }
 
   /** Shows the saved value again. */
@@ -36,7 +35,7 @@ export class Draft<T> {
 
   /** On leaving the field: drops an entry the browser saw as no change, so it was never sent. */
   leave() {
-    if (!this.#saving && this.#entered !== this.#refused) this.drop();
+    if (!this.#saving && !same(this.#entered, this.#refused)) this.drop();
   }
 
   /**
@@ -46,15 +45,16 @@ export class Draft<T> {
   async save(send: () => unknown, refused: 'snap' | 'keep' = 'snap') {
     const sent = this.#entered;
     let ok: unknown = false;
+    this.#refused = null;
     this.#saving++;
     try {
       ok = await send();
     } finally {
       this.#saving--;
-      if (this.#entered === sent) {
+      if (same(this.#entered, sent)) {
         if (ok === false && refused === 'keep') this.#refused = sent;
         else this.drop();
-      } else if (!this.#saving && this.#entered && this.#isSaved(this.#entered.value)) this.drop();
+      } else if (!this.#saving && this.#entered && same(this.#entered.value, this.#saved())) this.drop();
     }
   }
 }

@@ -823,6 +823,33 @@ describe('when the settings are read again', () => {
     expect(input(label).value).not.toBe(shows);
   });
 
+  it('shows the saved value when a save is refused, also when a character was typed and deleted meanwhile', async () => {
+    await show(saved());
+    let answer!: () => void;
+    fetchMock.mockImplementationOnce(async () => {
+      await new Promise<void>((r) => (answer = r));
+      return new Response(JSON.stringify({ error: { code: 'invalid_input', message: 'No such model.', path: 'fallback_model' } }), { status: 400 });
+    });
+    const box = input('Fallback model');
+    await fireEvent.change(box, { target: { value: 'nope' } });
+    await fireEvent.input(box, { target: { value: 'nopex' } });
+    await fireEvent.input(box, { target: { value: 'nope' } });
+    answer();
+    await waitFor(() => expect(box.value).toBe('claude-haiku-4-5'));
+  });
+
+  it('keeps a refused URL with its error when a character is typed and deleted', async () => {
+    await show(saved());
+    routes['PATCH /api/settings'] = [400, { error: { code: 'invalid_input', message: 'Enter an http or https URL.', path: 'openai_base_url' } }];
+    const box = input('Endpoint URL');
+    await fireEvent.change(box, { target: { value: 'nope' } });
+    await screen.findByRole('alert');
+    await fireEvent.input(box, { target: { value: 'nopex' } });
+    await fireEvent.input(box, { target: { value: 'nope' } });
+    await fireEvent.blur(box);
+    expect([box.value, screen.queryByRole('alert')?.textContent]).toEqual(['nope', 'Enter an http or https URL.']);
+  });
+
   it('keeps the kind chosen for a new destination', async () => {
     const list = (kinds: string[]) => [200, { kinds, destinations: [] }] as Reply;
     routes['GET /api/notifications'] = list(['webhook', 'slack']);

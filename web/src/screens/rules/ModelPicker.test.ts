@@ -57,7 +57,7 @@ it.each([
 });
 
 it('keeps the choice and the typed text when the daemon refuses the value', async () => {
-  const onchange = vi.fn().mockResolvedValue(undefined); // the parent shows the refusal; the stored value stays
+  const onchange = vi.fn().mockResolvedValue(false); // the parent shows the refusal; the stored value stays
   render(ModelPicker, { id: 'm', value: '', onchange });
   await fireEvent.change(select(), { target: { value: 'openai' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Set model' }));
@@ -80,4 +80,40 @@ it('marks the controls invalid when told the model was refused', () => {
   render(ModelPicker, { id: 'm', value: 'openai:', invalid: { 'aria-invalid': true }, onchange: vi.fn() });
   expect(select().getAttribute('aria-invalid')).toBe('true');
   expect(field()!.getAttribute('aria-invalid')).toBe('true');
+});
+
+it('follows a model saved elsewhere, so Set model cannot bring the old one back', async () => {
+  const { rerender } = render(ModelPicker, { id: 'm', value: 'ollama:a', onchange: vi.fn() });
+  await rerender({ value: 'ollama:b' });
+  expect([select().value, field()!.value]).toEqual(['ollama', 'ollama:b']);
+  expect((screen.getByRole('button', { name: 'Set model' }) as HTMLButtonElement).disabled).toBe(true);
+  await rerender({ value: 'openai:c' });
+  expect([select().value, field()!.value]).toEqual(['openai', 'openai:c']);
+  // From a listed model to a named one.
+  await rerender({ value: 'jev' });
+  expect(field()).toBeNull();
+  await rerender({ value: 'ollama:d' });
+  expect(field()!.value).toBe('ollama:d');
+});
+
+it('keeps a choice and a name not set yet when another model is saved elsewhere, and follows again once set', async () => {
+  let saved = 'ollama:a';
+  const onchange = vi.fn(async (v: string) => {
+    saved = v;
+    await rerender({ value: v });
+    return true;
+  });
+  const { rerender } = render(ModelPicker, { id: 'm', value: saved, onchange });
+  await fireEvent.change(select(), { target: { value: 'openai' } });
+  await rerender({ value: 'ollama:b' });
+  expect([select().value, field()!.value]).toEqual(['openai', 'openai:']);
+  await fireEvent.input(field()!, { target: { value: 'openai:x' } });
+  await fireEvent.blur(field()!); // on the way to the button
+  await rerender({ value: 'jev' });
+  expect([select().value, field()!.value]).toEqual(['openai', 'openai:x']);
+  await fireEvent.click(screen.getByRole('button', { name: 'Set model' }));
+  expect(onchange).toHaveBeenCalledExactlyOnceWith('openai:x');
+  await vi.waitFor(() => expect(saved).toBe('openai:x'));
+  await rerender({ value: 'ollama:c' });
+  expect([select().value, field()!.value]).toEqual(['ollama', 'ollama:c']);
 });
