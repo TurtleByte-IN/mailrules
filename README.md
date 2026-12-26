@@ -89,4 +89,6 @@ MailRules is free software: you can redistribute it and/or modify it under the t
 
 If you run a modified MailRules where other people use it over a network, the licence requires you to offer them your modified source. The web UI links to the source from the sidebar ("Source code"); point that link at your own copy.
 
+The licence covers the code, not the MailRules name and logo. A changed version you give to others needs a name of its own: see [`TRADEMARKS.md`](TRADEMARKS.md).
+
 The web UI bundles the Schibsted Grotesk and IBM Plex Mono fonts, which are licensed under the SIL Open Font License 1.1. Every Go dependency, and every npm package shipped in the web UI, is under MIT, BSD, ISC or Apache 2.0.
