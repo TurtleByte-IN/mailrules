@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Decider, UrlName } from '../../lib/api/settings';
+  import { Draft } from '../../lib/state/draft.svelte';
   import { patch, settings, setUrl, warningId as needed } from '../../lib/state/settings.svelte';
   import { composerProvider } from './keysInUse';
 
@@ -28,22 +29,24 @@
   const ollamaGuide = 'https://docs.ollama.com/quickstart';
 
   const s = $derived(settings.value);
-  // Each follows the saved value; the control overrides it while it is being edited.
-  let decider = $derived(s.decider);
-  let deciderModel = $derived(s.decider_model);
+  // The decider and its model name are one choice: they are validated, saved and kept together.
+  const choice = new Draft(() => ({ decider: s.decider, model: s.decider_model }));
+  const decider = $derived(choice.value.decider);
   const picked = $derived(deciders.find((d) => d.id === decider));
+  const unnamed = $derived(!!picked?.needsModel && !choice.value.model.trim());
   const shownUrls = $derived(urls.filter((u) => u.decider === decider || u.decider === composerProvider(s.composer_model)));
+  const url = { openai_base_url: new Draft(() => s.openai_base_url), ollama_url: new Draft(() => s.ollama_url) };
   let urlErrors = $state<Record<UrlName, string>>({ openai_base_url: '', ollama_url: '' });
 
   $effect(() => {
     chosen = decider;
   });
 
-  // The decider and its model are validated together, so they are sent together. A decider
-  // that needs a model waits for one; a refused change snaps back to what is saved.
+  // A decider that needs a model waits for one; a refused change snaps back to what is saved.
   async function saveDecider() {
-    if (picked?.needsModel && !deciderModel.trim()) return;
-    if (!(await patch({ decider, decider_model: deciderModel.trim() }))) [decider, deciderModel] = [s.decider, s.decider_model];
+    if (unnamed) return;
+    const { decider, model } = choice.value;
+    await choice.save(() => patch({ decider, decider_model: model.trim() }));
   }
 </script>
 
@@ -52,11 +55,8 @@
   <select
     id="set-decider"
     class="field h-11 max-w-[360px] px-2.5"
-    bind:value={decider}
-    onchange={() => {
-      deciderModel = '';
-      saveDecider();
-    }}
+    bind:value={() => decider, (d) => (choice.value = { decider: d, model: d === s.decider ? s.decider_model : '' })}
+    onchange={saveDecider}
   >
     {#each deciders as d (d.id)}
       <option value={d.id}>{d.name}</option>
@@ -79,11 +79,12 @@
     class="field h-11 max-w-[360px] font-mono text-[13px]"
     autocomplete="off"
     placeholder={picked?.needsModel ? 'Required' : "Provider's default"}
-    aria-invalid={picked?.needsModel && !deciderModel.trim()}
-    bind:value={deciderModel}
+    aria-invalid={unnamed}
+    bind:value={() => choice.value.model, (model) => (choice.value = { decider, model })}
     onchange={saveDecider}
+    onblur={() => unnamed || choice.leave()}
   />
-  {#if picked?.needsModel && !deciderModel.trim()}
+  {#if picked && unnamed}
     <div role="alert" class="text-[12.5px] text-trash">{picked.name} has no default model. Name one to switch to it; until then MailRules keeps using the saved decision model.</div>
   {:else}
     <div class="text-[12.5px] text-secondary">Leave empty to use the provider's default.</div>
@@ -100,11 +101,13 @@
       placeholder={u.placeholder}
       aria-invalid={!!urlErrors[u.id]}
       aria-describedby={needed(u.id)}
-      value={s[u.id]}
-      onchange={async (e) => {
-        const el = e.currentTarget;
-        urlErrors[u.id] = await setUrl(u.id, el.value.trim());
+      value={url[u.id].value}
+      oninput={(e) => (url[u.id].value = e.currentTarget.value)}
+      onchange={(e) => {
+        const entered = (url[u.id].value = e.currentTarget.value);
+        url[u.id].save(async () => !(urlErrors[u.id] = await setUrl(u.id, entered.trim())), 'keep');
       }}
+      onblur={() => url[u.id].leave()}
     />
     {#if urlErrors[u.id]}
       <div role="alert" class="text-[12.5px] text-trash">{urlErrors[u.id]}</div>

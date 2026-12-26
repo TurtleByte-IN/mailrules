@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Destination } from '../lib/api/notifications';
 import type { PlanInfo } from '../lib/api/plan';
 import type { Settings as Saved } from '../lib/api/settings';
-import { notifications } from '../lib/state/notifications.svelte';
+import { load as loadNotifications, notifications } from '../lib/state/notifications.svelte';
 import { plan } from '../lib/state/plan.svelte';
 import { auth, navigate } from '../lib/state/auth.svelte';
 import { load, settings } from '../lib/state/settings.svelte';
@@ -748,5 +749,92 @@ describe('Company sign-in', () => {
     plan.value = { ...teamPlan(3, false), company_sign_in: null };
     await show(on({ company_sign_in: false }));
     expect(screen.queryByRole('region', { name: 'Company sign-in' })).toBeNull();
+  });
+});
+
+// The page reads the settings again by itself after its event stream was broken (refresh.ts), also while someone is choosing.
+describe('when the settings are read again', () => {
+  const again = async (saved: Saved) => {
+    routes['GET /api/settings'] = [200, saved];
+    await load();
+    await tick();
+  };
+  const input = (label: string | RegExp) => screen.getByLabelText(label) as HTMLInputElement;
+  const summary = (over: Partial<Saved['summary']> = {}) => ({ ...fresh().summary, to: 'ana@example.com', to_default: 'ana@example.com', ...over });
+
+  it.each<[string, Partial<Saved>]>([
+    ['unchanged', {}],
+    ['with another decision model saved elsewhere', { decider: 'openai', decider_model: 'gpt-4o-mini' }],
+  ])('%s, keeps a decision model that is chosen but not saved yet, and saves it once it is named', async (_, elsewhere) => {
+    await show(fresh());
+    await fireEvent.change(input('Decision model'), { target: { value: 'ollama' } });
+    await again(fresh(elsewhere));
+    expect([input('Decision model').value, input('Decision model name').value]).toEqual(['ollama', '']);
+    expect(screen.getByLabelText('Ollama server URL')).toBeTruthy();
+
+    await fireEvent.input(input('Decision model name'), { target: { value: 'llama3.2' } });
+    await again(fresh(elsewhere));
+    expect([input('Decision model').value, input('Decision model name').value]).toEqual(['ollama', 'llama3.2']);
+
+    routes['PATCH /api/settings'] = [200, fresh({ decider: 'ollama', decider_model: 'llama3.2' })];
+    await fireEvent.change(input('Decision model name'));
+    await waitFor(() => expect(patches()).toEqual([{ decider: 'ollama', decider_model: 'llama3.2' }]));
+    // Saved: the fields follow what is saved again.
+    await again(fresh({ decider: 'clef', decider_model: 'x' }));
+    expect([input('Decision model').value, input('Decision model name').value]).toEqual(['clef', 'x']);
+  });
+
+  it('shows what was saved elsewhere while nothing is half-chosen, also once a choice is taken back', async () => {
+    await show(fresh());
+    await again(fresh({ decider: 'openai', decider_model: 'gpt-4o-mini' }));
+    expect([input('Decision model').value, input('Decision model name').value]).toEqual(['openai', 'gpt-4o-mini']);
+
+    await fireEvent.input(input('Decision model name'), { target: { value: 'gpt' } });
+    await fireEvent.input(input('Decision model name'), { target: { value: 'gpt-4o-mini' } });
+    await again(fresh());
+    expect([input('Decision model').value, input('Decision model name').value]).toEqual(['jev', '']);
+  });
+
+  // Each field: what the person enters, how the page then shows it, and another value saved elsewhere with how that shows.
+  const saved = () => fresh({ decider: 'openai', decider_model: 'm', summary: summary() });
+  it.each<[string | RegExp, string, Partial<Saved>, string]>([
+    ['Fallback model', 'openai:g', { fallback_model: 'ollama:x' }, 'ollama:x'],
+    ['Rule composer model', 'openai:g', { composer_model: 'ollama:x' }, 'ollama:x'],
+    ['Keep email snippets for', '9', { retention_days: 7 }, '7'],
+    [/^Unsure below/, '20', { escalate_below: 0.6 }, '60'],
+    [/^Act at/, '20', { min_confidence: 0.6 }, '60'],
+    ['Endpoint URL', 'https://a.example', { openai_base_url: 'https://b.example' }, 'https://b.example'],
+    ['At', '09:30', { summary: summary({ time: '07:00' }) }, '07:00'],
+    ['Send to', 'ben@', { summary: summary({ to: 'cat@example.com' }) }, 'cat@example.com'],
+  ])('keeps what is being entered in "%s", and else shows what was saved elsewhere', async (label, entered, elsewhere, shows) => {
+    await show(saved());
+    await fireEvent.input(input(label), { target: { value: entered } });
+    await again(saved());
+    expect(input(label).value).toBe(entered);
+    await again({ ...saved(), ...elsewhere });
+    expect(input(label).value).toBe(entered);
+
+    // Saved: from then on it follows what is saved, here a value the daemon wrote its own way.
+    routes['PATCH /api/settings'] = [200, { ...saved(), ...elsewhere }];
+    await fireEvent.change(input(label));
+    await waitFor(() => expect(input(label).value).toBe(shows));
+    const before = { ...saved() };
+    await again(before);
+    expect(input(label).value).not.toBe(shows);
+  });
+
+  it('keeps the kind chosen for a new destination', async () => {
+    const list = (kinds: string[]) => [200, { kinds, destinations: [] }] as Reply;
+    routes['GET /api/notifications'] = list(['webhook', 'slack']);
+    await show(fresh({ features: { ...fresh().features, notifications: true } }));
+    const kind = (await screen.findByLabelText('Kind')) as HTMLSelectElement;
+    await fireEvent.change(kind, { target: { value: 'slack' } });
+    await loadNotifications();
+    await tick();
+    expect(kind.value).toBe('slack');
+    routes['GET /api/notifications'] = list(['webhook']); // no longer offered
+    await loadNotifications();
+    await tick();
+    expect(kind.value).toBe('webhook');
   });
 });

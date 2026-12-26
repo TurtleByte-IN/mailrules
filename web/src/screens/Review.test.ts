@@ -1,10 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Limits } from '../lib/api/limits';
 import { error, inReview, item, serve } from '../lib/state/activity.fixtures';
 import { auth } from '../lib/state/auth.svelte';
 import { limits } from '../lib/state/limits.svelte';
-import { review } from '../lib/state/review.svelte';
+import { reload, review } from '../lib/state/review.svelte';
+import { load as loadRules } from '../lib/state/rules.svelte';
 import { toast } from '../lib/state/toast.svelte';
 import Review from './Review.svelte';
 
@@ -194,4 +196,28 @@ it('offers a Member no sender rule and no new rule: those are the team’s', asy
   } finally {
     auth.user = null;
   }
+});
+
+it('keeps the rule picked for an email the model had no guess for when the rules and the queue are read again', async () => {
+  const guess = inReview(8).decision!;
+  const noGuess = () => ({ ...queue([8]), items: [{ ...inReview(8), decision: { ...guess, rule_id: null, rule_name: '' } }] });
+  const three = [1, 2, 3].map((id) => ({ id, name: 'Rule ' + id }));
+  let list = three;
+  const calls = serve((call) => (call.startsWith('GET /api/rules') ? [200, { items: list }] : call === 'GET /api/limits' ? [500, error('internal', 'x')] : [200, noGuess()]));
+  await loadRules();
+  render(Review);
+  const pick = (await screen.findByLabelText('or')) as HTMLSelectElement;
+  expect(pick.value).toBe('1');
+  await fireEvent.change(pick, { target: { value: '3' } });
+  await loadRules();
+  await reload();
+  await tick();
+  expect((screen.getByLabelText('or') as HTMLSelectElement).value).toBe('3');
+  await fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+  await waitFor(() => expect(calls.find((c) => c.call.startsWith('POST'))?.body).toMatchObject({ rule_id: 3 }));
+
+  list = three.slice(0, 2); // the rule picked was deleted elsewhere
+  await loadRules();
+  await tick();
+  expect((screen.queryByLabelText('or') as HTMLSelectElement | null)?.value ?? '1').toBe('1');
 });
