@@ -1,7 +1,7 @@
 <script lang="ts">
   import * as membersApi from '../lib/api/members';
   import type { Invitation, Member, Role, Team } from '../lib/api/members';
-  import { subscribe } from '../lib/api/events';
+  import { onReconnect, subscribe } from '../lib/api/events';
   import ConfirmBox from '../lib/components/ConfirmBox.svelte';
   import Waiting from '../lib/components/Waiting.svelte';
   import { fullDay } from '../lib/format';
@@ -68,6 +68,7 @@
 
   // A seat given back, or a change of plan: whether an invitation buys a seat may be otherwise now.
   $effect(() => subscribe('plan.changed', refreshSeats));
+  $effect(() => onReconnect(refreshSeats));
 
   async function setRole(m: Member, select: HTMLSelectElement) {
     refused['m' + m.id] = '';

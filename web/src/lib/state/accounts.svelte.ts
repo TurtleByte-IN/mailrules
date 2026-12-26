@@ -58,13 +58,22 @@ export function reconnectsByForm(a: accountsApi.Account) {
 
 const message = (e: unknown) => (e instanceof Error && e.message) || 'The daemon did not answer.';
 
+// The latest load wins, as for the plan. What a mailbox became while the list was on its way is newer than
+// the list, which may have been read before it: null for a removed one.
+let loads = 0;
+const meanwhile = new Map<number, accountsApi.Account | null>();
+
 export async function load() {
+  const mine = ++loads;
+  meanwhile.clear();
   try {
-    accounts.list = await accountsApi.list();
+    const list = await accountsApi.list();
+    if (mine !== loads) return;
+    accounts.list = list.flatMap((a) => (meanwhile.has(a.id) ? (meanwhile.get(a.id) ?? []) : a));
     accounts.loaded = true;
     accounts.error = '';
   } catch (e) {
-    accounts.error = message(e);
+    if (mine === loads) accounts.error = message(e);
   }
 }
 
@@ -78,6 +87,7 @@ export async function loadPresets() {
 }
 
 const put = (a: accountsApi.Account) => {
+  if (meanwhile.get(a.id) !== null) meanwhile.set(a.id, a);
   accounts.list = accounts.list.map((x) => (x.id === a.id ? a : x));
 };
 
@@ -179,6 +189,7 @@ export const remove = (id: number) =>
   act(async () => {
     const label = accounts.list.find((a) => a.id === id)?.label;
     await accountsApi.remove(id);
+    meanwhile.set(id, null);
     accounts.list = accounts.list.filter((a) => a.id !== id);
     flash(label + ' removed');
   });
