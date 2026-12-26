@@ -16,9 +16,13 @@ const NoLimit = -1
 var ErrMailboxLimit = errors.New("the mailbox limit is reached")
 
 // MailboxLimitError is a mailbox refused because its tenant has Connected mailboxes and may
-// have Limit. Its text is the sentence the screen shows.
+// have Limit. Its text is the sentence the screen shows: what its reader can do about it, which
+// the store does not know (CreateAccountWithin sets the numbers alone).
 type MailboxLimitError struct {
 	Limit, Connected int
+	AskOwner         bool // the reader cannot change the plan: an Owner can
+	SeatGives        int  // the reader can buy one more seat, which brings this many mailboxes
+	MostSeats        bool // the reader's team has the most seats its plan sells
 }
 
 func (e *MailboxLimitError) Error() string {
@@ -28,7 +32,17 @@ func (e *MailboxLimitError) Error() string {
 	case 1:
 		return "Your plan allows 1 mailbox, and it is connected already. Remove it to connect another."
 	}
-	return fmt.Sprintf("Your plan allows %d mailboxes, and %d are connected already. Remove one to connect another.", e.Limit, e.Connected)
+	todo := "Remove one to connect another."
+	switch {
+	case e.AskOwner:
+		todo = "Ask an Owner of your team for more room, or remove a mailbox of your own first."
+	case e.SeatGives > 0:
+		todo = fmt.Sprintf("Add a seat on Plan and billing for %d more, or remove a mailbox first.", e.SeatGives)
+	case e.MostSeats:
+		// Only a build that sells plans sets it, so a self-hosted install never sends anyone there.
+		todo = "Remove one first, or write to support@mailrules.app for more."
+	}
+	return fmt.Sprintf("Your plan allows %d mailboxes, and %d are connected already. %s", e.Limit, e.Connected, todo)
 }
 
 // Is makes errors.Is(err, ErrMailboxLimit) true.

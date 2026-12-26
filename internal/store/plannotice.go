@@ -186,6 +186,9 @@ func warnAnew(ctx context.Context, tx *txn, tenantID int64) error {
 //   - has refused it for the moment since then, once RefusedNoticeDays have passed after the day it
 //     would have named.
 //
+// Nor is it made within EndedNoticeDays of the last time n was sent to anyone, whether it reached them
+// or not and though they left since, up to that same limit: the team may have been told that day.
+//
 // One member at least must have got it. tx writes for the tenant, as a sign-in and a forgetting do,
 // and a tenant's writers run one at a time (enter), so nobody comes or goes between this look and the
 // deletion.
@@ -193,40 +196,86 @@ func mayDelete(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, pla
 	if err := memberLeft(ctx, tx, tenantID); err != nil {
 		return err
 	}
-	notices, err := planNotices(ctx, tx, tenantID, endedAt)
+	at, told, waiting, err := noticeOver(ctx, tx, tenantID, endedAt, n, planned)
 	if err != nil {
 		return err
 	}
+	if !told || waiting || now < at {
+		return ErrNotWarned
+	}
+	return nil
+}
+
+// noticeOver looks, in tx, at what warning n, which announces the deletion planned for planned, came
+// to for each member. at is from when nobody it was sent to holds the deletion up (mayDelete says when
+// each stops), told whether it reached one of the members, waiting whether it is still to be sent to one.
+func noticeOver(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, planned int64) (at int64, told, waiting bool, err error) {
+	return noticeOverIf(ctx, tx, tenantID, endedAt, n, planned, true)
+}
+
+// noticeOverIf is noticeOver, but unless refusing, at is from when the deletion can be made should whoever
+// refuses warning n for the moment leave, or turn out to take no email, before it is sent to them again:
+// the earliest it can be, as every other end of their refusal comes later.
+func noticeOverIf(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, planned int64, refusing bool) (at int64, told, waiting bool, err error) {
+	notices, err := planNotices(ctx, tx, tenantID, endedAt)
+	if err != nil {
+		return 0, false, false, err
+	}
+	// The latest a deletion waits for someone who refuses the warning. It counts from their first refusal,
+	// so that nobody puts it off without end: not one whose address is tried again and again.
+	limit := func(h PlanNotice) int64 { return max(planned, h.Since+EndedNoticeDays*day) + RefusedNoticeDays*day }
+	for _, h := range notices { // of those who left too
+		switch {
+		case h.Warning >= n:
+			at = max(at, h.At+EndedNoticeDays*day)
+		case h.Refused >= n:
+			at = max(at, min(h.Tried+EndedNoticeDays*day, limit(h)))
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, email FROM users WHERE tenant_id = ? AND `+activeUsers, tenantID)
 	if err != nil {
-		return fmt.Errorf("list who is to be warned: %w", err)
+		return 0, false, false, fmt.Errorf("list who is to be warned: %w", err)
 	}
 	defer rows.Close()
-	told := false
 	for rows.Next() {
 		var id int64
 		var email string
 		if err := rows.Scan(&id, &email); err != nil {
-			return fmt.Errorf("list who is to be warned: %w", err)
+			return 0, false, false, fmt.Errorf("list who is to be warned: %w", err)
 		}
 		switch had := notices[id]; {
 		case had.Warning >= n:
-			if now < had.At+EndedNoticeDays*day {
-				return ErrNotWarned
-			}
 			told = true
 		case email == "":
 		case had.Refused >= n && had.Lasting:
-		case had.Refused >= n && now >= max(planned, had.Since+EndedNoticeDays*day)+RefusedNoticeDays*day:
+		case had.Refused >= n:
+			if refusing {
+				at = max(at, limit(had))
+			}
 		default:
-			return ErrNotWarned
+			waiting = true
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("list who is to be warned: %w", err)
+		return 0, false, false, fmt.Errorf("list who is to be warned: %w", err)
 	}
-	if !told {
-		return ErrNotWarned
+	return at, told, waiting, nil
+}
+
+// deletionAt is, in tx at now, the day the deletion planned for planned, which warning n announces,
+// is made as far as is known: planned itself until the warning is due, then not before everyone's
+// notice is over; today when that day has come. No later day is named than the deletion is made on: a
+// warning still to be sent counts as sent now, and one refused for the moment as not sent again. 0 while
+// it was tried and has reached nobody: nothing is deleted then, and nobody knows until when.
+func deletionAt(ctx context.Context, tx *txn, tenantID, endedAt int64, n int, planned, now int64) (int64, error) {
+	at, told, waiting, err := noticeOverIf(ctx, tx, tenantID, endedAt, n, planned, false)
+	switch {
+	case err != nil:
+		return 0, err
+	case waiting:
+		at = max(at, now+EndedNoticeDays*day)
+	case !told:
+		return 0, nil
 	}
-	return nil
+	return max(planned, at, now), nil
 }

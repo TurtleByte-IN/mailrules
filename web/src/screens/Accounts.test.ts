@@ -14,7 +14,7 @@ const SECRET = 'abcd-efgh-ijkl-mnop';
 // GET /api/accounts, one item.
 const acct = (over: Partial<Account> = {}): Account => ({
   id: 1, label: 'me@icloud.com', preset: 'icloud', host: 'imap.mail.me.com', port: 993, tls_mode: 'implicit', username: 'me', watch_folder: 'INBOX',
-  status: 'live', last_error: '', last_event_at: 1791270000, last_mail_at: null, capabilities: ['IMAP4rev1', 'IDLE', 'MOVE'], can_move: true, folder_count: 3, created_at: 1791260000, shared: false, mine: true, cert_fingerprint: '', one_click: false, module: false,
+  status: 'live', last_error: '', last_event_at: 1791270000, last_mail_at: null, capabilities: ['IMAP4rev1', 'IDLE', 'MOVE'], can_move: true, folder_count: 3, created_at: 1791260000, shared: false, mine: true, cert_fingerprint: '', one_click: false, module: false, plan_ended: false,
   ...over,
 });
 const failed = acct({ status: 'auth_failed', last_error: 'The mail server refused the sign-in.' });
@@ -47,13 +47,14 @@ beforeEach(() => {
   routes = {
     'GET /api/presets': [200, { items: [{ name: 'icloud', label: 'iCloud Mail', host: 'imap.mail.me.com', port: 993, tls_mode: 'implicit', help_url: '', local_part_login: true }] }],
     'GET /api/accounts/1/folders': [200, { items: [{ name: 'Archive', delimiter: '/', special_use: '\\Archive' }, { name: 'INBOX', delimiter: '/', special_use: '' }, { name: 'Work', delimiter: '/', special_use: '' }] }],
-    'GET /api/limits': [200, { mailboxes: null, ai_emails: null, first_cleanup: null, upgrade_url: null }],
+    'GET /api/limits': [200, { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null }],
   };
   fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
   Object.assign(accounts, { list: [], loaded: false, error: '' });
   toast.text = '';
   auth.members = 1;
+  plan.value = null;
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -90,7 +91,7 @@ it("says why no mailbox can be added when the plan's are all in use, and opens t
   expect(screen.queryByRole('status')).toBeNull();
 
   // A mailbox removed elsewhere, or a bigger plan: the next click asks again and the wizard opens.
-  routes['GET /api/limits'] = [200, { mailboxes: { used: 1, limit: 2, refusal: null }, ai_emails: null, first_cleanup: null, upgrade_url: null }];
+  routes['GET /api/limits'] = [200, { mailboxes: { used: 1, limit: 2, refusal: null }, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null }];
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   expect(await screen.findByRole('button', { name: 'Continue' })).toBeTruthy();
   expect(screen.queryByRole('status')).toBeNull();
@@ -626,11 +627,47 @@ it('tells a teammate that the person who added a one-click mailbox needs to reco
   expect(screen.queryByRole('button', { name: /^Reconnect/ })).toBeNull();
 });
 
+it.each([
+  ['the Owner who added it', true, 'Subscribe on Plan and billing'],
+  ['the Admin or Member who added it', true, 'Ask an Owner of your team to subscribe'],
+  ['a teammate', false, 'Ask an Owner of your team to subscribe'],
+])("says to %s that the plan's end stopped a one-click mailbox, not that the provider refused it, until a plan runs again", async (_, mine, act) => {
+  plan.value = { plan: 'ended', read_only: true } as typeof plan.value;
+  routes['GET /api/presets'] = [200, { items: [{ name: 'gmail', label: 'Gmail', host: 'imap.gmail.com', port: 993, tls_mode: 'implicit', help_url: '', local_part_login: false,
+    secret_label: 'App password', password: true, one_click_url: '/api/oauth/start?provider=gmail' }] }];
+  accounts.presets = [];
+  const says = "Your MailRules plan ended, so this mailbox's sign-in was deleted. " + act + ', then reconnect to sort again.';
+  await show(acct({ preset: 'gmail', one_click: true, module: true, status: 'reconnect_needed', last_error: says, plan_ended: true, mine, shared: !mine }));
+  expect(await screen.findByText(says)).toBeTruthy();
+  expect(screen.queryByText(/no longer accepts|revoked/)).toBeNull();
+  expect(!!screen.queryByRole('button', { name: /^Reconnect/ })).toBe(mine);
+
+  plan.value = { plan: 'team', read_only: false } as typeof plan.value;
+  expect(await screen.findByText("Gmail no longer accepts MailRules' sign-in" + (mine
+    ? ': access was revoked or has expired. Reconnect to sign in again.'
+    : '. The person who added this mailbox needs to reconnect it.'))).toBeTruthy();
+  expect(screen.queryByText(/plan ended|ubscribe/)).toBeNull();
+});
+
 const protonForm = { name: 'proton', label: 'Proton Mail', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', help_url: '', local_part_login: false, secret_label: 'Bridge password',
   password: false, one_click_url: null, form_url: '/api/proton/sign-in' };
 // A Proton mailbox the module's sign-in form added, whose Bridge session was lost.
 const formBox = acct({ id: 5, label: 'me@proton.me', preset: 'proton', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', username: 'me@proton.me',
   module: true, status: 'reconnect_needed', last_error: 'authentication failed' });
+
+it("says that the plan's end stopped a mailbox a module's sign-in form connected, until a plan runs again", async () => {
+  plan.value = { plan: 'ended', read_only: true } as typeof plan.value;
+  routes['GET /api/presets'] = [200, { items: [protonForm] }];
+  accounts.presets = [];
+  await show({ ...formBox, last_error: "Your MailRules plan ended, so this mailbox's sign-in was deleted.", plan_ended: true });
+  await screen.findByRole('button', { name: 'Sign in to Proton Mail again for me@proton.me' });
+  expect(screen.getByText("Your MailRules plan ended, so this mailbox's sign-in was deleted.")).toBeTruthy();
+  expect(screen.queryByText(/no longer accepts/)).toBeNull();
+
+  plan.value = { plan: 'personal', read_only: false } as typeof plan.value;
+  expect(await screen.findByText("Proton Mail no longer accepts MailRules' sign-in. Sign in to Proton Mail again to start sorting; the mailbox's rules, activity and undo history stay.")).toBeTruthy();
+  expect(screen.queryByText(/plan ended/)).toBeNull();
+});
 
 it.each([
   ['the row', 'Reconnect me@proton.me'],
@@ -709,4 +746,39 @@ it('offers no Add mailbox once the plan has ended', async () => {
   await show(acct());
   expect(screen.queryByRole('button', { name: 'Add mailbox' })).toBeNull();
   plan.value = null;
+});
+
+const seatFull = 'Your plan allows 10 mailboxes, and 10 are connected already. Add a seat on Plan and billing for 5 more, or remove a mailbox first.';
+const teamFull = (refusal: string, seat_gives: number | null) => [200, { mailboxes: { used: 10, limit: 10, refusal, seat_gives }, ai_emails: null, first_cleanup: null, more: 'seats', upgrade_url: null }] as [number, unknown];
+
+it('takes an Owner whose team can add a seat to Plan and billing', async () => {
+  auth.user = { id: 1, email: 'ana@example.com', role: 'owner' };
+  routes['GET /api/limits'] = teamFull(seatFull, 5);
+  await show(acct());
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  const why = await screen.findByRole('status');
+  expect(why.querySelector('span')!.textContent).toBe(seatFull);
+  expect(within(why).getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual([['Plan and billing', '#/plan']]);
+});
+
+it.each(['admin', 'member'] as const)('offers an %s nothing to buy when every place is taken', async (role) => {
+  auth.user = { id: 1, email: 'ana@example.com', role };
+  const said = 'Your plan allows 10 mailboxes, and 10 are connected already. Ask an Owner of your team for more room, or remove a mailbox of your own first.';
+  routes['GET /api/limits'] = teamFull(said, null);
+  await show(acct());
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  const why = await screen.findByRole('status');
+  expect(why.querySelector('span')!.textContent).toBe(said);
+  expect(within(why).queryByRole('link')).toBeNull();
+});
+
+it('tells an Owner back from a one-click sign-in with no place left that a seat makes room', async () => {
+  auth.user = { id: 1, email: 'ana@example.com', role: 'owner' };
+  routes['GET /api/limits'] = teamFull(seatFull, 5);
+  location.hash = '#/accounts?mailbox_error=mailbox_limit';
+  await vi.waitFor(() => expect(router.querystring).toBe('mailbox_error=mailbox_limit'));
+  await show(acct());
+  const why = await screen.findByRole('alert');
+  expect(why.querySelector('span')!.textContent).toBe("Your plan has no room for another mailbox, so this one wasn't connected. Add a seat on Plan and billing for more room, or remove a mailbox first.");
+  expect(within(why).getByRole('link', { name: 'Plan and billing' }).getAttribute('href')).toBe('#/plan');
 });

@@ -1,6 +1,7 @@
 import * as accountsApi from '../api/accounts';
 import { ApiError } from '../api/client';
 import { subscribe } from '../api/events';
+import { readOnly } from './plan.svelte';
 import { flash } from './toast.svelte';
 
 export const accounts = $state<{
@@ -11,6 +12,12 @@ export const accounts = $state<{
   presets: accountsApi.Preset[];
   presetsError: string;
 }>({ list: [], loaded: false, error: '', presets: [], presetsError: '' });
+
+/**
+ * The plan's end stopped the mailbox and the plan is still ended: its `last_error` says what to do. Once a
+ * plan runs again nobody is to subscribe, and it only needs reconnecting.
+ */
+export const stoppedByPlanEnd = (a: accountsApi.Account) => a.plan_ended && readOnly();
 
 /** How each status reads and which dot it gets. A record, so a new status fails the build. */
 export const statuses: Record<accountsApi.AccountStatus, { label: string; dot: string }> = {

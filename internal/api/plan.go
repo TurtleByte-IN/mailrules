@@ -135,8 +135,9 @@ func PlanFeature(st *store.Store, modules []ext.Module, feature string) func(ctx
 var featureNames = map[string]string{"suggest": "Suggest from my mail", "notifications": "Notifications and webhooks", "draft_replies": "Draft replies",
 	"team": "Members and invitations"}
 
-// planRequired answers 403 plan_required for a feature the tenant's plan does not include.
-func (s *server) planRequired(w http.ResponseWriter, feature string) {
+// planRequired answers 403 plan_required for a feature the tenant's plan does not include: an Owner
+// is told to choose a plan that does, anyone else to ask one.
+func (s *server) planRequired(w http.ResponseWriter, r *http.Request, feature string) {
 	name, ok := featureNames[feature]
 	if !ok {
 		name = "This feature"
@@ -150,6 +151,9 @@ func (s *server) planRequired(w http.ResponseWriter, feature string) {
 	msg := name + " is not part of your plan."
 	if len(on) > 0 {
 		msg = name + " is part of " + strings.Join(on, " and ") + ". Choose it on Plan and billing to use it."
+		if !allowed(r, store.RoleOwner) {
+			msg = name + " is part of " + strings.Join(on, " and ") + ". Ask an Owner of your team to choose it on Plan and billing."
+		}
 	}
 	writeError(w, http.StatusForbidden, "plan_required", msg, "")
 }
@@ -163,7 +167,7 @@ func (s *server) planFeatureOnly(feature string, h http.HandlerFunc) http.Handle
 		case err != nil:
 			internalError(w, r, err)
 		case !ok:
-			s.planRequired(w, feature)
+			s.planRequired(w, r, feature)
 		default:
 			h(w, r)
 		}
@@ -211,7 +215,7 @@ func (s *server) readOnly(shrinks bool, next http.Handler) http.Handler {
 		case err != nil:
 			internalError(w, r, err)
 		case p.Ended() && (!shrinks || !allowed(r, store.RoleOwner)):
-			writeError(w, http.StatusForbidden, "plan_ended", ext.ErrPlanEnded.Error(), "")
+			writeError(w, http.StatusForbidden, "plan_ended", planEndedFor(user(r)).Error(), "")
 		default:
 			next.ServeHTTP(w, r)
 		}
@@ -263,6 +267,7 @@ type planJSON struct {
 	TrialEndsAt      int64              `json:"trial_ends_at"`
 	TrialDaysLeft    *int               `json:"trial_days_left"`
 	EndedAt          *int64             `json:"ended_at"`
+	SecretsDeleted   bool               `json:"secrets_deleted"`
 	SecretsDeletedAt *int64             `json:"secrets_deleted_at"`
 	RemovedAt        *int64             `json:"removed_at"`
 	ReadOnly         bool               `json:"read_only"`
@@ -306,10 +311,6 @@ func (s *server) planJSON(p store.PlanState, full bool) planJSON {
 	if p.Plan.Plan == store.PlanTrial {
 		left := int(math.Ceil(float64(p.TrialEnd-s.now().Unix()) / (24 * 3600)))
 		out.TrialDaysLeft = &left
-	}
-	if p.Ended() {
-		out.SecretsDeletedAt = unix(p.EndedAt + store.EndedSecretsDays*24*3600)
-		out.RemovedAt = unix(p.EndedAt + store.EndedRemovalDays*24*3600)
 	}
 	if !full {
 		return out
@@ -367,7 +368,8 @@ func (s *server) handlePlan(w http.ResponseWriter, r *http.Request) {
 
 // writePlan answers with the tenant's plan (planJSON) and how many seats the team uses,
 // counted as Members counts them: for a plan with seats, and, to an Owner (full), for any other,
-// whose team may be too big for it or for the next one.
+// whose team may be too big for it or for the next one. For a plan that ended it adds what was
+// deleted and when the rest is (store.Deletions).
 func (s *server) writePlan(w http.ResponseWriter, r *http.Request, status int, p store.PlanState, full bool) {
 	out := s.planJSON(p, full)
 	if out.Seats != nil || full {
@@ -377,6 +379,14 @@ func (s *server) writePlan(w http.ResponseWriter, r *http.Request, status int, p
 			return
 		}
 		out.SeatsUsed = &used
+	}
+	if p.Ended() {
+		d, err := s.store.Deletions(r.Context(), viewer(r).TenantID, s.now().Unix())
+		if err != nil {
+			internalError(w, r, err)
+			return
+		}
+		out.SecretsDeleted, out.SecretsDeletedAt, out.RemovedAt = d.SecretsDeleted, unix(d.SecretsAt), unix(d.RemovedAt)
 	}
 	writeJSON(w, status, out)
 }
@@ -534,9 +544,11 @@ const changeFailed = "The billing service did not confirm this change. Try again
 // payment for that change was declined.
 const paymentFailed = "Your last payment failed, so your plan can't be changed yet. Update the payment method in Manage billing, then try again."
 
-// billingFailed answers for an error of the billing module: 409 cancellation_scheduled or
-// payment_due, with the reason, for a change refused while the subscription is cancelled or a
-// payment is due, or whose own payment was declined, else 503 billing_error with message. The last is
+// billingFailed answers for an error of the billing module: 409 cancellation_scheduled, payment_due,
+// no_payment_method or charge_limit, with the reason, for a change refused while the subscription is
+// cancelled or a payment is due, whose own payment was declined, that has no payment method to charge
+// or that came after too many others; 409 email_refused for a checkout with an address the billing
+// service does not take; else 503 billing_error with message. The last is
 // logged as an error with what in its text: GlitchTip emails once for each text until its issue is
 // resolved, so an open one of a plan change must not hide that nobody can buy (MAI-443). what is a
 // constant, never anything of the customer's.
@@ -548,6 +560,15 @@ func billingFailed(w http.ResponseWriter, r *http.Request, what, message string,
 	case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined):
 		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
 		writeError(w, http.StatusConflict, "payment_due", paymentFailed, "")
+	case errors.Is(err, ext.ErrNoPaymentMethod):
+		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
+		writeError(w, http.StatusConflict, "no_payment_method", "Your plan has no payment method, so this change was not made. Add one in Manage billing, then try again.", "")
+	case errors.Is(err, ext.ErrChargeLimit):
+		slog.InfoContext(r.Context(), "billing refused a change", "what", what, "error", err.Error())
+		writeError(w, http.StatusConflict, "charge_limit", "Your plan was changed too many times in a short while, so this change was not made. Try again in an hour. If that doesn't work, try again tomorrow.", "")
+	case errors.Is(err, ext.ErrEmailRefused):
+		slog.WarnContext(r.Context(), "the billing service does not accept a buyer's email address: they cannot buy a plan", "what", what, "error", err.Error())
+		writeError(w, http.StatusConflict, "email_refused", "Checkout could not start, because our payment service doesn't accept your email address. Write to support@mailrules.app and we'll help you.", "")
 	default:
 		slog.ErrorContext(r.Context(), "billing failed: "+what, "error", err.Error())
 		writeError(w, statusUpstream, "billing_error", message, "")
@@ -1008,18 +1029,35 @@ func checkBilling(m ext.Module, publicGet map[string]bool, built map[string]bool
 	return nil
 }
 
-// planEnded is ext.ErrPlanEnded while the tenant's plan has ended, in a build that sells
+// endedAskOwner is ext.ErrPlanEnded to someone who cannot buy a plan.
+type endedAskOwner struct{}
+
+func (endedAskOwner) Error() string {
+	return "Your plan has ended, so MailRules sorts nothing and nothing can be changed. Ask an Owner of your team to subscribe."
+}
+
+func (endedAskOwner) Is(target error) bool { return target == ext.ErrPlanEnded }
+
+// planEndedFor is ext.ErrPlanEnded, whose text says what u can do about it.
+func planEndedFor(u store.User) error {
+	if u.Role != store.RoleOwner {
+		return endedAskOwner{}
+	}
+	return ext.ErrPlanEnded
+}
+
+// planEnded is planEndedFor u while their tenant's plan has ended, in a build that sells
 // plans: the read-only rule for what a module does on a person's behalf.
-func (s *server) planEnded(ctx context.Context, tenantID int64) error {
+func (s *server) planEnded(ctx context.Context, u store.User) error {
 	if s.billing() == nil {
 		return nil
 	}
-	p, err := s.store.TenantPlan(ctx, tenantID, s.now().Unix())
+	p, err := s.store.TenantPlan(ctx, u.TenantID, s.now().Unix())
 	if err != nil {
 		return fmt.Errorf("the tenant's plan: %w", err)
 	}
 	if p.Ended() {
-		return ext.ErrPlanEnded
+		return planEndedFor(u)
 	}
 	return nil
 }

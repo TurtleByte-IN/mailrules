@@ -174,7 +174,7 @@ func (s *server) seatsAgreed(ctx context.Context, tenantID int64, record string,
 // looked at the subscription, which has too few and gets no more now: nothing was bought. Any other error may be
 // silence, that tells nothing of the seats.
 func seatsRefused(err error) bool {
-	for _, refusal := range []error{ext.ErrPaymentDue, ext.ErrPaymentDeclined, ext.ErrChargeLimit, ext.ErrSeatsNotSold, ext.ErrNotSoldBySeat, ext.ErrPaused, ext.ErrPauseScheduled, ext.ErrCancellationScheduled, ext.ErrRenewing} {
+	for _, refusal := range []error{ext.ErrPaymentDue, ext.ErrPaymentDeclined, ext.ErrNoPaymentMethod, ext.ErrChargeLimit, ext.ErrSeatsNotSold, ext.ErrNotSoldBySeat, ext.ErrPaused, ext.ErrPauseScheduled, ext.ErrCancellationScheduled, ext.ErrRenewing} {
 		if errors.Is(err, refusal) {
 			return true
 		}
@@ -340,7 +340,7 @@ func lowerSeats(st *store.Store, b *ext.Billing) func(ctx context.Context, check
 			}
 		}
 		switch {
-		case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined), errors.Is(err, ext.ErrChargeLimit), errors.Is(err, ext.ErrSeatsNotSold), errors.Is(err, ext.ErrPaused):
+		case errors.Is(err, ext.ErrPaymentDue), errors.Is(err, ext.ErrPaymentDeclined), errors.Is(err, ext.ErrNoPaymentMethod), errors.Is(err, ext.ErrChargeLimit), errors.Is(err, ext.ErrSeatsNotSold), errors.Is(err, ext.ErrPaused):
 			return SeatsHeld{Until: now.Add(seatsHeldFor), Err: err}
 		case errors.Is(err, ext.ErrRenewing):
 			return SeatsHeld{Until: now.Add(renewingFor), Err: err}

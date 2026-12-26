@@ -74,9 +74,10 @@ type SeatLimit func(p PlanState) int
 // plan is taken.
 type SeatLimitError struct {
 	TenantID int64
-	Limit    int // the seats the plan has
-	Used     int // members and invitations waiting
-	Most     int // the most seats the plan sells, when no more can be bought; 0 while they can
+	Limit    int  // the seats the plan has
+	Used     int  // members and invitations waiting
+	Most     int  // the most seats the plan sells, when no more can be bought; 0 while they can
+	AskOwner bool // the reader cannot buy seats: an Owner can
 }
 
 func (e *SeatLimitError) Error() string {
@@ -95,7 +96,11 @@ func (e *SeatLimitError) Error() string {
 		return fmt.Sprintf("Your plan has %s, and all of them are taken by members and invitations waiting. Revoke an invitation or remove a member first. Need more than %d seats? Write to support@mailrules.app.",
 			seats, has)
 	}
-	return fmt.Sprintf("Your plan has %d seats, and all of them are taken by members and invitations waiting. Add seats on Plan and billing, or revoke an invitation or remove a member first.", e.Limit)
+	add := "Add seats on Plan and billing"
+	if e.AskOwner {
+		add = "Ask an Owner of your team to add seats"
+	}
+	return fmt.Sprintf("Your plan has %d seats, and all of them are taken by members and invitations waiting. %s, or revoke an invitation or remove a member first.", e.Limit, add)
 }
 
 // Is makes errors.Is(err, ErrSeatLimit) hold.

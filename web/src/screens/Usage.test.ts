@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Limits } from '../lib/api/limits';
 import type { StatsUsage } from '../lib/api/usage';
+import { auth } from '../lib/state/auth.svelte';
 import { limits } from '../lib/state/limits.svelte';
 import { usage } from '../lib/state/usage.svelte';
 import Usage from './Usage.svelte';
@@ -9,7 +10,7 @@ import Usage from './Usage.svelte';
 let reply: [status: number, body: unknown];
 /** GET /api/limits: self-host's, with no limits, unless a test sets a plan. */
 let plan: Limits;
-const selfHost: Limits = { mailboxes: null, ai_emails: null, first_cleanup: null, upgrade_url: null };
+const selfHost: Limits = { mailboxes: null, ai_emails: null, first_cleanup: null, more: null, upgrade_url: null };
 
 const stats = (over: Partial<StatsUsage> = {}): StatsUsage => ({
   range: 'month',
@@ -32,6 +33,7 @@ beforeEach(() => {
   // The state lives in module scope; each test starts it over.
   Object.assign(usage, { status: 'loading', error: '', summary: null });
   limits.value = null;
+  auth.user = { id: 1, email: 'ana@example.com', role: 'owner' };
   reply = [200, stats()];
   plan = selfHost;
   vi.stubGlobal(
@@ -122,7 +124,7 @@ describe('the plan', () => {
   });
 
   it('meters the mailboxes and the month’s AI-sorted emails against the plan', async () => {
-    plan = { ...selfHost, mailboxes: { used: 2, limit: 3, refusal: null }, ai_emails: ai() };
+    plan = { ...selfHost, mailboxes: { used: 2, limit: 3, refusal: null, seat_gives: null }, ai_emails: ai() };
     render(Usage);
     const region = await screen.findByRole('region', { name: 'Your plan' });
     expect(meter('Mailboxes')).toEqual(['2', '3', '2 of 3']);
@@ -152,6 +154,22 @@ describe('the plan', () => {
     expect(status.getAllByRole('link').map((a) => a.textContent)).toEqual(links);
     expect(status.getByRole('link', { name: 'Add your own model key' }).getAttribute('href')).toBe('#/settings');
     if (upgrade) expect(status.getByRole('link', { name: 'upgrade' }).getAttribute('href')).toBe(upgrade);
+  });
+
+  it.each([
+    ['owner', 'seats', null, 'Add your own model key or add seats on Plan and billing to have AI sort new mail again.', ['#/settings', '#/plan']],
+    ['owner', 'plan', '#/plan', 'Add your own model key or upgrade to have AI sort new mail again.', ['#/settings', '#/plan']],
+    ['owner', null, null, 'Add your own model key to have AI sort new mail again.', ['#/settings']],
+    ['admin', 'plan', null, 'Add your own model key, or ask an Owner of your team for a larger plan or more seats, to have AI sort new mail again.', ['#/settings']],
+    ['admin', 'seats', null, 'Add your own model key, or ask an Owner of your team for a larger plan or more seats, to have AI sort new mail again.', ['#/settings']],
+    ['member', 'seats', null, 'To have AI sort new mail again sooner, ask an Owner or Admin of your team.', []],
+  ] as const)('used up, tells an %s what they can do (more: %s)', async (role, more, upgrade, said, links) => {
+    auth.user = { id: 1, email: 'ana@example.com', role };
+    plan = { ...selfHost, ai_emails: ai({ used: 3000, paused: true }), more, upgrade_url: upgrade };
+    render(Usage);
+    const banner = await screen.findByRole('status');
+    expect(banner.textContent!.replace(/\s+/g, ' ').trim().endsWith('keep sorting. ' + said)).toBe(true);
+    expect(within(banner).queryAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(links);
   });
 
   it.each([

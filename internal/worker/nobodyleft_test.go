@@ -477,6 +477,107 @@ func TestPlanEndOneAddressRefusesTheWarning(t *testing.T) {
 	})
 }
 
+// Nobody loses anything before a day the app named to them, when who the deletion waited for turns out
+// to take no email or leaves (MAI-447).
+func TestPlanEndNothingGoesBeforeADayNamed(t *testing.T) {
+	const owner, mate, third = "owner@example.com", "mate@example.com", "third@example.com"
+	signIn := func(t *testing.T, w *planWorld, sub, email string, d int64) {
+		t.Helper()
+		if _, err := w.st.SignInIdentity(t.Context(), store.Identity{Provider: "workos", Subject: sub, Email: email, Tenant: "org_team"}, w.end+d*day, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(t *testing.T, days ...float64) *planWorld {
+		t.Helper()
+		w := newPlanWorld(t)
+		for _, d := range days {
+			w.at(t, w.job(w.sender), d)
+		}
+		return w
+	}
+	// reads checks that the app names the day want now, and goes that nothing is deleted before the day
+	// it is given, and all is on it.
+	reads := func(t *testing.T, w *planWorld, secrets bool, want int64) {
+		t.Helper()
+		got, err := w.st.Deletions(t.Context(), w.team, w.now.Unix())
+		named := got.RemovedAt
+		if secrets {
+			named = got.SecretsAt
+		}
+		if err != nil || named != w.end+want*day {
+			t.Errorf("on day %d the app names day %.2f, %v; want %d", (w.now.Unix()-w.end)/day, float64(named-w.end)/day, err, want)
+		}
+	}
+	goes := func(t *testing.T, w *planWorld, j PlanEnd, secrets bool, on int64) {
+		t.Helper()
+		kept := func() bool { return w.teamExists(t) && (!secrets || !w.plan(t).SecretsDeleted) }
+		for d := (w.now.Unix()-w.end)/day + 1; d <= on; d++ {
+			w.at(t, j, float64(d)-0.01)
+			if !kept() {
+				t.Fatalf("deleted before day %d, want day %d", d, on)
+			}
+		}
+		w.at(t, j, float64(on))
+		if kept() {
+			t.Errorf("not deleted on day %d", on)
+		}
+	}
+	t.Run("an address that refuses for the moment proves dead", func(t *testing.T) {
+		w := start(t, 0)
+		full := w.job(refuses{w.sender, []string{owner}})
+		for d := 23.0; d <= 28; d++ {
+			w.at(t, full, d)
+		}
+		reads(t, w, true, 35)
+		dead := w.job(brokenFor{w.sender, owner, errNoSuchUser})
+		w.at(t, dead, 32)
+		goes(t, w, dead, true, 39)
+	})
+	t.Run("someone comes back late with a dead address", func(t *testing.T) {
+		w := start(t, 0, 23, 30)
+		w.forget(t, "user_owner", w.end+80*day)
+		dead := w.job(brokenFor{w.sender, owner, errNoSuchUser})
+		w.at(t, dead, 83)
+		signIn(t, w, "user_owner", owner, 89)
+		w.now = time.Unix(w.end+89*day, 0)
+		reads(t, w, false, 96) // before the job has seen them
+		w.at(t, dead, 89)
+		reads(t, w, false, 96)
+		goes(t, w, dead, false, 96)
+	})
+	t.Run("a newcomer who was waited for leaves", func(t *testing.T) {
+		w := start(t, 0, 23, 30)
+		j := w.job(refuses{brokenFor{w.sender, owner, errNoSuchUser}, []string{third}})
+		w.at(t, j, 83)
+		signIn(t, w, "user_third", third, 85)
+		w.at(t, j, 85)
+		reads(t, w, false, 92)
+		w.now = w.now.Add(refusedEvery - time.Minute) // before it is sent to them again
+		reads(t, w, false, 92)
+		w.forget(t, "user_third", w.now.Unix())
+		goes(t, w, j, false, 92)
+	})
+	// While the only one who had the warning is away, it is sent to the dead address again and again.
+	t.Run("coming and going every day puts it off to day 104 at most", func(t *testing.T) {
+		w := start(t, 0, 23, 30)
+		j := w.job(brokenFor{w.sender, owner, errNoSuchUser})
+		w.at(t, j, 83)
+		for d := int64(84); d < 104; d++ {
+			w.forget(t, "user_mate", w.end+d*day)
+			w.at(t, j, float64(d)+0.4)
+			signIn(t, w, "user_mate", mate, d)
+			w.at(t, j, float64(d)+0.5)
+			if !w.teamExists(t) {
+				t.Fatalf("removed on day %d, though told a later one", d)
+			}
+		}
+		w.at(t, j, 90+store.RefusedNoticeDays)
+		if w.teamExists(t) {
+			t.Error("put off without end")
+		}
+	})
+}
+
 // refuses takes no email to addrs for the moment.
 type refuses struct {
 	mailer.Sender

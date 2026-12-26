@@ -71,6 +71,8 @@ type accountJSON struct {
 	// form, so its password and server are the module's and it reconnects through the
 	// module (store.Account.Module).
 	Module bool `json:"module"`
+	// PlanEnded: its secret was deleted after the plan ended, which is why it stopped (LastError).
+	PlanEnded bool `json:"plan_ended"`
 }
 
 // certJSON is a server certificate as the person checks it before accepting it.
@@ -91,9 +93,10 @@ type folderJSON struct {
 // accountJSON shapes an account as v sees it.
 func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Account) accountJSON {
 	out := accountJSON{ID: a.ID, Label: a.Label, Preset: a.Preset, Host: a.Host, Port: a.Port, TLSMode: a.TLSMode,
-		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: a.LastError,
+		Username: a.Username, WatchFolder: a.WatchFolder, Status: a.Status, LastError: s.lastError(ctx, v, a),
 		LastEventAt: ts(a.LastEventAt), Capabilities: append([]string{}, a.Capabilities...), CreatedAt: a.CreatedAt,
 		Shared: a.Shared, Mine: a.UserID == v.UserID, CertFingerprint: a.CertFingerprint, OneClick: a.OAuth, Module: a.Module || a.OAuth}
+	_, out.PlanEnded = store.PlanEndedError(a)
 	for _, c := range a.Capabilities {
 		out.CanMove = out.CanMove || c == "MOVE" || c == "UIDPLUS"
 	}
@@ -104,6 +107,24 @@ func (s *server) accountJSON(ctx context.Context, v store.Viewer, a store.Accoun
 		out.LastMailAt = ts(at)
 	}
 	return out
+}
+
+// lastError is a's LastError as v reads it: only an Owner is told to subscribe, anyone else to ask one.
+// The role is read now, since an event stream outlives a change of it.
+func (s *server) lastError(ctx context.Context, v store.Viewer, a store.Account) string {
+	askOwner, ok := store.PlanEndedError(a)
+	if !ok {
+		return a.LastError
+	}
+	u, err := s.store.User(ctx, v.UserID)
+	if err != nil {
+		slog.WarnContext(ctx, "could not read who sees a mailbox's status; shown as stored", "account", a.ID, "error", err.Error())
+		return a.LastError
+	}
+	if u.Role != store.RoleOwner {
+		return askOwner
+	}
+	return a.LastError
 }
 
 func foldersJSON(folders []store.Folder) []folderJSON {
@@ -332,7 +353,7 @@ func (s *server) handleAccountTest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.mailboxRoom(w, r, viewer(r).TenantID) {
+	if !s.mailboxRoom(w, r) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -415,7 +436,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.mailboxRoom(w, r, viewer(r).TenantID) {
+	if !s.mailboxRoom(w, r) {
 		return
 	}
 	c, ok := s.tryAccount(w, r, a, in.Password)
@@ -431,7 +452,7 @@ func (s *server) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "account_exists", "This mailbox is already connected.", "username")
 		return
 	}
-	acct, err := s.saveAccount(ctx, user(r).ID, c, in.Password)
+	acct, err := s.saveAccount(ctx, user(r), c, in.Password)
 	var full *store.MailboxLimitError
 	if errors.As(err, &full) { // another mailbox took the last place meanwhile
 		writeError(w, http.StatusConflict, "mailbox_limit", full.Error(), "")
@@ -461,12 +482,16 @@ func (s *server) alreadyConnected(ctx context.Context, tenantID int64, host, use
 	return false, nil
 }
 
-// saveAccount stores a mailbox for userID with its secret and what first connect found
+// saveAccount stores a mailbox for u with its secret and what first connect found
 // (folders, and the watch position: only mail that arrives from now on is sorted), and
-// starts watching it. One over the mailboxes the user's tenant may have (mailboxLimit) is a *store.MailboxLimitError, and nothing is stored.
-func (s *server) saveAccount(ctx context.Context, userID int64, c connected, secret string) (store.Account, error) {
-	c.account.UserID, c.account.CreatedAt = userID, s.now().Unix()
+// starts watching it. One over the mailboxes their tenant may have (mailboxLimit) is a
+// *store.MailboxLimitError, saying what u can do about it, and nothing is stored.
+func (s *server) saveAccount(ctx context.Context, u store.User, c connected, secret string) (store.Account, error) {
+	c.account.UserID, c.account.CreatedAt = u.ID, s.now().Unix()
 	acct, err := s.store.CreateAccountWithin(ctx, c.account, secret, s.mailboxLimit(), c.account.CreatedAt)
+	if full := (*store.MailboxLimitError)(nil); errors.As(err, &full) {
+		return store.Account{}, s.mailboxesFull(ctx, u, *full)
+	}
 	if err == nil {
 		err = s.store.SaveFolders(ctx, acct.ID, c.folders)
 	}

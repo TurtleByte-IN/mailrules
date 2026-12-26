@@ -1520,9 +1520,10 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusConflict || r.body.Error.Code != "payment_due" || r.body.Error.Message != owner {
 		t.Errorf("change = %d %s", r.status, r.raw)
 	}
-	for _, refusal := range []error{ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
+	clear := map[error]string{ext.ErrNoPaymentMethod: "no_payment_method", ext.ErrChargeLimit: "charge_limit", ext.ErrSeatsNotSold: "seats_not_sold"}
+	for refusal, code := range clear {
 		w.svc.set(func(s *seatService) { s.err = refusal })
-		invited(w.owner, statusUpstream, "billing_error", "")
+		invited(w.owner, http.StatusConflict, code, "")
 		waits(false, "nothing was bought")
 	}
 
@@ -1531,12 +1532,12 @@ func TestPaymentForASeatDeclined(t *testing.T) {
 	if r := w.switchTo(`{"plan":"team","interval":"month","seats":5}`); r.status != http.StatusAccepted {
 		t.Fatalf("change = %d %s", r.status, r.raw)
 	}
-	for _, refusal := range []error{ext.ErrPaymentDeclined, ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
+	for _, refusal := range []error{ext.ErrPaymentDeclined, ext.ErrNoPaymentMethod, ext.ErrChargeLimit, ext.ErrSeatsNotSold} {
 		w.svc.set(func(s *seatService) { s.seats, s.err = 3, refusal })
 		if errors.Is(refusal, ext.ErrPaymentDeclined) {
 			invited(w.owner, http.StatusConflict, "payment_due", owner)
 		} else {
-			invited(w.owner, statusUpstream, "billing_error", "")
+			invited(w.owner, http.StatusConflict, clear[refusal], "")
 		}
 		waits(false, "a clear refusal")
 	}
@@ -2167,8 +2168,8 @@ func TestRoleLostWhileASeatIsNotSold(t *testing.T) {
 		}
 	})
 	body := `{"email":"fourth@team.test","role":"member"}`
-	if r := w.admin.do(http.MethodPost, "/api/invitations", body); r.status != statusUpstream || r.body.Error.Code != "billing_error" {
-		t.Errorf("invitation = %d %s, want 503 billing_error", r.status, r.raw)
+	if r := w.admin.do(http.MethodPost, "/api/invitations", body); r.status != http.StatusConflict || r.body.Error.Code != "seats_not_sold" {
+		t.Errorf("invitation = %d %s, want 409 seats_not_sold", r.status, r.raw)
 	}
 	if _, err := w.owner.st.SeatCheck(t.Context(), w.tenant); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a seat check is queued (%v), want none", err)

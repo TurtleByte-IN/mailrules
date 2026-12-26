@@ -555,3 +555,36 @@ func TestPlanEndFollowedByAnother(t *testing.T) {
 		t.Errorf("the open screens were told %d times, want once", n)
 	}
 }
+
+// The day of a deletion depends on the warning before it, and the secrets are gone after it: open
+// screens read the plan again after each (MAI-447).
+func TestPlanEndTellsOpenScreens(t *testing.T) {
+	w := newPlanWorld(t)
+	_, live, cancel := w.hub.Subscribe(0)
+	defer cancel()
+	told := func(want bool, when string) {
+		t.Helper()
+		got := false
+		for {
+			select {
+			case e := <-live:
+				got = got || e.Name == events.PlanChanged && e.TenantID == w.team
+				continue
+			default:
+			}
+			break
+		}
+		if got != want {
+			t.Errorf("%s: plan.changed sent = %t, want %t", when, got, want)
+		}
+	}
+	j := w.job(w.sender)
+	w.at(t, j, 0)
+	told(true, "the plan ended and everyone was told")
+	w.at(t, j, 1)
+	told(false, "a day with nothing to do")
+	w.at(t, j, 23)
+	told(true, "the warning of the passwords")
+	w.at(t, j, 30)
+	told(true, "the passwords deleted")
+}

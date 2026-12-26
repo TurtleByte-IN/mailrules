@@ -107,7 +107,7 @@ func (s *server) handleStatsSummary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		health[i] = map[string]any{"account_id": a.ID, "label": a.Label, "preset": a.Preset, "username": a.Username, "folder_count": len(folders),
-			"status": a.Status, "last_event_at": ts(a.LastEventAt), "last_error": a.LastError}
+			"status": a.Status, "last_event_at": ts(a.LastEventAt), "last_error": s.lastError(ctx, v, a)}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range": name, "since": since.Unix(),
