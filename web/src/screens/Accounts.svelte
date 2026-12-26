@@ -80,7 +80,7 @@
   const detail = (a: Account) =>
     a.status === 'live'
       ? a.capabilities.includes('IDLE') ? 'push (IDLE) connected' : 'checked once a minute'
-      : a.status === 'cert_changed' || a.status === 'reconnect_needed' ? '' : a.last_error || statuses[a.status].label.toLowerCase();
+      : a.status === 'cert_changed' || a.status === 'reconnect_needed' || a.plan_ended ? '' : a.last_error || statuses[a.status].label.toLowerCase();
 
   /**
    * A mailbox a module connected that needs reconnecting signs in through the module again: a one-click one at
@@ -348,7 +348,7 @@
             </div>
             {#if a.status === 'auth_failed'}
               <div class="flex flex-[1_1_100%] flex-wrap items-center justify-between gap-2 rounded bg-trash-bg px-3 py-2 text-trash">
-                <span>Sign-in failed. Enter a new app password.</span>
+                <span>{a.plan_ended ? a.last_error : 'Sign-in failed. Enter a new app password.'}</span>
                 <button type="button" class="btn" aria-label="New app password for {a.label}" onclick={() => openEdit(a, 'password')}>New app password</button>
               </div>
             {/if}
@@ -374,7 +374,7 @@
               {/if}
             {/if}
           {:else if a.status === 'auth_failed'}
-            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">Sign-in failed. The person who added this mailbox needs to enter a new app password.</p>
+            <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{a.plan_ended ? a.last_error : 'Sign-in failed. The person who added this mailbox needs to enter a new app password.'}</p>
           {:else if a.status === 'reconnect_needed'}
             <p class="flex-[1_1_100%] rounded bg-trash-bg px-3 py-2 text-trash">{#if a.plan_ended}{a.last_error}{:else}{provider(a)} no longer accepts MailRules' sign-in. The person who added this mailbox needs to reconnect it.{/if}</p>
           {:else if a.status === 'cert_changed'}

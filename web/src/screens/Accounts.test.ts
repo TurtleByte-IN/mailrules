@@ -648,6 +648,17 @@ const protonForm = { name: 'proton', label: 'Proton Mail', host: '127.0.0.1', po
 const formBox = acct({ id: 5, label: 'me@proton.me', preset: 'proton', host: '127.0.0.1', port: 1143, tls_mode: 'starttls', username: 'me@proton.me',
   module: true, status: 'reconnect_needed', last_error: 'authentication failed' });
 
+it.each([
+  ['the person who added it', true, "Your MailRules plan ended, so this mailbox's password was deleted. Subscribe on Plan and billing, then enter a new app password to sort again."],
+  ['a teammate', false, "This mailbox's password was deleted when your MailRules plan ended. The person who added this mailbox needs to enter a new app password."],
+])("says to %s, once, that the plan's end stopped a password mailbox, not that its sign-in failed", async (_, mine, says) => {
+  await show(acct({ status: 'auth_failed', last_error: says, plan_ended: true, mine, shared: !mine }));
+  expect(await screen.findByText(says)).toBeTruthy(); // the whole text of one element
+  expect(document.body.textContent!.split(says)).toHaveLength(2);
+  expect(screen.queryByText(/^Sign-in failed\./)).toBeNull();
+  expect(!!screen.queryByRole('button', { name: /^New app password/ })).toBe(mine);
+});
+
 it("says that the plan's end stopped a mailbox a module's sign-in form connected", async () => {
   routes['GET /api/presets'] = [200, { items: [protonForm] }];
   accounts.presets = [];
