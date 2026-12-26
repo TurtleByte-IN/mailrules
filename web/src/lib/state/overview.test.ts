@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Account } from '../api/accounts';
 import { callsLine, health, healthLine, split } from './overview.svelte';
+import { plan } from './plan.svelte';
 
 const account = (over: Partial<Account> = {}): Account => ({
   id: 1, label: 'me@icloud.com', preset: 'icloud', host: 'imap.mail.me.com', port: 993, tls_mode: 'implicit', username: 'me@icloud.com', watch_folder: 'INBOX',
@@ -49,8 +50,20 @@ it("offers a teammate's mailbox that needs reconnecting no Reconnect: only the p
   expect(health(account({ status: 'reconnect_needed', mine: false, shared: true }))).toEqual({
     detail: 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.', chip: 'chip-trash' }));
 
-it.each([true, false])("says that the plan's end stopped a mailbox, not its provider (the viewer's own: %s)", (mine) =>
-  expect(health(account({ status: 'reconnect_needed', mine, last_error: 'Your MailRules plan ended.', plan_ended: true })).detail).toBe('Your MailRules plan ended.'));
+it.each([
+  ['one-click', true, true, 'Sign-in revoked or expired. Reconnect to sign in again.'],
+  ["teammate's one-click", true, false, 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.'],
+  ['sign-in-form', false, true, 'Sign-in revoked or expired. Reconnect to sign in again.'],
+  ["teammate's sign-in-form", false, false, 'Sign-in revoked or expired. The person who added this mailbox needs to reconnect it.'],
+])("says that the plan's end stopped a %s mailbox only while no plan runs", (_, one_click, mine, reconnect) => {
+  const a = account({ status: 'reconnect_needed', module: true, one_click, mine, last_error: 'Your MailRules plan ended.', plan_ended: true });
+  plan.value = { read_only: true } as typeof plan.value;
+  expect(health(a).detail).toBe('Your MailRules plan ended.');
+  plan.value = { read_only: false } as typeof plan.value;
+  expect(health(a).detail).toBe(reconnect);
+  plan.value = null;
+  expect(health(a).detail).toBe(reconnect);
+});
 
 it('offers nothing to do for a mailbox whose key service is unreachable: the daemon retries it', () =>
   expect(health(account({ status: 'key_unavailable' }))).toEqual({ detail: 'Key service unreachable · MailRules keeps trying, nothing to do', chip: 'chip-review' }));
