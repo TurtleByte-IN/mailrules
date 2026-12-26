@@ -738,6 +738,37 @@ describe('Company sign-in', () => {
     expect(fetchMock.mock.calls.some((c) => c[0] === '/api/company-sign-in')).toBe(false);
   });
 
+  it('tells an Owner whose team lost it when it stops, also on a plan that never has it', async () => {
+    as('owner');
+    const lost = (ends_at: number | null, more: Partial<PlanInfo> = {}): PlanInfo => {
+      const p = { ...teamPlan(3, false), ...more };
+      return { ...p, company_sign_in: { ...p.company_sign_in!, ends_at } };
+    };
+    const stops = /^Company sign-in stops on 14 Mar 2099\. From then on your team signs in by email\.$/;
+    const day = new Date(2099, 2, 14, 12).getTime() / 1000;
+    vi.spyOn(Date.prototype, 'toLocaleDateString').mockImplementation(function (this: Date) {
+      return `${this.getDate()} ${['Jan', 'Feb', 'Mar'][this.getMonth()]} ${this.getFullYear()}`;
+    });
+    try {
+      for (const p of [lost(day), lost(day, { plan: 'pro', seats: null })]) {
+        plan.value = p;
+        await show(on({ company_sign_in: false }));
+        expect(card().getByText(stops)).toBeTruthy();
+        expect(card().getByRole('link', { name: 'Open Plan and billing' })).toBeTruthy();
+        cleanup();
+      }
+      // The day has passed, or the team never had it.
+      for (const p of [lost(Date.now() / 1000 - 60), lost(null)]) {
+        plan.value = p;
+        await show(on({ company_sign_in: false }));
+        expect(card().queryByText(/stops on/)).toBeNull();
+        cleanup();
+      }
+    } finally {
+      vi.mocked(Date.prototype.toLocaleDateString).mockRestore();
+    }
+  });
+
   it('is not offered to an Admin of a team that may not use it, nor in a build that does not sell it', async () => {
     as('admin');
     plan.value = teamPlan(3, false);

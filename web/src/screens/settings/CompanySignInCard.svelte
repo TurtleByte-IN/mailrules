@@ -1,11 +1,13 @@
 <script lang="ts">
   import * as companySignIn from '../../lib/api/companySignIn';
+  import CompanySignInStops from '../../lib/components/CompanySignInStops.svelte';
   import { plan } from '../../lib/state/plan.svelte';
   import { settings } from '../../lib/state/settings.svelte';
 
   // Company sign-in (SAML or OIDC). While the team may use it (features.company_sign_in), its
   // Owners and Admins see how it stands and open the sign-in service's setup page. Otherwise the
-  // shell shows this to an Owner only, in a build that sells it, to say how to get it.
+  // shell shows this to an Owner only, in a build that sells it, to say how to get it and, when
+  // the team had it, when it stops.
 
   const wording: Record<companySignIn.Status, { label: string; chip: string; note: string }> = {
     not_set_up: { label: 'Not set up', chip: 'chip-neutral', note: 'Nobody signs in through your company yet.' },
@@ -96,8 +98,11 @@
       <p class="text-[12.5px] text-secondary">Each button opens the sign-in service's setup page in this tab, with a link that works once, for a few minutes. Your IT admin can do it from here: invite them as an Admin first.</p>
       {#if portalError}<p role="alert" class="text-[13px] text-trash">{portalError}</p>{/if}
     {/if}
-  {:else if offer}
-    <p class="text-[13px]">{offer}</p>
-    <a href="#/plan" class="btn self-start">Open Plan and billing</a>
+  {:else}
+    <CompanySignInStops info={plan.value} />
+    {#if offer}
+      <p class="text-[13px]">{offer}</p>
+      <a href="#/plan" class="btn self-start">Open Plan and billing</a>
+    {/if}
   {/if}
 </section>

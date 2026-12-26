@@ -2,6 +2,7 @@
   import type { Interval, PlanInfo, PlanTerms } from '../lib/api/plan';
   import * as planApi from '../lib/api/plan';
   import { openCheckout } from '../lib/checkout';
+  import CompanySignInStops from '../lib/components/CompanySignInStops.svelte';
   import ConfirmBox from '../lib/components/ConfirmBox.svelte';
   import PlanMeters from '../lib/components/PlanMeters.svelte';
   import { day, fullDay } from '../lib/format';
@@ -174,6 +175,7 @@
               </p>
             {/if}
           {:else}
+            <CompanySignInStops {info} />
             <p class="text-[13px] text-secondary">
               Your team signs in through your company's identity provider (SAML or OIDC). {cs.included_seats !== null ? `Included from ${cs.included_seats} seats, or add it now for ${price}.` : `Add it for ${price}.`}
             </p>

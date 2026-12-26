@@ -321,6 +321,15 @@ describe('company sign-in on the Team plan', () => {
     expect(calls.find((c) => c.call === 'POST /api/plan/company-sign-in')?.body).toEqual({ add_on: true });
   });
 
+  it('says when it stops for a team that lost it, beside the way to keep it', async () => {
+    const lost = team(3, { allowed: false, add_on: false });
+    daemon(() => ({ ...lost, company_sign_in: { ...lost.company_sign_in!, ends_at: Math.floor(Date.now() / 1000) + 86400 * 9 } }));
+    render(Plan);
+    const s = await section();
+    expect(s.getByText(/^Company sign-in stops on .+\. From then on your team signs in by email\.$/)).toBeTruthy();
+    expect(s.getByRole('button', { name: 'Add company sign-in' })).toBeTruthy();
+  });
+
   it('asks before removing an add-on the team needs, and says it ends', async () => {
     const current = team(3, { allowed: true, add_on: true });
     const calls = daemon(() => current, (call) => (call === 'POST /api/plan/company-sign-in' ? [202, current] : [404]));
