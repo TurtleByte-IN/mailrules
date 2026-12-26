@@ -221,6 +221,9 @@ func (s *Store) signIn(ctx context.Context, id Identity, now int64, seats SeatLi
 		if owner == u.ID {
 			u.Role = RoleOwner
 		}
+		if err := keepPlan(ctx, tx, tenantID, now); err != nil {
+			return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return SignedIn{}, fmt.Errorf("sign in identity: %w", err)
@@ -347,7 +350,10 @@ func (s *Store) takeEmail(ctx context.Context, tx *txn, id Identity, tenantID, u
 func (s *Store) createTenant(ctx context.Context, q querier, provider, externalID string, now int64) (int64, error) {
 	query := `SELECT mailrules_create_tenant(CAST(? AS text), CAST(? AS text), CAST(? AS BIGINT))`
 	if s.db.d != dialectPostgres {
-		query = `INSERT INTO tenants (provider, external_id, created_at) VALUES (?, ?, ?) RETURNING id`
+		// SQLite gives the number of the last tenant again once it is removed. One with a plan to
+		// end (plan_ends) must stay its own: a payment reported late is told by it.
+		query = `INSERT INTO tenants (id, provider, external_id, created_at)
+			SELECT MAX(id) + 1, ?, ?, ? FROM (SELECT id FROM tenants UNION ALL SELECT tenant_id FROM plan_ends) RETURNING id`
 	}
 	var id int64
 	err := q.QueryRowContext(ctx, query, null(provider), null(externalID), now).Scan(&id)

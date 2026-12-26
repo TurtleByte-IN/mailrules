@@ -217,7 +217,10 @@ paths:
         and the mailboxes' passwords and sign-in tokens are deleted, and, when they are their
         team's only member, its stored model API keys and the addresses of its notification
         destinations. The rest (rules, activity, settings) is removed 30 days later; a member of
-        a team takes the mailboxes they own and the team keeps the rest. Signing in again, with
+        a team takes the mailboxes they own and the team keeps the rest. In a build that sells
+        plans, the paid plan of a person who is their team's only member ends at once: it is
+        cancelled at the billing service, tried until the service confirms it, with no automatic
+        refund. A team that stays keeps its plan. Signing in again, with
         the same login or another, makes a new, empty account: the deleted one never comes
         back. The answer clears the session cookie; the client then goes where `sign_out` in
         the Session says, as after logout.

@@ -54,10 +54,6 @@ type Forget struct {
 	// signing secrets of its notification destinations: the person is the tenant's only
 	// member.
 	Keys bool
-	// Billed is whether the tenant went with the person, its only member, and has a record of
-	// the billing module's (Plan.Record), also of a plan that has ended: what it pays for may
-	// still run there. False when the person was forgotten before.
-	Billed bool
 }
 
 // IdentityMailboxes lists the mailboxes ForgetIdentity would take the secrets of, as things
@@ -204,12 +200,6 @@ func (s *Store) forget(ctx context.Context, provider, subject string, now int64,
 		return Forget{}, fmt.Errorf("forget identity: list mailboxes: %w", err)
 	}
 	out.Keys = alone
-	if alone && !again {
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) > 0 FROM plans WHERE tenant_id = ? AND record <> ''`, out.TenantID).
-			Scan(&out.Billed); err != nil {
-			return Forget{}, fmt.Errorf("forget identity: look for a billing record: %w", err)
-		}
-	}
 	if err := s.deleteSecrets(ctx, tx, out.TenantID, out.Accounts, out.Keys, forgottenMessage, forgottenOAuthMessage, now); err != nil {
 		return Forget{}, fmt.Errorf("forget identity: %w", err)
 	}
@@ -241,6 +231,13 @@ func (s *Store) forget(ctx context.Context, provider, subject string, now int64,
 	// A member who leaves a team that stays frees their seat.
 	if !again && !alone {
 		if err := queueSeatCheck(ctx, tx, out.TenantID, now); err != nil {
+			return Forget{}, fmt.Errorf("forget identity: %w", err)
+		}
+	}
+	// Nobody is left: what the team pays for ends too. One whose sign-in was deleted may come back
+	// until the removal, so theirs only stops renewing.
+	if alone && (!again || how != forgetDeleted) {
+		if err := queuePlanEnd(ctx, tx, out.TenantID, now, how == forgetDeleted); err != nil {
 			return Forget{}, fmt.Errorf("forget identity: %w", err)
 		}
 	}
@@ -460,7 +457,7 @@ func (s *Store) RemoveForgotten(ctx context.Context, userID, now int64) (Removal
 		return Removal{}, fmt.Errorf("remove forgotten user: %w", err)
 	}
 	if out.Tenant {
-		err = removeTenant(ctx, tx, out.TenantID)
+		err = removeTenant(ctx, tx, out.TenantID, now)
 	} else {
 		out.Rules, err = removeMember(ctx, tx, userID, out.TenantID, out.Accounts, now)
 	}
@@ -481,8 +478,13 @@ func (s *Store) RemoveForgotten(ctx context.Context, userID, now int64) (Removal
 // its secrets kept apart from that row no longer opens (crypto-shred). A backup of the
 // whole database holds its own copy of the key until the backup itself is gone. A removed
 // mailbox queued for its module keeps a copy of its secret that does not depend on the
-// tenant's key (queueRemovedMailboxes).
-func removeTenant(ctx context.Context, tx *txn, tenantID int64) error {
+// tenant's key (queueRemovedMailboxes). Its plan is queued to be ended at the billing service
+// first, at now (queuePlanEnd): a plan that ended for us may still be charged there, such as a
+// paused subscription that resumes.
+func removeTenant(ctx context.Context, tx *txn, tenantID, now int64) error {
+	if err := queuePlanEnd(ctx, tx, tenantID, now, false); err != nil {
+		return err
+	}
 	for _, q := range []struct{ what, query string }{
 		{"mailboxes", `DELETE FROM accounts WHERE tenant_id = ?`},
 		{"notices", `DELETE FROM notices WHERE tenant_id = ?`},
