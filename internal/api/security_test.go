@@ -24,7 +24,7 @@ func TestSecurityEvents(t *testing.T) {
 	s := &server{Options: Options{Modules: modules}, store: st, now: time.Now}
 	id := ext.Identity{Provider: "workos", Subject: "user_1", Email: "ann@team.test", Tenant: "org_1"}
 	req := func() *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		r.RemoteAddr = "203.0.113.9:4711"
 		return r
 	}
