@@ -254,10 +254,11 @@ type SecurityEvent struct {
 	Result string
 	// IP is the address the browser came from, as far as the daemon may believe it
 	// (MAILRULES_TRUSTED_PROXIES); empty for what no browser asked for, such as a plan the
-	// billing service changed.
+	// billing service changed, and for a command.
 	IP string
 	// TenantID and UserID are who did it; 0 when that is not known, as for most sign-ins that
-	// failed, or for a service.
+	// failed, or for a service. For a command, TenantID is whose data it was run on, 0 when that
+	// is everybody's, and UserID is 0: the program cannot know who sits at the terminal.
 	TenantID, UserID int64
 }
 
@@ -268,6 +269,13 @@ const (
 	SecurityPasswordChange = "password.changed"
 	SecurityAccountDeleted = "account.deleted"
 	SecurityOK             = "ok"
+	// SecurityCommand begins the Action of a command someone ran on the server that reads or
+	// changes what people keep in MailRules, such as command.rules_export. It is told twice, so
+	// that one whose terminal is closed is not missed: SecurityStarted, then SecurityOK or
+	// SecurityFailed, with the TenantID once it is known. Nothing given to the command is told.
+	SecurityCommand = "command."
+	SecurityStarted = "started"
+	SecurityFailed  = "failed"
 )
 
 // FailedSignIn is a sign-in that failed at the sign-in service, before the browser came back

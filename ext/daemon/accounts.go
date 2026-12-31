@@ -248,6 +248,7 @@ func (a accountsCLI) add(ctx context.Context, st *store.Store, acct store.Accoun
 		return err
 	}
 	acct.UserID = user.ID
+	commandOn(ctx, user.TenantID)
 
 	mb, username, err := dial(ctx, acct, password, a.tlsConfig, a.cloud)
 	if err != nil {
@@ -333,6 +334,7 @@ func (a accountsCLI) test(ctx context.Context, st *store.Store, id int64, watch 
 	if err != nil {
 		return err
 	}
+	commandOn(ctx, acct.TenantID)
 	if acct.OAuth {
 		// Only the module that connected it can sign in to it, and the command line runs none.
 		return fmt.Errorf("accounts test: account %d signs in with one-click sign-in; test it in the web UI: Mailboxes, then Test", id)

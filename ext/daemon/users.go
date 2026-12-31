@@ -80,6 +80,7 @@ func (u usersCLI) run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	commandOn(ctx, user.TenantID)
 
 	password, err := u.newPassword(*passwordFile)
 	if err != nil {

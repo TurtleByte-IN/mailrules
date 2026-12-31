@@ -71,6 +71,13 @@ func Run(args []string, version string, modules ...ext.Module) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	ctx, ended := tellCommand(ctx, args, modules)
+	err := run(ctx, args, version, modules)
+	ended(err)
+	return err
+}
+
+func run(ctx context.Context, args []string, version string, modules []ext.Module) error {
 	switch args[0] {
 	case "version":
 		fmt.Println(version)
@@ -543,6 +550,7 @@ func dryRunCmd(ctx context.Context, args []string, getenv func(string) string, o
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	commandOn(ctx, tenant)
 	if len(args) == 1 {
 		if err := st.SetDryRun(ctx, tenant, args[0] == "on"); err != nil {
 			return err
