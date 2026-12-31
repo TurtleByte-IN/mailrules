@@ -86,7 +86,7 @@ brew install --cask turtlebyte-in/tap/mailrules
 mailrules serve
 ```
 
-The release binaries are not signed or notarized by Apple. The cask removes the macOS quarantine attribute when it installs, so macOS opens the binary without a prompt.
+After v0.5.0, the macOS program is signed by its maker (Developer ID "Tilak Kumar", team `DS9S458A25`) and notarized by Apple, so macOS opens it without a warning. The first time it runs, macOS asks Apple about it, so the Mac must be online.
 
 `mailrules serve` runs in the foreground; stop it with Ctrl-C. It keeps its data in `./data`, relative to the directory you start it from, so start it from the same directory every time, or set a fixed data directory (see [Choosing a data directory](#choosing-a-data-directory)):
 
@@ -119,7 +119,7 @@ On macOS, check the archive with `shasum -a 256 --ignore-missing -c checksums.tx
 
 The archive holds the `mailrules` binary with the web UI built in, `LICENSE`, `README.md` and the systemd unit `deploy/mailrules.service`.
 
-On macOS, a binary downloaded with a browser is quarantined, and macOS refuses to open it because it is not signed. Remove the quarantine attribute:
+On macOS, releases after v0.5.0 are signed and notarized by Apple, and open as they are. v0.5.0 and older are not signed: macOS refuses to open one that was downloaded with a browser until you remove its quarantine attribute:
 
 ```bash
 xattr -d com.apple.quarantine mailrules
