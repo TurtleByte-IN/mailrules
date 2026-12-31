@@ -23,6 +23,27 @@ builds:
     ldflags:
       - -X main.version={{ .Version }} # the same variable the Makefile sets
 
+# The macOS programs are signed with TurtleByte's Developer ID and notarized by Apple before they
+# are packed, so macOS opens them without a warning. It runs on Linux too. A build without the
+# certificate in its environment (a snapshot on your machine) leaves them unsigned; the release
+# workflow stops when it is missing. A single program cannot carry Apple's ticket with it, so
+# macOS asks Apple for it the first time the program runs.
+# The .p12 (base64) must hold the whole chain: our certificate, Apple's G2 intermediate and Apple
+# Root CA. Without the root the signature does not meet its own requirement
+# (https://github.com/anchore/quill/issues/945). The certificate ends on 30 January 2028.
+notarize:
+  macos:
+    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
 archives:
   - formats: [tar.gz]
     files:
@@ -50,10 +71,3 @@ homebrew_casks:
     repository:
       owner: TurtleByte-IN
       name: homebrew-tap
-    hooks:
-      post:
-        # The binaries are not signed or notarized, so macOS would quarantine them.
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/mailrules"]
-          end
