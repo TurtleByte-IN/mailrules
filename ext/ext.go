@@ -16,7 +16,8 @@
 // setup (Module.Team), the three setup-help emails a new account's owner gets in its first
 // days (Module.SetupHelp), the key
 // service that holds the key every tenant's data key is wrapped under (Module.Keys),
-// every error the daemon logs, for an error tracker (Module.Errors), and every new person a
+// every error the daemon logs, for an error tracker (Module.Errors), a copy of its log
+// (Module.Log), and every new person a
 // sign-in made a user for, with the source they arrived with (Module.SignedUp).
 // ext/daemon runs the daemon with the modules a build compiles in.
 //
@@ -32,6 +33,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -205,6 +207,16 @@ type Module struct {
 	// must not log at error level itself (log a failure to send at warn): what it logs at
 	// error comes back to it.
 	Errors func(ctx context.Context, e ErrorEvent)
+	// Log, when set, is written every line the log of `serve` writes, from its start to its
+	// end, after standard error: one JSON object a call, with its newline, redaction included
+	// (see ErrorEvent), at the level the log is set to. A hosted build sends a copy of its
+	// log elsewhere with it. A line can hold what people named or wrote (a folder, a rule, a
+	// mail server's answer), so a module that sends lines to someone else chooses what goes.
+	//
+	// The code that logged waits for Write, which may be called from any goroutine, one line
+	// at a time: queue a copy of the line, which is reused afterwards, and return. What
+	// Write returns is ignored. It must not log.
+	Log io.Writer
 	// SignedUp, when set, is told of every person a sign-in made a user for (Host.SignIn,
 	// their first), with whether it made their tenant too and the source they arrived with
 	// (see SignUp, Source): a hosted build counts its sign-ups by channel with it. In a build

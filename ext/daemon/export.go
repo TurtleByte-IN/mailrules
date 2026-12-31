@@ -5,9 +5,39 @@ import (
 	"io"
 	"os"
 
+	"github.com/TurtleByte-IN/mailrules/ext"
 	"github.com/TurtleByte-IN/mailrules/internal/config"
 	"github.com/TurtleByte-IN/mailrules/internal/telemetry"
 )
+
+// moduleLogs writes each line to w, whose answer it returns, and then to each module that takes
+// the log (ext.Module.Log), whose answers it ignores.
+type moduleLogs struct {
+	w    io.Writer
+	logs []io.Writer
+}
+
+func (m moduleLogs) Write(p []byte) (int, error) {
+	n, err := m.w.Write(p)
+	for _, l := range m.logs {
+		_, _ = l.Write(p)
+	}
+	return n, err
+}
+
+// withModuleLogs returns w, or a moduleLogs over it when a module takes the log.
+func withModuleLogs(w io.Writer, modules []ext.Module) io.Writer {
+	m := moduleLogs{w: w}
+	for _, x := range modules {
+		if x.Log != nil {
+			m.logs = append(m.logs, x.Log)
+		}
+	}
+	if len(m.logs) == 0 {
+		return w
+	}
+	return m
+}
 
 // startExport starts the OpenTelemetry export of the metrics and the log when
 // OTEL_EXPORTER_OTLP_ENDPOINT is set (MAI-239). It returns where the log is to be written,
