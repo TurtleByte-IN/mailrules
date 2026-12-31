@@ -48,6 +48,7 @@ const (
 type Actor struct {
 	UserID int64
 	Name   string
+	IP     string // where their browser is; told with the change (Audited), never stored
 }
 
 type actorKey struct{}
@@ -92,6 +93,24 @@ func record(ctx context.Context, q querier, tenantID, at int64, action, target, 
 	return recordAs(ctx, q, tenantID, at, a, action, target, detail)
 }
 
+// Audited is a change the audit log recorded, without the names it has there (WithAudited).
+type Audited struct {
+	At       int64
+	TenantID int64
+	ActorID  int64 // 0: a service
+	IP       string
+	Action   string // one of the Audit* constants
+}
+
+// WithAudited returns the same store telling told of each row its audit log gets, once the
+// row's transaction is committed, on the goroutine that made the change.
+func (s *Store) WithAudited(told func(Audited)) *Store {
+	c, db := *s, *s.db
+	db.told = told
+	c.db = &db
+	return &c
+}
+
 // addressLike is a word holding an @: an email address, or something that may be one.
 var addressLike = regexp.MustCompile(`[^\s,;()<>"']*@[^\s,;()<>"']*`)
 
@@ -115,6 +134,9 @@ func recordAs(ctx context.Context, q querier, tenantID, at int64, a Actor, actio
 		`INSERT INTO audit_log (tenant_id, at, actor_id, actor, action, target, detail) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		tenantID, at, null(a.UserID), a.Name, action, target, withoutAddresses(detail)); err != nil {
 		return fmt.Errorf("record %s in the audit log: %w", action, err)
+	}
+	if t, ok := q.(*txn); ok && t.told != nil {
+		t.audited = append(t.audited, Audited{At: at, TenantID: tenantID, ActorID: a.UserID, IP: a.IP, Action: action})
 	}
 	return nil
 }

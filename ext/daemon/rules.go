@@ -156,6 +156,7 @@ func rulesDB(ctx context.Context, args []string, getenv func(string) string, out
 	if err != nil {
 		return err
 	}
+	commandOn(ctx, user.TenantID)
 
 	if args[0] == "export" {
 		f, err := sett.ExportRules(ctx, user.Viewer())

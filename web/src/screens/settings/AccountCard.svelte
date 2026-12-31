@@ -85,6 +85,9 @@
           {:else}
             <p><span class="font-semibold">Within 30 days:</span> your rules, activity and settings are deleted.</p>
           {/if}
+          <p>
+            <span class="font-semibold">For up to 180 days, or one year from 13 May 2027:</span> server logs keep your account number and IP address, but not your name, email address or emails.
+          </p>
           <p>This cannot be undone.</p>
         </div>
         <div class="flex flex-col gap-1.5">
