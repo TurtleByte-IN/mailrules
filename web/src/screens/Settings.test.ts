@@ -616,6 +616,7 @@ describe('Delete my account', () => {
     const dialog = card().getByRole('alertdialog', { name: 'Delete your account?' });
     expect(dialog.textContent).toContain('Right away: you are signed out, your mailboxes stop being sorted, and their passwords and sign-in tokens are deleted, with your model API keys and notification addresses.');
     expect(dialog.textContent).toContain('Within 30 days: your rules, activity and settings are deleted.');
+    expect(dialog.textContent).toContain('For up to 180 days, or one year from 13 May 2027: server logs keep your account number and IP address');
     expect(dialog.textContent).toContain('This cannot be undone.');
     expect(document.activeElement).toBe(card().getByLabelText('Type your email address, dee@example.com, to confirm'));
 

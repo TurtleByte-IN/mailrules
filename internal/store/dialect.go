@@ -77,8 +77,9 @@ func (r *row) Scan(dest ...any) error {
 
 // conn is the store's database.
 type conn struct {
-	db *sql.DB
-	d  dialect
+	db   *sql.DB
+	d    dialect
+	told func(Audited) // see WithAudited; nil tells nobody
 }
 
 var _ querier = (*conn)(nil)
@@ -197,7 +198,7 @@ func (c *conn) BeginTx(ctx context.Context, opts *sql.TxOptions) (*txn, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &txn{tx: tx, d: c.d}
+	t := &txn{tx: tx, d: c.d, told: c.told}
 	if tenant != 0 {
 		if err := t.scope(ctx, tenant, opts == nil || !opts.ReadOnly); err != nil {
 			_ = tx.Rollback()
@@ -209,8 +210,10 @@ func (c *conn) BeginTx(ctx context.Context, opts *sql.TxOptions) (*txn, error) {
 
 // txn is a transaction on the store's database.
 type txn struct {
-	tx *sql.Tx
-	d  dialect
+	tx      *sql.Tx
+	d       dialect
+	told    func(Audited)
+	audited []Audited // recorded in it, told once it is committed
 }
 
 var _ querier = (*txn)(nil)
@@ -251,8 +254,19 @@ func (t *txn) QueryRowContext(ctx context.Context, query string, args ...any) *r
 	return &row{r: t.tx.QueryRowContext(ctx, q, a...)}
 }
 
-// Commit commits the transaction.
-func (t *txn) Commit() error { return t.tx.Commit() }
+// Commit commits the transaction, then tells of what the audit log recorded in it (WithAudited).
+func (t *txn) Commit() error {
+	if err := t.tx.Commit(); err != nil {
+		return err
+	}
+	if t.told != nil {
+		for _, a := range t.audited {
+			t.told(a)
+		}
+	}
+	t.audited = nil
+	return nil
+}
 
 // Rollback abandons the transaction; after Commit it is a no-op that reports sql.ErrTxDone.
 func (t *txn) Rollback() error { return t.tx.Rollback() }

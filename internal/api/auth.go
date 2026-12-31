@@ -126,7 +126,7 @@ func (s *server) requireSession(next http.HandlerFunc) http.HandlerFunc {
 		// the policies then hide every other tenant's rows, even from a query that forgot to.
 		// What it changes is recorded in the tenant's audit log under them.
 		ctx := store.WithTenant(context.WithValue(r.Context(), userKey{}, u), u.TenantID)
-		ctx = store.WithActor(ctx, store.Actor{UserID: u.ID, Name: u.Email})
+		ctx = store.WithActor(ctx, store.Actor{UserID: u.ID, Name: u.Email, IP: s.clientIP(r)})
 		telemetry.AddAttrs(ctx, slog.Int64("tenant_id", u.TenantID)) // for what is logged about the request, its outer layers too
 		next(w, r.WithContext(ctx))
 	}
@@ -226,6 +226,7 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	s.security(r, ext.SecuritySignIn, ext.SecurityOK, u)
 	s.writeSession(w, r, http.StatusCreated, u)
 }
 
@@ -287,6 +288,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
 	now := s.now()
 	if wait := s.logins.blockedFor(ip, now); wait > 0 {
+		s.security(r, ext.SecuritySignIn, rateLimited, store.User{})
 		s.tooManyLogins(w, wait)
 		return
 	}
@@ -296,6 +298,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	account := accountKey(in.Email)
 	if wait := s.accountLogins.blockedFor(account, now); wait > 0 {
+		s.security(r, ext.SecuritySignIn, rateLimited, store.User{})
 		s.tooManyLogins(w, wait)
 		return
 	}
@@ -313,6 +316,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !crypto.VerifyPassword(hash, in.Password) || u.ID == 0 || u.PasswordHash == "" {
 		s.logins.fail(ip, now)
 		s.accountLogins.fail(account, now)
+		s.security(r, ext.SecuritySignIn, wrongPassword, u)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Wrong email or password.", "")
 		return
 	}
@@ -320,6 +324,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	s.security(r, ext.SecuritySignIn, ext.SecurityOK, u)
 	s.writeSession(w, r, http.StatusOK, u)
 }
 
@@ -338,6 +343,7 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	key := "password:" + strconv.FormatInt(u.ID, 10)
 	now := s.now()
 	if wait := s.logins.blockedFor(key, now); wait > 0 {
+		s.security(r, ext.SecurityPasswordChange, rateLimited, u)
 		s.tooManyLogins(w, wait)
 		return
 	}
@@ -348,6 +354,7 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	// A user made from a sign-in service's identity has no password to check or replace.
 	if u.PasswordHash == "" || !crypto.VerifyPassword(u.PasswordHash, in.CurrentPassword) {
 		s.logins.fail(key, now)
+		s.security(r, ext.SecurityPasswordChange, wrongPassword, u)
 		writeError(w, http.StatusBadRequest, "invalid_input", "The current password is wrong.", "current_password")
 		return
 	}
@@ -364,6 +371,7 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	s.security(r, ext.SecurityPasswordChange, ext.SecurityOK, u)
 	if err := s.startSession(w, r, u.ID); err != nil {
 		internalError(w, r, err)
 		return
@@ -373,9 +381,13 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		u, _, unknown := s.store.SessionUser(r.Context(), hashToken(c.Value), s.now().Unix())
 		if err := s.store.DeleteSession(r.Context(), hashToken(c.Value)); err != nil {
 			internalError(w, r, err)
 			return
+		}
+		if unknown == nil {
+			s.security(r, ext.SecuritySignOut, ext.SecurityOK, u)
 		}
 	}
 	s.setCookie(w, sessionCookie, "", true, -1)
@@ -454,6 +466,7 @@ func (s *server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.security(r, ext.SecurityAccountDeleted, ext.SecurityOK, u)
 	slog.InfoContext(r.Context(), "a person deleted their account", "user_id", u.ID, "tenant_id", u.TenantID)
 	// Finish here even if the browser goes away: the service may have deleted them already.
 	if err := s.finishLeaving(context.WithoutCancel(r.Context()), leaving); err != nil {

@@ -91,6 +91,22 @@ func identityUser(ctx context.Context, tx *txn, provider, subject string) (userI
 	return userID, tenantID, err
 }
 
+// IdentityUser is the user made from an identity and their tenant; ErrNotFound when there is
+// none.
+func (s *Store) IdentityUser(ctx context.Context, provider, subject string) (userID, tenantID int64, err error) {
+	ctx = s.tenantFor(ctx, ofIdentity, provider, subject)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, 0, fmt.Errorf("find identity: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	userID, tenantID, err = identityUser(ctx, tx, provider, subject)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		err = fmt.Errorf("find identity: %w", err)
+	}
+	return userID, tenantID, err
+}
+
 // ForgetIdentity is a person the sign-in service deleted. In one transaction it ends every
 // session of the identity's user, frees their email (a new identity may sign up with it at
 // once), deletes their secrets and schedules the removal of the rest of their data for

@@ -55,7 +55,8 @@ In the hosted version you can delete your MailRules account yourself: **Settings
 MailRules asks you to type the email address you sign in with, and the button stays off until it matches. Then:
 
 - **Right away**, you are signed out on every device, every mailbox stops being sorted, and its app password or sign-in token is deleted. If you are the only person in your team, your saved model API keys and the addresses of your notification destinations are deleted too. Your email address is free at once.
-- **Within 30 days**, everything else MailRules kept is deleted: your rules, sender rules, activity, settings and usage. If you are part of a team, your mailboxes and what MailRules recorded of them go, and the team keeps its rules and settings.
+- **Within 30 days**, everything else MailRules kept is deleted, except server logs: your rules, sender rules, activity, settings and usage. If you are part of a team, your mailboxes and what MailRules recorded of them go, and the team keeps its rules and settings.
+- **For up to 180 days**, and from 13 May 2027 for up to one year, server logs and records of sign-ins and account changes stay, as India's rules for such logs ask. They hold your account number and IP address, but no name, no email address and nothing from your emails.
 
 If you are the only person in your team and have a paid plan, the plan ends at once too and won't renew. MailRules cancels it at the payment service and keeps trying until the service confirms it. If a payment is already being taken, we'll refund it. To ask for a refund within 14 days of your first payment, write to support@mailrules.app. A team that stays keeps its plan.
 

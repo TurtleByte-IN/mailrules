@@ -250,6 +250,7 @@ func (h host) SignIn(w http.ResponseWriter, r *http.Request, id ext.Identity) (i
 	if err := h.s.startSession(w, r, u.ID); err != nil {
 		return 0, fmt.Errorf("sign in: start session: %w", err)
 	}
+	h.s.security(r, ext.SecuritySignIn, ext.SecurityOK, u)
 	return u.ID, nil
 }
 
@@ -321,7 +322,21 @@ func (s *server) forgetIdentity(ctx context.Context, provider, subject string,
 
 // SignInFailed sends the browser to the sign-in screen with code (ext.Host).
 func (h host) SignInFailed(w http.ResponseWriter, r *http.Request, code string) {
+	h.s.security(r, ext.SecuritySignIn, code, store.User{})
 	http.Redirect(w, r, "/?signin_error="+url.QueryEscape(code), http.StatusSeeOther)
+}
+
+// SignInFailedAtService tells the modules of a sign-in the service refused by itself (ext.Host).
+func (h host) SignInFailedAtService(ctx context.Context, f ext.FailedSignIn) error {
+	e := ext.SecurityEvent{Time: f.Time, Action: ext.SecuritySignIn, Result: f.Reason, IP: f.IP}
+	if f.Subject != "" {
+		var err error
+		if e.UserID, e.TenantID, err = h.s.store.IdentityUser(ctx, f.Provider, f.Subject); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	TellSecurity(h.s.Modules, e)
+	return nil
 }
 
 // signIn is the module that signs people in, or nil in a build with password sign-in.

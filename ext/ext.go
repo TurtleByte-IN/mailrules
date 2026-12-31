@@ -232,6 +232,51 @@ type Module struct {
 	// slow work (a call to another server) to a goroutine with a context of its own. One
 	// whose session then fails to start was still told, and is not told again.
 	SignedUp func(ctx context.Context, s SignUp)
+	// Security, when set, is told of every sign-in that worked or failed, every sign-out and
+	// password change, and every change to a tenant's mailboxes, members, invitations, settings,
+	// notification destinations and plan that its audit log records (SecurityEvent): a hosted
+	// build keeps them where the law asks for them. They are in the daemon's own log only as far
+	// as it says anything about them already, so Log is not handed the address. A change is told
+	// once it is stored, never one that was rolled back. It is called on the request's own
+	// goroutine: queue the event and return.
+	Security func(e SecurityEvent)
+}
+
+// SecurityEvent is one sign-in, or one change to an account (Module.Security). It names people
+// by number only, and holds no email address, no name and nothing of an email.
+type SecurityEvent struct {
+	Time time.Time
+	// Action is one of the Security* constants, or the audit log's name of a change, such as
+	// member.role_changed or mailbox.removed.
+	Action string
+	// Result is SecurityOK, or in a word why it failed: a SignIn* code, wrong_password,
+	// rate_limited, or what the sign-in service said (Host.SignInFailedAtService).
+	Result string
+	// IP is the address the browser came from, as far as the daemon may believe it
+	// (MAILRULES_TRUSTED_PROXIES); empty for what no browser asked for, such as a plan the
+	// billing service changed.
+	IP string
+	// TenantID and UserID are who did it; 0 when that is not known, as for most sign-ins that
+	// failed, or for a service.
+	TenantID, UserID int64
+}
+
+// What a SecurityEvent can say besides the audit log's own actions, and its Result when it worked.
+const (
+	SecuritySignIn         = "sign_in"
+	SecuritySignOut        = "sign_out"
+	SecurityPasswordChange = "password.changed"
+	SecurityAccountDeleted = "account.deleted"
+	SecurityOK             = "ok"
+)
+
+// FailedSignIn is a sign-in that failed at the sign-in service, before the browser came back
+// (Host.SignInFailedAtService).
+type FailedSignIn struct {
+	Provider, Subject string // who tried, when the service knows; an empty Subject otherwise
+	Time              time.Time
+	IP                string // the browser's, as the service saw it
+	Reason            string // in a word, such as invalid_credentials; never what was typed
 }
 
 // SignUp is a sign-in that made a user (Module.SignedUp).
@@ -1700,6 +1745,10 @@ type Host interface {
 	// from: they get one of their own instead (MAI-436). It changes nothing.
 	RemovedMember(ctx context.Context, id Identity) (bool, error)
 
+	// SignInFailedAtService tells the modules that ask (Module.Security) of a sign-in the
+	// service refused by itself, such as a wrong password, which the daemon would not hear of
+	// otherwise. It changes nothing. An error is the database's; tell it again then.
+	SignInFailedAtService(ctx context.Context, f FailedSignIn) error
 	// SignInFailed sends the browser back to the sign-in screen with code, one of the
 	// SignIn* codes (303 to /?signin_error=<code>).
 	SignInFailed(w http.ResponseWriter, r *http.Request, code string)

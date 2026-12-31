@@ -193,6 +193,9 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 	st, wst = st.WithKeyring(k.ring), wst.WithKeyring(k.ring)
 	next := api.NextPlan(modules)
 	st, wst = st.WithNextPlan(next), wst.WithNextPlan(next)
+	if told := api.Audited(modules); told != nil {
+		st, wst = st.WithAudited(told), wst.WithAudited(told)
+	}
 	if err := upgradeKeys(ctx, cfg, st, k); err != nil {
 		return err
 	}
