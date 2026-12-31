@@ -60,7 +60,7 @@ tar xzf mailrules_<version>_linux_amd64.tar.gz
 ./mailrules serve
 ```
 
-The macOS binaries are not signed; see [Install](docs/guide/install.md#single-binary) if macOS refuses to open one. To build from source, or to run MailRules as a systemd service, see [Install](docs/guide/install.md#build-from-source).
+Releases after v0.5.0 are signed and notarized for macOS; see [Install](docs/guide/install.md#single-binary) if macOS refuses to open an older one. To build from source, or to run MailRules as a systemd service, see [Install](docs/guide/install.md#build-from-source).
 
 ## First steps
 

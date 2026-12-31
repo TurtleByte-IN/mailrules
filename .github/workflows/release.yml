@@ -4,8 +4,9 @@ name: release
 # (MAI-340). See CONTRIBUTING.md, "Where CI runs".
 #
 # Pushing a tag v* (for example v0.1.4) releases MailRules in four steps:
-#   1. release: `make check`, then GoReleaser publishes the GitHub Release with the archives
-#      and checksums, not yet marked latest, and keeps the Homebrew cask as an artifact.
+#   1. release: `make check`, then GoReleaser signs and notarizes the macOS programs and
+#      publishes the GitHub Release with the archives and checksums, not yet marked latest,
+#      and keeps the Homebrew cask as an artifact.
 #   2. image: the multi-arch image from deploy/Dockerfile, pushed with its version tag only.
 #   3. verify: verify-release.yml installs every format on its platform and runs it.
 #   4. publish: only when verify's passed job reports every check succeeded (its `verified`
@@ -22,6 +23,8 @@ permissions: {}
 jobs:
   release:
     runs-on: ubuntu-latest
+    # Holds the Apple signing certificate and notary key; only a tag v* may use it.
+    environment: release
     permissions:
       contents: write # create the GitHub Release and upload its assets
     steps:
@@ -37,6 +40,18 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: make check
+      # Without these the macOS programs would go out unsigned, and macOS would refuse them.
+      - name: The Apple signing secrets are set
+        env:
+          P12: ${{ secrets.MACOS_SIGN_P12 }}
+          PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: |
+          for name in P12 PASSWORD ISSUER KEY_ID KEY; do
+            [ -n "${!name}" ] || { echo "::error::An Apple signing secret of the environment \"release\" is not set ($name)"; exit 1; }
+          done
       # GoReleaser's before hook runs `make web`, which builds the web app and copies it to
       # internal/web/dist/app, so every binary embeds the UI.
       - uses: goreleaser/goreleaser-action@v7
@@ -46,6 +61,11 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
       - uses: actions/upload-artifact@v5
         with:
           name: cask
