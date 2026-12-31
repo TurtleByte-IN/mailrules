@@ -87,9 +87,22 @@ func NewAnthropic(auth AnthropicAuth, model string, deps Deps) *Anthropic {
 	return &Anthropic{client: anthropicClient(auth, deps), auth: auth, model: model, deps: deps}
 }
 
+// takesTemperature reports whether a Claude model accepts a temperature: Haiku 4.5 and the
+// models of its time do, Haiku 5.5 and every other model since 4.7 refuse the request
+// (https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide, read 2026-12-31).
+func takesTemperature(model string) bool {
+	for _, old := range []string{"claude-3", "claude-haiku-4-5", "claude-sonnet-4-", "claude-opus-4-1", "claude-opus-4-5", "claude-opus-4-6"} {
+		if strings.HasPrefix(model, old) {
+			return true
+		}
+	}
+	return false
+}
+
 // Generate caches the system prompt and forces one call of a tool whose input
-// schema is schema, at temperature 0. Forced tool choice and temperature are
-// accepted by Haiku 4.5; newer Opus and Sonnet models reject both.
+// schema is schema, at temperature 0 where the model takes one. Every Haiku accepts a
+// forced tool, and Haiku 5.5 then answers without thinking first; newer Opus and Sonnet
+// models reject it.
 func (a *Anthropic) Generate(ctx context.Context, system, user string, schema json.RawMessage, out any) (Usage, error) {
 	u := Usage{Provider: "anthropic", Model: a.model}
 	input, err := schemaMap("anthropic", schema)
@@ -98,9 +111,8 @@ func (a *Anthropic) Generate(ctx context.Context, system, user string, schema js
 	}
 	delete(input, "type") // the SDK writes "type": "object" itself
 	params := anthropic.MessageNewParams{
-		Model:       anthropic.Model(a.model),
-		MaxTokens:   maxOutputTokens,
-		Temperature: anthropic.Float(0),
+		Model:     anthropic.Model(a.model),
+		MaxTokens: maxOutputTokens,
 		System: []anthropic.TextBlockParam{{
 			Text:         system,
 			CacheControl: anthropic.NewCacheControlEphemeralParam(),
@@ -112,6 +124,9 @@ func (a *Anthropic) Generate(ctx context.Context, system, user string, schema js
 			InputSchema: anthropic.ToolInputSchemaParam{ExtraFields: input},
 		}}},
 		ToolChoice: anthropic.ToolChoiceParamOfTool(answerTool),
+	}
+	if takesTemperature(a.model) {
+		params.Temperature = anthropic.Float(0)
 	}
 
 	var resp *anthropic.Message

@@ -22,7 +22,9 @@ type Prices map[string]map[string]Price
 // Jev from the worked example in the OpenRouter tutorial (476 input tokens
 // cost $0.000019992; output is free), Clef from the Workers AI model pages,
 // Haiku 4.5 from Anthropic's model table ($1 in, $5 out) with the cache rates
-// OpenRouter lists for the same model. OpenAI-compatible endpoints differ
+// OpenRouter lists for the same model, Haiku 5.5 from Anthropic's price page (read
+// 2026-12-31; a prompt over 100,000 tokens costs five times as much, and ours stay far
+// below that). OpenAI-compatible endpoints differ
 // per host, so they have no built-in entry: add them in MAILRULES_PRICES_FILE.
 func DefaultPrices() Prices {
 	return Prices{
@@ -31,7 +33,10 @@ func DefaultPrices() Prices {
 			"@cf/cloudflare/clef":       {Input: 0.24},
 			"@cf/cloudflare/clef-flash": {Input: 0.09},
 		},
-		"anthropic": {"claude-haiku-4-5": {Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25}},
+		"anthropic": {
+			"claude-haiku-4-5": {Input: 1, Output: 5, CacheRead: 0.1, CacheWrite: 1.25},
+			"claude-haiku-5-5": {Input: 0.1, Output: 0.5, CacheRead: 0.01, CacheWrite: 0.125},
+		},
 	}
 }
 
