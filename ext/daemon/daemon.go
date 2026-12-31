@@ -139,7 +139,7 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		return err
 	}
 	defer stopExport()
-	slog.SetDefault(telemetry.NewLogger(logOut, cfg.LogLevel, addressKey, errs...))
+	slog.SetDefault(telemetry.NewLogger(withModuleLogs(logOut, modules), cfg.LogLevel, addressKey, errs...))
 	if cfg.OTLPEndpoint != "" {
 		slog.Info("sending the metrics and the log to OpenTelemetry", "service_name", cfg.ServiceName, "environment", cfg.Environment)
 	}
