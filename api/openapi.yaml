@@ -3279,12 +3279,13 @@ components:
         since: { type: integer, format: int64, description: Start of the range }
         counts:
           type: object
-          required: [processed, sorted, trashed, review]
+          required: [processed, sorted, trashed, review, acted]
           properties:
             processed: { type: integer, description: Emails decided in the range }
             sorted: { type: integer, description: 'Of those, a rule or sender rule was applied (or recorded, in dry-run) and at least one of its actions is still in effect: the emails acted on, trashed ones included (`went.sorted` plus `went.trashed`). An email whose actions were all undone is not counted' }
             trashed: { type: integer, description: 'Emails with a trash action from the range that is in effect (or recorded, in dry-run)' }
             review: { type: integer, description: Waiting in Needs review now }
+            acted: { type: integer, description: 'Of the `sorted` ones, those MailRules really did something to in the mailbox: without the emails dry-run only recorded' }
         went:
           type: object
           description: Where the processed emails ended up, for the Overview bar. The four add up to `counts.processed`

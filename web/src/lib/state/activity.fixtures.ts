@@ -31,7 +31,7 @@ export const detail = (over: Partial<MessageDetail> = {}): MessageDetail => ({
 });
 
 export const stats: StatsSummary = {
-  range: 'day', since: 0, counts: { processed: 40, sorted: 31, trashed: 2, review: 3 }, went: { sorted: 29, inbox: 6, review: 3, trashed: 2 }, decided_without_model: 0.78, cost_usd: 0.01,
+  range: 'day', since: 0, counts: { processed: 40, sorted: 31, trashed: 2, review: 3, acted: 27 }, went: { sorted: 29, inbox: 6, review: 3, trashed: 2 }, decided_without_model: 0.78, cost_usd: 0.01,
   calls_by_model: [{ provider: 'jev', model: 'jev', purpose: 'decide', calls: 31, tokens_in: 12000, tokens_out: 400, cost_usd: 0.01 }],
   top_rules: [{ rule_id: 3, rule_name: 'Recruiters', hits: 9 }],
   quiet_rules: 0,

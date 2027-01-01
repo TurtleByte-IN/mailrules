@@ -111,7 +111,7 @@ func (s *server) handleStatsSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range": name, "since": since.Unix(),
-		"counts":                map[string]int{"processed": totals.Processed, "sorted": totals.Sorted, "trashed": totals.Trashed, "review": review},
+		"counts":                map[string]int{"processed": totals.Processed, "sorted": totals.Sorted, "trashed": totals.Trashed, "review": review, "acted": totals.Acted},
 		"went":                  map[string]int{"sorted": totals.WentSorted, "inbox": totals.WentNowhere, "review": totals.WentReview, "trashed": totals.WentTrash},
 		"decided_without_model": free, "cost_usd": cost, "calls_by_model": models, "top_rules": topRules, "quiet_rules": quiet, "accounts": health,
 	})
