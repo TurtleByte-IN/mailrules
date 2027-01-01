@@ -68,6 +68,7 @@ What the compose file sets up:
 - The container runs with a read-only root filesystem, no capabilities and `no-new-privileges`.
 - `MAILRULES_COOKIE_SECURE` defaults to `false`, for the same reason as with `docker run`. Set it to `true` in `deploy/.env` once a TLS reverse proxy is in front.
 - As with `docker run`, MailRules in the container cannot reach Proton Mail Bridge on this machine (see [Docker](#docker)).
+- It can reach an Ollama server on this machine, at `http://host.docker.internal:11434`. On Linux, Ollama needs one setting for that: see [MailRules in Docker, Ollama on the same computer](./models.md#mailrules-in-docker-ollama-on-the-same-computer).
 
 Put your settings in `deploy/.env`, never in the compose file itself. Compose passes on only the variables listed in the `environment:` section of `deploy/docker-compose.yml`. That is every setting in the [settings reference](./settings.md) except `MAILRULES_LISTEN`: inside the container MailRules must listen on `0.0.0.0:8080` for the published port to work, so change the port on your machine with `MAILRULES_PORT` instead.
 

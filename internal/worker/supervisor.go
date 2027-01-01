@@ -64,7 +64,7 @@ type Supervisor struct {
 	MovesEvery time.Duration // 0 = 10 minutes
 
 	// Timers. Zero means the default; tests shrink them.
-	RetryEvery    time.Duration // the retry job (pipeline.RetryEvery)
+	RetryEvery    time.Duration // how often the retry job looks for failed mail that is due (1 min)
 	ContactsEvery time.Duration // the Sent-folder rescan (6 h)
 	DrainTimeout  time.Duration // how long queued mail may take to finish at shutdown (10 s)
 	BackoffMin    time.Duration // first reconnect delay (1 s), doubling up to BackoffMax (5 min)
@@ -311,7 +311,9 @@ func (s *Supervisor) session(ctx context.Context, mb mail.Mailbox) error {
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { time.AfterFunc(or(s.DrainTimeout, 10*time.Second), cancel) })
 	defer stop()
-	retry := time.NewTicker(or(s.RetryEvery, pipeline.RetryEvery))
+	// It looks more often than pipeline.RetryEvery, the wait of one email: looking only that
+	// often finds an email that failed in between not due yet, and it waits almost twice as long.
+	retry := time.NewTicker(or(s.RetryEvery, time.Minute))
 	defer retry.Stop()
 	rescan := time.NewTicker(or(s.ContactsEvery, 6*time.Hour))
 	defer rescan.Stop()

@@ -108,7 +108,7 @@ The log has a line at level `ERROR` that starts with "the decision model cannot 
 
 ### Problems with an Ollama decision model
 
-With **Ollama decision model**, the reason on the card says what to do. Then click **Sort again**.
+With **Ollama decision model**, the reason on the card says what to do. The card appears after the last retry, about half an hour after the email came; the log has the reason at once. Once the cause is gone, emails still being retried are sorted by themselves. For those already in Needs review, click **Sort again**.
 
 | The reason says | What to do |
 | --- | --- |
@@ -116,7 +116,7 @@ With **Ollama decision model**, the reason on the card says what to do. Then cli
 | "the Ollama server does not have this model" | Run `ollama pull` with the model's name on the Ollama server, such as `ollama pull tev1:4b`. |
 | "only decision models … work here" | The name is a chat model's. Enter `tev1:4b`, `tev1:0.8b` or `nimble`, or choose **Ollama on my server**. |
 | "the email and the rules are too long for this model" | Shorten the descriptions of your rules, or lower `MAILRULES_BODY_CHARS` and restart. |
-| "the Ollama server cannot be reached" | Ollama is not running, or its URL is not right as seen from MailRules. In Docker, `localhost` is the container itself. |
+| "the Ollama server cannot be reached" | Ollama is not running, or its URL is not right as seen from MailRules. In Docker, `localhost` is the container itself: see [MailRules in Docker, Ollama on the same computer](./models.md#mailrules-in-docker-ollama-on-the-same-computer). |
 | "the Ollama server did not answer in time" | Loading the model and answering took more than 2 minutes. Use a smaller model, such as `tev1:0.8b`. |
 
 ### When only the fallback model cannot be reached
