@@ -23,12 +23,16 @@ const (
 	planEndsBatch = 20
 	// planEndTimeout bounds one call to the billing module.
 	planEndTimeout = 2 * time.Minute
+	// planEndClaim is how long a worker has a plan to itself: well past planEndTimeout, so that it
+	// lapses only when the worker is gone. Another daemon goes on with the plan then.
+	planEndClaim = 5 * time.Minute
 )
 
 // planEndWorker has the billing module end the plan of each tenant nobody is left in
 // (store.PlanEnd), at least once: it stays queued, across restarts and for as long as it takes,
 // until the module says that nothing can be charged any more. One that keeps failing is an error
-// (report), so that a person can step in. A build that sells no plans (end is nil) has nothing to end.
+// (report), so that a person can step in. Of several daemons on one database one at a time works on
+// a plan (store.ClaimPlanEnd). A build that sells no plans (end is nil) has nothing to end.
 type planEndWorker struct {
 	store *store.Store
 	end   func(ctx context.Context, e ext.PlanEnd) (ext.PlanEndAnswer, error)
@@ -88,8 +92,11 @@ func (w *planEndWorker) once(ctx context.Context) error {
 		if ctx.Err() != nil || w.clock().Before(w.busyUntil) {
 			break
 		}
-		// The calls before may have taken minutes: somebody may have come back meanwhile.
-		e, err := w.store.DuePlanEnd(ctx, e.TenantID, w.clock().Unix())
+		// The calls before may have taken minutes: somebody may have come back meanwhile, or another
+		// daemon works on it.
+		now := w.clock()
+		tenant := e.TenantID
+		e, err := w.store.ClaimPlanEnd(ctx, tenant, now.Unix(), now.Add(planEndClaim).Unix())
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -97,7 +104,7 @@ func (w *planEndWorker) once(ctx context.Context) error {
 			err = w.endOne(ctx, e)
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("plan of tenant %d: %w", e.TenantID, err))
+			errs = append(errs, fmt.Errorf("plan of tenant %d: %w", tenant, err))
 		}
 	}
 	if ctx.Err() == nil {

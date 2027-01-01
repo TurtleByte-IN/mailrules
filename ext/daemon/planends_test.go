@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +177,104 @@ func TestPlanEndOfAPersonWhoComesBack(t *testing.T) {
 	// The second may have been stopped by a call before; the module knows from its state it was not.
 	if want := []string{"first: stop sub_1", "second: undo ", "first: undo sub_1"}; !slices.Equal(did, want) {
 		t.Fatalf("the module did %q, want %q", did, want)
+	}
+}
+
+// Two daemons look at the same moment (MAI-476). One asks the module, and its note that the
+// cancellation is ours stays, also when somebody comes back before it is done: the other waits for
+// it. A daemon that died holds the plan up only until its claim lapses.
+func TestTwoPlanEndWorkersAtOnce(t *testing.T) {
+	ctx := t.Context()
+	st, _ := storetest.New(t)
+	at := time.Unix(1_000_000, 0)
+	team := leftTeams(t, st, 1, at)[0]
+	now := at.Add(time.Minute)
+	var mu sync.Mutex
+	var did []string
+	done := func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		did = append(did, what)
+	}
+	worker := func(end func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error)) *planEndWorker {
+		return &planEndWorker{store: st, now: func() time.Time { return now }, end: end}
+	}
+	asked, others, recorded := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	first := worker(func(ctx context.Context, e ext.PlanEnd) (ext.PlanEndAnswer, error) {
+		close(asked)
+		<-others
+		_ = e.Keep(ctx, "ours") // it fails once somebody came back
+		done("first: cancel")
+		return ext.PlanEndAnswer{State: "ours"}, nil
+	})
+	// The module finds the subscription cancelled and cannot tell by whom: it notes nothing.
+	second := worker(func(_ context.Context, e ext.PlanEnd) (ext.PlanEndAnswer, error) {
+		if e.CameBack {
+			done("second: undo " + e.State)
+			return ext.PlanEndAnswer{}, nil
+		}
+		done("second: cancelled already")
+		go func() { others <- struct{}{} }()
+		<-recorded
+		return ext.PlanEndAnswer{State: e.State}, nil
+	})
+	failed := make(chan error, 1)
+	go func() {
+		defer close(recorded)
+		failed <- first.once(ctx)
+	}()
+	<-asked
+	look := func() {
+		t.Helper()
+		if err := second.once(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look()
+	if _, err := st.SignInIdentity(ctx, teamOwner("owner0"), at.Unix()+10, nil); err != nil {
+		t.Fatal(err)
+	}
+	look()
+	select {
+	case others <- struct{}{}:
+	case <-recorded:
+	}
+	<-recorded
+	if err := <-failed; err != nil {
+		t.Fatal(err)
+	}
+	look()
+	if want := []string{"first: cancel", "second: undo ours"}; !slices.Equal(did, want) {
+		t.Fatalf("the module did %q, want %q", did, want)
+	}
+
+	// The next time the first dies in the middle: it records nothing, and what it says long after
+	// that changes nothing.
+	if _, err := st.ForgetIdentity(ctx, "workos", "owner0", now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	dead, err := st.ClaimPlanEnd(ctx, team.TenantID, now.Unix(), now.Add(planEndClaim).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	did, now = nil, now.Add(planEndClaim-time.Second)
+	look()
+	if len(did) != 0 {
+		t.Fatalf("the module did %q while the plan was another's", did)
+	}
+	now = now.Add(time.Second)
+	second.end = func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error) {
+		if err := st.PlanEnded(ctx, dead, "old", 0); err != nil {
+			t.Error(err)
+		}
+		if err := st.KeepPlanEndState(ctx, dead, "old"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("keeping a state under a claim that lapsed = %v", err)
+		}
+		return ext.PlanEndAnswer{State: "new", Again: now.Add(time.Hour)}, nil
+	}
+	look()
+	if es, err := st.WaitingPlanEnds(ctx, now.Add(time.Hour).Unix(), 10); err != nil || len(es) != 1 || es[0].State != "new" {
+		t.Fatalf("after a daemon died: %+v, %v; want the other's answer", es, err)
 	}
 }
 
