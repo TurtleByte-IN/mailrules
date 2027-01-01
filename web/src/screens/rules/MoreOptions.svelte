@@ -6,9 +6,10 @@
   import type { Extras } from './text';
 
   // Shared by the rule editor and the condition builder; `id` keeps their control ids apart.
-  // `problems` are the refused saves; those of these controls (`parts`) are shown here.
-  let { id, value, onchange, stackLabel, draftLabel = 'Draft a reply (never sent automatically)', problems = [] }: { id: string; value: Extras; onchange: (patch: Partial<Extras>) => unknown; stackLabel: string; draftLabel?: string; problems?: { part: string; message: string }[] } = $props();
-  const parts = ['account_id', 'stack', 'notify', 'draft'];
+  // `problems` are the refused saves; those of these controls (`parts`) are shown here. `onchange` is told
+  // when it was the reply instruction that changed: it is part of `draft`, but refused on its own.
+  let { id, value, onchange, stackLabel, draftLabel = 'Draft a reply (never sent automatically)', problems = [] }: { id: string; value: Extras; onchange: (patch: Partial<Extras>, part?: string) => unknown; stackLabel: string; draftLabel?: string; problems?: { part: string; message: string }[] } = $props();
+  const parts = ['account_id', 'stack', 'notify', 'draft', 'instruction'];
   const bad = (part: string) => (problems.some((p) => p.part === part) ? { 'aria-invalid': true, 'aria-describedby': `${id}-${part}-problem` } : {});
 
   // Notifications exist only in a build with their module; the destinations are fetched once
@@ -23,7 +24,13 @@
   const instruction = new Draft(() => value.draft?.instruction ?? '');
   function saveInstruction(e: Event & { currentTarget: HTMLInputElement }) {
     const text = (instruction.value = e.currentTarget.value);
-    instruction.save(() => onchange({ draft: { instruction: text, read_previous: !!value.draft?.read_previous } }), 'keep');
+    instruction.save(() => onchange({ draft: { instruction: text, read_previous: !!value.draft?.read_previous } }, 'instruction'), 'keep');
+  }
+
+  /** Turned off, what was typed as the instruction goes with it. */
+  async function toggleDraft() {
+    const off = !!value.draft;
+    if ((await onchange({ draft: off ? null : { instruction: '', read_previous: false } })) !== false && off) instruction.drop();
   }
 
   /** The rule's destinations with `dest` ticked or unticked, in the order Settings lists them. */
@@ -69,11 +76,11 @@
 {/if}
 {#if drafting}
   <label class="flex items-center gap-2.5 text-[13.5px]">
-    <input type="checkbox" checked={!!value.draft} {...bad('draft')} onchange={() => onchange({ draft: value.draft ? null : { instruction: '', read_previous: false } })} />{draftLabel}
+    <input type="checkbox" checked={!!value.draft} {...bad('draft')} onchange={toggleDraft} />{draftLabel}
   </label>
   {#if value.draft}
     {@const d = value.draft}
-    <input class="field" aria-label="How should the reply sound?" placeholder="For example: polite no, not looking right now" maxlength="300" bind:value={() => instruction.value, (text) => (instruction.value = text)} {...bad('draft')} onchange={saveInstruction} onblur={() => instruction.leave()} />
+    <input class="field" aria-label="How should the reply sound?" placeholder="For example: polite no, not looking right now" maxlength="300" bind:value={() => instruction.value, (text) => (instruction.value = text)} {...{ ...bad('draft'), ...bad('instruction') }} onchange={saveInstruction} onblur={() => instruction.leave()} />
     <label class="flex items-center gap-2.5 text-[13.5px]">
       <input type="checkbox" checked={d.read_previous} {...bad('draft')} onchange={() => onchange({ draft: { ...d, read_previous: !d.read_previous } })} />Also read the previous message in the thread
     </label>
