@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,13 +39,31 @@ func (w *planWorld) comeBack(t *testing.T, days int64) {
 }
 
 // captureLog has the default logger write to the returned buffer until the test ends.
-func captureLog(t *testing.T) *bytes.Buffer {
+func captureLog(t *testing.T) *lockedLog {
 	t.Helper()
-	var out bytes.Buffer
+	out := &lockedLog{}
 	old := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(old) })
-	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
-	return &out
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, nil)))
+	return out
+}
+
+// lockedLog is a log that a test reads while the mailboxes of its supervisors still write to it.
+type lockedLog struct {
+	mu  sync.Mutex
+	out bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.out.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.out.String()
 }
 
 // both runs, at end+days, the job and the one that removes forgotten people's data, and returns
@@ -772,7 +791,7 @@ func TestTrialReminderNobodyLeftToTell(t *testing.T) {
 			t.Fatalf("steps %d, %v; want none and no failure", n, err)
 		}
 	}
-	if len(sender.Sent()) != 0 || log.Len() != 0 {
+	if len(sender.Sent()) != 0 || len(log.String()) != 0 {
 		t.Fatalf("sent %q, logged %q; want nothing", subjects(sender), log.String())
 	}
 	signIn(now.Unix())
