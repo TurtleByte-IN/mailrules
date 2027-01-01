@@ -47,11 +47,42 @@ OLLAMA_URL=http://localhost:11434
 MAILRULES_DECIDER_MODEL=tev1:4b
 ```
 
-When MailRules runs in Docker, `localhost` is the container itself: use the address of the machine Ollama runs on, and make Ollama listen on it (`OLLAMA_HOST`, see [Ollama's FAQ](https://docs.ollama.com/faq)).
+When MailRules runs in Docker, `localhost` is the container itself. See the next section for the address to enter.
+
+`tev1:4b` is the model we suggest. We have not tried `nimble`.
 
 To keep every email on your network, leave the Anthropic API key unset or empty **Fallback model**: with both set, emails the decision model is unsure about also go to Claude. Do not use a model whose name ends in `cloud`, which Ollama runs on its own servers. Without the fallback, more emails wait in **Needs review**.
 
 What can go wrong is said in the reason on the email in **Needs review**; see [Problems with an Ollama decision model](./troubleshooting.md#problems-with-an-ollama-decision-model).
+
+### MailRules in Docker, Ollama on the same computer
+
+This holds for both Ollama choices. Enter this as the **Ollama server URL**, or as `OLLAMA_URL`:
+
+```
+http://host.docker.internal:11434
+```
+
+**Mac and Windows.** That is all: Docker Desktop and OrbStack give the computer this name, and Ollama needs no change.
+
+**Linux.** Two more things are needed:
+
+1. **The name.** `deploy/docker-compose.yml` sets it since 0.7.0. With `docker run`, add `--add-host=host.docker.internal:host-gateway` before the image's name.
+2. **Ollama must listen where containers can reach it.** As installed it answers only `127.0.0.1`, which a container cannot reach. Run `sudo systemctl edit ollama`, add these lines, and then run `sudo systemctl restart ollama`:
+
+   ```ini
+   [Unit]
+   After=docker.service
+
+   [Service]
+   Environment="OLLAMA_HOST=172.17.0.1"
+   ```
+
+   `172.17.0.1` is the computer's usual address on Docker's own network; `ip -4 addr show docker0` shows yours. The `ollama` command needs it too from then on: `OLLAMA_HOST=172.17.0.1 ollama pull tev1:4b`. With a firewall, allow port 11434 from Docker's networks.
+
+Ollama asks for no password. `OLLAMA_HOST=0.0.0.0` also works, but then every computer that can reach this one can use your Ollama, unless a firewall stops it.
+
+When Ollama runs on another computer, enter that computer's address, such as `http://192.168.1.20:11434`, and have Ollama listen on it.
 
 ## Thresholds and the fallback model
 

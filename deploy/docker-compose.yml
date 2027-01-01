@@ -26,6 +26,10 @@ services:
       # Reachable from this machine only. To expose it, put a reverse proxy with TLS in
       # front rather than changing this to 0.0.0.0.
       - "127.0.0.1:${MAILRULES_PORT:-8080}:8080"
+    extra_hosts:
+      # On Linux too, host.docker.internal is then this machine, so MailRules can reach an
+      # Ollama server on it: see docs/guide/models.md. Docker Desktop has the name anyway.
+      - "host.docker.internal:host-gateway"
     volumes:
       # The SQLite database and master.key. Losing master.key loses every stored mailbox
       # password and provider key, so back the volume up as a whole.
