@@ -2234,7 +2234,7 @@ export interface components {
             priority: number;
             /** @description Also applies after another rule matched; condition-only */
             stack: boolean;
-            /** @description Per-rule decider override: a decider name (jev, clef, anthropic) or name:model (clef:clef-flash, ollama:llama3.2; openai and ollama always need the model); empty = the default. An email is decided by the model of its highest-priority candidate rule that names one. A model that cannot be used (its key is not set) falls back to the default */
+            /** @description Per-rule decider override: a decider name (jev, clef, anthropic, ollama-decision) or name:model (clef:clef-flash, ollama:llama3.2, ollama-decision:nimble; openai and ollama always need the model); empty = the default. An email is decided by the model of its highest-priority candidate rule that names one. A model that cannot be used (its key is not set) falls back to the default */
             model: string;
             /** @description null = the default threshold */
             min_confidence: number | null;
@@ -2759,7 +2759,7 @@ export interface components {
             at: number;
             /** @description The step that settled where the email is now */
             active: boolean;
-            /** @description What the decision model (Jev, Clef) gave each rule it chose between, likeliest first. Empty when the model gives no such spread (a generative model), when none was asked, and for steps that are not a decision */
+            /** @description What the decision model (Jev, Clef, one on Ollama) gave each rule it chose between, likeliest first. Empty when the model gives no such spread (a generative model), when none was asked, and for steps that are not a decision */
             candidates: {
                 /**
                  * Format: int64
@@ -3284,7 +3284,7 @@ export interface components {
             plans: components["schemas"]["PlanTerms"][];
         };
         /** @enum {string} */
-        Decider: "jev" | "clef" | "anthropic" | "openai" | "ollama";
+        Decider: "jev" | "clef" | "anthropic" | "openai" | "ollama" | "ollama-decision";
         /**
          * @description Where a provider key in force comes from. `stored`: saved through this API (it wins over the environment, and can be removed here). `environment`: set in the daemon's environment only (it cannot be removed here). `none`: not set
          * @enum {string}
@@ -3434,7 +3434,7 @@ export interface components {
             leave_own_mail: boolean;
             /** @description The OpenAI-compatible endpoint the openai decider and an `openai:` composer model talk to; empty = api.openai.com. Not a secret */
             openai_base_url: string;
-            /** @description The Ollama server the ollama decider and an `ollama:` composer model talk to, e.g. http://localhost:11434; empty = not set. Not a secret */
+            /** @description The Ollama server the ollama and ollama-decision deciders and an `ollama:` composer model talk to, e.g. http://localhost:11434; empty = not set. Not a secret */
             ollama_url: string;
             /** @description The Claude workspace every Claude request names (`anthropic-workspace-id`); empty = none. Only a Claude key that covers a whole organisation needs one. Not a secret */
             anthropic_workspace_id: string;
@@ -3505,7 +3505,7 @@ export interface components {
             leave_own_mail?: boolean | null;
             /** @description An http or https URL. Empty = api.openai.com */
             openai_base_url?: string | null;
-            /** @description An http or https URL. Empty = no server, so the ollama decider cannot run (a warning says so) */
+            /** @description An http or https URL. Empty = no server, so the ollama and ollama-decision deciders cannot run (a warning says so) */
             ollama_url?: string | null;
             /** @description Empty, or `wrkspc_` followed by letters and digits; anything else is refused. Empty = none sent */
             anthropic_workspace_id?: string | null;

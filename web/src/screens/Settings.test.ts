@@ -121,6 +121,7 @@ it.each<[Saved['decider'], string | undefined, string | undefined]>([
   ['jev', undefined, undefined],
   ['openai', 'https://llm.example.test/v1', undefined],
   ['ollama', undefined, 'http://localhost:11434'],
+  ['ollama-decision', undefined, 'http://localhost:11434'],
 ])('shows the URL field of the %s decider only', async (decider, endpoint, ollama) => {
   await show(fresh({ decider, decider_model: 'm', openai_base_url: 'https://llm.example.test/v1', ollama_url: 'http://localhost:11434' }));
   const value = (label: string) => (screen.queryByLabelText(label) as HTMLInputElement | null)?.value;
@@ -246,6 +247,15 @@ it('links every key row to its provider guide in a new tab, both Cloudflare rows
     expect(a.getAttribute('target')).toBe('_blank');
     expect(a.getAttribute('rel')).toBe('noopener noreferrer');
   }
+});
+
+it('saves the Ollama decision model as soon as it is picked, with its own guide', async () => {
+  await show(fresh());
+  routes['PATCH /api/settings'] = [200, fresh({ decider: 'ollama-decision', warnings: [noUrl] })];
+  await fireEvent.change(screen.getByLabelText('Decision model'), { target: { value: 'ollama-decision' } });
+  await waitFor(() => expect(patches()).toEqual([{ decider: 'ollama-decision', decider_model: '' }]));
+  expect(screen.getByRole('link', { name: 'Setup guide' }).getAttribute('href')).toBe('https://docs.ollama.com/capabilities/decision');
+  expect((await screen.findByLabelText('Ollama server URL')).parentElement!.textContent).toContain('Needed');
 });
 
 it('shows the Ollama setup guide only while Ollama is the decision model', async () => {

@@ -15,6 +15,8 @@ it.each([
   ['anthropic', 'anthropic', 'Claude Haiku 4.5'],
   ['openai:gpt-4o-mini', 'openai', 'openai:gpt-4o-mini'],
   ['ollama:llama3.2', 'ollama', 'ollama:llama3.2'],
+  ['ollama-decision', 'ollama-decision', 'Ollama decision model'],
+  ['ollama-decision:nimble', 'other', 'ollama-decision:nimble'],
   ['anthropic:claude-sonnet-4', 'other', 'anthropic:claude-sonnet-4'],
   ['jev:v2', 'other', 'jev:v2'],
 ])('reads the stored model %j as the choice %j and the label %j', (model, choice, label) => {

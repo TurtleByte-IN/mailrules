@@ -2667,7 +2667,7 @@ components:
         actions: { type: array, items: { $ref: '#/components/schemas/RuleAction' } }
         priority: { type: integer, description: Lower runs first }
         stack: { type: boolean, description: Also applies after another rule matched; condition-only }
-        model: { type: string, description: 'Per-rule decider override: a decider name (jev, clef, anthropic) or name:model (clef:clef-flash, ollama:llama3.2; openai and ollama always need the model); empty = the default. An email is decided by the model of its highest-priority candidate rule that names one. A model that cannot be used (its key is not set) falls back to the default' }
+        model: { type: string, description: 'Per-rule decider override: a decider name (jev, clef, anthropic, ollama-decision) or name:model (clef:clef-flash, ollama:llama3.2, ollama-decision:nimble; openai and ollama always need the model); empty = the default. An email is decided by the model of its highest-priority candidate rule that names one. A model that cannot be used (its key is not set) falls back to the default' }
         min_confidence: { type: [number, 'null'], minimum: 0, maximum: 1, description: null = the default threshold }
         enabled: { type: boolean }
         mailbox_removed: { type: boolean, readOnly: true, description: 'The rule''s mailbox was removed: it is off and cannot be switched on until it is given a mailbox (account_id, or null for every mailbox) or new conditions or exceptions, which clears this' }
@@ -3083,7 +3083,7 @@ components:
         active: { type: boolean, description: The step that settled where the email is now }
         candidates:
           type: array
-          description: 'What the decision model (Jev, Clef) gave each rule it chose between, likeliest first. Empty when the model gives no such spread (a generative model), when none was asked, and for steps that are not a decision'
+          description: 'What the decision model (Jev, Clef, one on Ollama) gave each rule it chose between, likeliest first. Empty when the model gives no such spread (a generative model), when none was asked, and for steps that are not a decision'
           items:
             type: object
             required: [rule_id, rule_name, probability]
@@ -3464,7 +3464,7 @@ components:
         note: { type: [string, 'null'], description: 'A sentence to show under the plan, such as who bills' }
         plans: { type: array, items: { $ref: '#/components/schemas/PlanTerms' }, description: 'The plans on sale, cheapest first' }
 
-    Decider: { type: string, enum: [jev, clef, anthropic, openai, ollama] }
+    Decider: { type: string, enum: [jev, clef, anthropic, openai, ollama, ollama-decision] }
     KeySource:
       type: string
       enum: [stored, environment, none]
@@ -3577,7 +3577,7 @@ components:
         trash_to_folder: { type: boolean, description: 'While true (the default, for new and existing installs), a trash action moves the email to an ordinary folder named "MailRules Trash", made on first use, instead of the server''s Trash, which providers empty on their own. Junk is unaffected. No environment variable sets it' }
         leave_own_mail: { type: boolean, description: 'While true (the default), an email whose From address is the mailbox''s own is left alone: no sender rule, rule, model call or action, and it never goes to Needs review or teaches a sender rule. Its decision has stage `none` and the reason "Sent from this mailbox''s own address, so MailRules left it alone." The own address is the account''s username, compared ignoring case; for iCloud, a username with or without its domain covers the same name at icloud.com, me.com and mac.com. Aliases are not known. Live sorting, cleanup checks and rule tests all honour it. No environment variable sets it' }
         openai_base_url: { type: string, description: 'The OpenAI-compatible endpoint the openai decider and an `openai:` composer model talk to; empty = api.openai.com. Not a secret' }
-        ollama_url: { type: string, description: 'The Ollama server the ollama decider and an `ollama:` composer model talk to, e.g. http://localhost:11434; empty = not set. Not a secret' }
+        ollama_url: { type: string, description: 'The Ollama server the ollama and ollama-decision deciders and an `ollama:` composer model talk to, e.g. http://localhost:11434; empty = not set. Not a secret' }
         anthropic_workspace_id: { type: string, description: 'The Claude workspace every Claude request names (`anthropic-workspace-id`); empty = none. Only a Claude key that covers a whole organisation needs one. Not a secret' }
         anthropic_workspace_name: { type: string, description: 'Its name, when a lookup listed it; otherwise empty' }
         anthropic_workspace_found: { type: boolean, description: 'MailRules looked the workspace up and stored it itself (the organisation has one). False when the user chose or typed it' }
@@ -3638,7 +3638,7 @@ components:
         trash_to_folder: { type: [boolean, 'null'], description: '`null` puts the default (true) back' }
         leave_own_mail: { type: [boolean, 'null'], description: '`null` puts the default (true) back' }
         openai_base_url: { type: [string, 'null'], description: An http or https URL. Empty = api.openai.com }
-        ollama_url: { type: [string, 'null'], description: 'An http or https URL. Empty = no server, so the ollama decider cannot run (a warning says so)' }
+        ollama_url: { type: [string, 'null'], description: 'An http or https URL. Empty = no server, so the ollama and ollama-decision deciders cannot run (a warning says so)' }
         anthropic_workspace_id: { type: [string, 'null'], description: 'Empty, or `wrkspc_` followed by letters and digits; anything else is refused. Empty = none sent' }
         keys:
           type: object

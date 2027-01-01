@@ -168,7 +168,7 @@ func define(c *Config, fs *flag.FlagSet) []Setting {
 	str(&c.MigrateDatabaseURL, "MAILRULES_MIGRATE_DATABASE_URL", "", "Hosted service only: a Postgres URL signed in as the role that owns the tables (it needs `CREATEROLE` the first time, to create the group roles). Only `mailrules migrate` reads it, so the owner's password never reaches a running daemon: set it for that one command.")
 
 	group = "Decision models"
-	str(&c.Decider, "MAILRULES_DECIDER", "jev", "The decision model, which picks the rule an email matches: `jev`, `clef`, `anthropic`, `openai` or `ollama`.")
+	str(&c.Decider, "MAILRULES_DECIDER", "jev", "The decision model, which picks the rule an email matches: `jev`, `clef`, `anthropic`, `openai`, `ollama` or `ollama-decision` (a decision model such as `tev1:4b` on your own Ollama server, 0.35 or later).")
 	str(&c.DeciderModel, "MAILRULES_DECIDER_MODEL", "", "The decision model's model name. Empty uses the provider's default; `openai` and `ollama` have none, so they need one.")
 	str(&c.FallbackModel, "MAILRULES_FALLBACK_MODEL", "claude-haiku-4-5", "The Claude model asked for a second opinion when the decision model is unsure. It needs `ANTHROPIC_API_KEY`. Empty turns the fallback off.")
 	str(&c.ComposerModel, "MAILRULES_COMPOSER_MODEL", "claude-haiku-4-5", "The model that writes rules from your words: a Claude model, or `openai:<model>` or `ollama:<model>`.")
@@ -251,9 +251,9 @@ func (c *Config) Validate() error {
 		bad("set only one of MAILRULES_MASTER_KEY and MAILRULES_MASTER_KEY_FILE")
 	}
 	switch c.Decider {
-	case "jev", "clef", "anthropic", "openai", "ollama":
+	case "jev", "clef", "anthropic", "openai", "ollama", "ollama-decision":
 	default:
-		bad("MAILRULES_DECIDER=%q must be jev, clef, anthropic, openai or ollama", c.Decider)
+		bad("MAILRULES_DECIDER=%q must be jev, clef, anthropic, openai, ollama or ollama-decision", c.Decider)
 	}
 	if (c.Decider == "openai" || c.Decider == "ollama") && c.DeciderModel == "" {
 		bad("MAILRULES_DECIDER=%s needs MAILRULES_DECIDER_MODEL: that provider has no default model", c.Decider)
@@ -575,7 +575,7 @@ func (c *Config) providerReady(chosen, provider string) error {
 		needs("ANTHROPIC_API_KEY", c.AnthropicAPIKey)
 	case "openai":
 		needs("OPENAI_API_KEY", c.OpenAIAPIKey)
-	case "ollama":
+	case "ollama", "ollama-decision":
 		needs("OLLAMA_URL", c.OllamaURL)
 	}
 	return errors.Join(errs...)

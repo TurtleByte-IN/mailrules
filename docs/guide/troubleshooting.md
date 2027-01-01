@@ -106,6 +106,19 @@ Nothing is sorted again until you click. **Sort again** leaves out emails you an
 
 The log has a line at level `ERROR` that starts with "the decision model cannot be asked": at the first email when the provider refuses the key, the model or the request, and once an email is given up on when the provider cannot be reached. It names the `provider`, the `model`, the `cause` and the `http_status`, never the email or the key, and is written once when the failure starts and then at most once an hour while it lasts. A failure after the model has worked again gets a new line; for a model that keeps failing on and off, those lines soon drop to one an hour too. A model name that somebody typed on a rule, or that a customer of the hosted version set, is given as `(not set by the operator)`. Each such model has its own lines, but all of them together get at most 5 an hour for one provider and cause. In the hosted version, a customer's own key that fails is logged as a warning only.
 
+### Problems with an Ollama decision model
+
+With **Ollama decision model**, the reason on the card says what to do. Then click **Sort again**.
+
+| The reason says | What to do |
+| --- | --- |
+| "this server has no decision endpoint" | Ollama is older than 0.35: update it. If it is not, the Ollama server URL points at something else. |
+| "the Ollama server does not have this model" | Run `ollama pull` with the model's name on the Ollama server, such as `ollama pull tev1:4b`. |
+| "only decision models … work here" | The name is a chat model's. Enter `tev1:4b`, `tev1:0.8b` or `nimble`, or choose **Ollama on my server**. |
+| "the email and the rules are too long for this model" | Shorten the descriptions of your rules, or lower `MAILRULES_BODY_CHARS` and restart. |
+| "the Ollama server cannot be reached" | Ollama is not running, or its URL is not right as seen from MailRules. In Docker, `localhost` is the container itself. |
+| "the Ollama server did not answer in time" | Loading the model and answering took more than 2 minutes. Use a smaller model, such as `tev1:0.8b`. |
+
 ### When only the fallback model cannot be reached
 
 Emails are still sorted: when the decision model is unsure and the fallback model gives no answer, MailRules keeps the decision model's answer, and the reason on the email ends with "(low confidence; fallback failed)". So unsure emails get no second opinion until the fallback works again.

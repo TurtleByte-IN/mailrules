@@ -19,14 +19,15 @@
     { id: 'anthropic', name: 'Claude Haiku 4.5 only', note: 'Every uncertain email goes to Claude Haiku 4.5. About $1.25 to $2.35 per month at 100 emails a day.' },
     { id: 'openai', name: 'OpenAI-compatible endpoint', note: 'Uses your OpenAI API key. Name the model below.', needsModel: true },
     { id: 'ollama', name: 'Ollama on my server', note: 'Runs on your own server. Free, private, slower on small machines. Name the model below.', needsModel: true },
+    { id: 'ollama-decision', name: 'Ollama decision model', note: 'Jev-compatible decision model on your own server. Free and private. Needs Ollama 0.35 or later; uses tev1:4b unless you name another below.' },
   ];
   // Where a decider that runs on the user's own endpoint is reached; shown while the decider or
   // the rule composer model uses that provider.
-  const urls: { id: UrlName; decider: Decider; label: string; placeholder: string }[] = [
+  const urls: { id: UrlName; decider: Decider; also?: Decider; label: string; placeholder: string }[] = [
     { id: 'openai_base_url', decider: 'openai', label: 'Endpoint URL', placeholder: 'api.openai.com' },
-    { id: 'ollama_url', decider: 'ollama', label: 'Ollama server URL', placeholder: 'http://localhost:11434' },
+    { id: 'ollama_url', decider: 'ollama', also: 'ollama-decision', label: 'Ollama server URL', placeholder: 'http://localhost:11434' },
   ];
-  const ollamaGuide = 'https://docs.ollama.com/quickstart';
+  const guides: Partial<Record<Decider, string>> = { ollama: 'https://docs.ollama.com/quickstart', 'ollama-decision': 'https://docs.ollama.com/capabilities/decision' };
 
   const s = $derived(settings.value);
   // The decider and its model name are one choice: they are validated, saved and kept together.
@@ -34,7 +35,7 @@
   const decider = $derived(choice.value.decider);
   const picked = $derived(deciders.find((d) => d.id === decider));
   const unnamed = $derived(!!picked?.needsModel && !choice.value.model.trim());
-  const shownUrls = $derived(urls.filter((u) => u.decider === decider || u.decider === composerProvider(s.composer_model)));
+  const shownUrls = $derived(urls.filter((u) => u.decider === decider || u.also === decider || u.decider === composerProvider(s.composer_model)));
   const url = { openai_base_url: new Draft(() => s.openai_base_url), ollama_url: new Draft(() => s.ollama_url) };
   let urlErrors = $state<Record<UrlName, string>>({ openai_base_url: '', ollama_url: '' });
 
@@ -64,8 +65,8 @@
   </select>
   <div class="text-[12.5px] text-secondary">
     {picked?.note}
-    {#if decider === 'ollama'}
-      <a href={ollamaGuide} target="_blank" rel="noopener noreferrer" class="font-semibold">Setup guide</a>
+    {#if guides[decider]}
+      <a href={guides[decider]} target="_blank" rel="noopener noreferrer" class="font-semibold">Setup guide</a>
     {/if}
   </div>
   {#each s.warnings as w (w.path)}
