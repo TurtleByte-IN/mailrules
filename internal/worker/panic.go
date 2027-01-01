@@ -12,9 +12,9 @@ import (
 // panic in one mailbox's work never stops the daemon, as a panic serving a request does not.
 var errPanicked = errors.New("MailRules hit an internal error; trying again")
 
-// guard runs fn, a piece of the work of mailbox account, and turns a panic in it into
+// Guard runs fn, a piece of the work of mailbox account, and turns a panic in it into
 // errPanicked after logging it under msg.
-func guard(ctx context.Context, msg string, account int64, fn func() error) (err error) {
+func Guard(ctx context.Context, msg string, account int64, fn func() error) (err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			telemetry.LogPanic(ctx, msg, v, "account", account)

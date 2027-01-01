@@ -21,6 +21,7 @@ import (
 	"github.com/TurtleByte-IN/mailrules/internal/events"
 	"github.com/TurtleByte-IN/mailrules/internal/mail"
 	"github.com/TurtleByte-IN/mailrules/internal/mail/publicnet"
+	"github.com/TurtleByte-IN/mailrules/internal/schedule"
 	"github.com/TurtleByte-IN/mailrules/internal/settings"
 	"github.com/TurtleByte-IN/mailrules/internal/store"
 	"github.com/TurtleByte-IN/mailrules/internal/summary"
@@ -60,6 +61,9 @@ type Options struct {
 	StartCheck func(c worker.Cleanup, fingerprint string, run worker.CheckFunc) (*worker.Check, error)
 	Checks     *worker.CheckStore
 	SortAll    func(ctx context.Context, runs []worker.SortRun) ([]store.Batch, error)
+	// Schedules is the Cleanup that runs by itself (NewSchedules), which the daemon runs; nil = one
+	// of the handler's own, whose schedules nothing runs.
+	Schedules *schedule.Service
 	// Connect logs in to a mail server with credentials that are not stored yet, trying
 	// the usernames the preset allows, and returns the connection with the username that worked.
 	Connect func(ctx context.Context, acct store.Account, password string) (mail.Mailbox, string, error)
@@ -197,6 +201,7 @@ func (s *server) routes() []route {
 		on(post, "/api/actions/{id}/undo", s.handleActionUndo),
 		on(get, "/api/batches", s.handleBatches),
 		on(get, "/api/batches/{id}", s.handleBatch),
+		on(get, "/api/batches/{id}/emails", s.handleBatchEmails),
 		on(post, "/api/batches/{id}/undo", s.handleBatchUndo),
 
 		on(post, "/api/cleanup/check", s.handleCleanupCheckStart),
@@ -205,6 +210,14 @@ func (s *server) routes() []route {
 		on(del, "/api/cleanup/check", s.handleCleanupCheckDelete),
 		on(put, "/api/cleanup/check/selection", s.handleCleanupSelection),
 		on(post, "/api/cleanup/run", s.handleCleanupRun),
+		// Cleanup that runs by itself: each person's own schedules, over the mailboxes they see.
+		on(get, "/api/cleanup/schedules", s.handleSchedules),
+		on(post, "/api/cleanup/schedules", s.handleScheduleSave),
+		on(post, "/api/cleanup/schedules/check", s.handleScheduleCheck),
+		on(get, "/api/cleanup/schedules/check", s.handleScheduleCheckGet),
+		on(del, "/api/cleanup/schedules/check", s.handleScheduleCheckDelete),
+		on(post, "/api/cleanup/schedules/{id}/pause", s.handleSchedulePause),
+		on(del, "/api/cleanup/schedules/{id}", s.handleScheduleDelete),
 		on(get, "/api/templates", s.handleTemplates),
 		on(get, "/api/stats/summary", s.handleStatsSummary),
 		on(get, "/api/stats/usage", s.handleStatsUsage),
@@ -270,6 +283,9 @@ func NewHandler(o Options) http.Handler {
 	if s.Summary == nil {
 		s.Summary = summary.New(o.Store, o.Settings.Env, nil)
 		s.Summary.Now = s.now
+	}
+	if s.Schedules == nil {
+		s.Schedules = NewSchedules(s.Options)
 	}
 	if s.Unsubscriber == nil {
 		s.Unsubscriber = unsubscribe.New(o.Resolver)

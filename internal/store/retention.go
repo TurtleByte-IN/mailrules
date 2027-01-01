@@ -25,7 +25,7 @@ const day = 24 * 3600
 // (their decisions, actions and corrections go with them). It returns how many rows each
 // part touched. It also deletes the tenant's notices and delivery records older than
 // NoticeDays, the moves the move watcher found more than MoveDays ago, the audit log's rows
-// older than AuditDays and the invitations that expired, which it does not count.
+// older than AuditDays, the runs of cleanup schedules as old as the messages it forgets, and the invitations that expired, which it does not count.
 func (s *Store) Retain(ctx context.Context, tenantID, now int64, retentionDays int) (blanked, deleted int64, err error) {
 	ctx = WithTenant(ctx, tenantID)
 	const ofTenant = `account_id IN (SELECT id FROM accounts WHERE tenant_id = ?)`
@@ -46,5 +46,5 @@ func (s *Store) Retain(ctx context.Context, tenantID, now int64, retentionDays i
 	}
 	deleted, _ = res.RowsAffected()
 	return blanked, deleted, errors.Join(s.retainNotices(ctx, tenantID, now), s.retainMoves(ctx, tenantID, now),
-		s.retainAudit(ctx, tenantID, now), s.ExpireInvitations(ctx, tenantID, now))
+		s.retainAudit(ctx, tenantID, now), s.retainScheduleRuns(ctx, tenantID, now), s.ExpireInvitations(ctx, tenantID, now))
 }

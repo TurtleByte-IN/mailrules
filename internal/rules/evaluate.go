@@ -65,11 +65,31 @@ type Result struct {
 // Options are the per-run settings Evaluate needs.
 type Options struct {
 	MinConfidence float64   // threshold for rules that set none
-	Now           time.Time // for age_days
+	Now           time.Time // for age_days and age_hours
 	// RouteOnly are rules a sender rule may route to although they take no part in the
 	// walk: a manual run of only some rules leaves the others out of the walk, yet the
 	// user's standing sender answers still apply (MAI-43). nil in live sorting.
 	RouteOnly []Rule
+}
+
+// HasAge reports whether the rule looks at how old the email is.
+func (r Rule) HasAge() bool { return r.Conditions.HasAge() || r.Exceptions.HasAge() }
+
+// NextAge is the first moment after now at which one of the rules may decide otherwise about an
+// email only because it got older; zero when none will. received zero = not known: never.
+func NextAge(rs []Rule, received, now time.Time) time.Time {
+	var next time.Time
+	if received.IsZero() {
+		return next
+	}
+	for _, r := range rs {
+		for _, c := range []Cond{r.Conditions, r.Exceptions} {
+			if t := c.nextAge(received, now); !t.IsZero() && (next.IsZero() || t.Before(next)) {
+				next = t
+			}
+		}
+	}
+	return next
 }
 
 // Evaluation is what Evaluate found. When Final is set the email is settled
@@ -115,8 +135,10 @@ func Evaluate(e message.Summary, rs []Rule, senders []SenderRule, opt Options) E
 		case VerdictMove:
 			res = Result{Stage: StageSender, Confidence: 1, Actions: []Action{{Type: ActMove, Folder: sr.Folder}}}
 		case VerdictRoute:
-			// A route to a rule that is gone or switched off falls through to the walk.
-			routed := func(r Rule) bool { return r.ID == sr.RuleID && r.Enabled }
+			// A route to a rule that is gone or switched off falls through to the walk. So does
+			// one to a rule that waits for an age this email does not have yet: knowing the
+			// sender must not file mail the day it arrives.
+			routed := func(r Rule) bool { return r.ID == sr.RuleID && r.Enabled && (!r.HasAge() || passes(r)) }
 			if i := slices.IndexFunc(rs, routed); i >= 0 {
 				res = ev.result(&rs[i], StageSender, 1)
 			} else if i := slices.IndexFunc(opt.RouteOnly, routed); i >= 0 {

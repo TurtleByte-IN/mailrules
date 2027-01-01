@@ -31,6 +31,7 @@ const batch = (over: Partial<Batch> = {}): Batch => ({
   limit: 2000,
   matched: 412,
   run_id: null,
+  schedule_run_id: null,
   ...over,
 });
 

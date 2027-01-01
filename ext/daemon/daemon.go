@@ -454,6 +454,16 @@ func serveIMAP(ctx context.Context, cfg *config.Config, version string, modules 
 		StartCheck: supervisors.StartCheck, Checks: supervisors.Checks(), SortAll: supervisors.SortAll,
 		Modules: modules, SeatTurns: seatTurns,
 	}
+	// Cleanups that run by themselves: what is due, every minute from the first one on. The
+	// handler shares the service, which holds the checks people switch them on with.
+	opts.Schedules = api.NewSchedules(opts)
+	opts.Schedules.Ctx = ctx
+	cleaning := make(chan struct{})
+	defer func() { stopAll(); <-cleaning }()
+	go func() {
+		defer close(cleaning)
+		opts.Schedules.Run(ctx)
+	}()
 	// Removals and account deletions whose outcome at the sign-in service is not known, as
 	// when this stopped in the middle of one, are finished or taken back: now, and then every
 	// minute.

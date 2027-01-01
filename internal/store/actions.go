@@ -336,15 +336,17 @@ type Batch struct {
 	// (MAI-43): it is the id of the run's first batch, the same on every one. 0 = not part of
 	// such a run, which is every other batch and a cleanup of one mailbox.
 	RunID int64
+	// ScheduleRun is the run of a cleanup schedule that made the batch; 0 = every other batch.
+	ScheduleRun int64
 }
 
 const batchCols = `id, kind, status, COALESCE(total, 0), done, created_at,
 	COALESCE(account_id, 0), COALESCE(folder, ''), COALESCE(since, 0), tokens, cost_usd, skipped,
-	COALESCE(scan_limit, 0), COALESCE(scan_matched, 0), COALESCE(run_id, 0), tenant_id`
+	COALESCE(scan_limit, 0), COALESCE(scan_matched, 0), COALESCE(run_id, 0), COALESCE(schedule_run_id, 0), tenant_id`
 
 func scanBatch(row interface{ Scan(...any) error }) (Batch, error) {
 	var b Batch
-	err := row.Scan(&b.ID, &b.Kind, &b.Status, &b.Total, &b.Done, &b.CreatedAt, &b.AccountID, &b.Folder, &b.Since, &b.Tokens, &b.CostUSD, &b.Skipped, &b.ScanLimit, &b.ScanMatched, &b.RunID, &b.TenantID)
+	err := row.Scan(&b.ID, &b.Kind, &b.Status, &b.Total, &b.Done, &b.CreatedAt, &b.AccountID, &b.Folder, &b.Since, &b.Tokens, &b.CostUSD, &b.Skipped, &b.ScanLimit, &b.ScanMatched, &b.RunID, &b.ScheduleRun, &b.TenantID)
 	return b, err
 }
 
@@ -364,7 +366,8 @@ type CleanupBatch struct {
 	// most emails it was allowed and how many the range held before that cut. ScanLimit 0
 	// records nothing.
 	ScanLimit, ScanMatched int
-	Total                  int // emails the batch sorts
+	Total                  int   // emails the batch sorts
+	ScheduleRun            int64 // the schedule's run it belongs to (ScheduleRun.ID); 0 = a manual one
 }
 
 func insertCleanupBatch(ctx context.Context, q querier, c CleanupBatch, runID any, now int64) (int64, error) {
@@ -376,11 +379,11 @@ func insertCleanupBatch(ctx context.Context, q querier, c CleanupBatch, runID an
 	// types of values it cannot tell from a select list.
 	var id int64
 	err := q.QueryRowContext(ctx,
-		`INSERT INTO batches (tenant_id, kind, status, total, account_id, folder, since, scan_limit, scan_matched, run_id, created_at)
+		`INSERT INTO batches (tenant_id, kind, status, total, account_id, folder, since, scan_limit, scan_matched, run_id, schedule_run_id, created_at)
 		 SELECT tenant_id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT), id, CAST(? AS TEXT), CAST(? AS BIGINT),
-		        CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT)
+		        CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT)
 		 FROM accounts WHERE id = ? RETURNING id`,
-		BatchCleanup, BatchRunning, c.Total, c.Folder, null(c.Since), null(c.ScanLimit), matched, runID, now, c.AccountID).Scan(&id)
+		BatchCleanup, BatchRunning, c.Total, c.Folder, null(c.Since), null(c.ScanLimit), matched, runID, null(c.ScheduleRun), now, c.AccountID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("create cleanup batch: account %d: %w", c.AccountID, ErrNotFound)
 	}
@@ -395,8 +398,12 @@ func insertCleanupBatch(ctx context.Context, q querier, c CleanupBatch, runID an
 // scanLimit and scanMatched say how much mail the check behind it covered: the most emails it
 // was allowed and how many the range held before that cut. scanLimit 0 records nothing.
 func (s *Store) CreateCleanupBatch(ctx context.Context, accountID int64, folder string, since int64, scanLimit, scanMatched, total int, now int64) (Batch, error) {
-	ctx = s.tenantFor(ctx, ofAccount, accountID)
-	id, err := insertCleanupBatch(ctx, s.db, CleanupBatch{AccountID: accountID, Folder: folder, Since: since, ScanLimit: scanLimit, ScanMatched: scanMatched, Total: total}, nil, now)
+	return s.createCleanupBatch(ctx, CleanupBatch{AccountID: accountID, Folder: folder, Since: since, ScanLimit: scanLimit, ScanMatched: scanMatched, Total: total}, now)
+}
+
+func (s *Store) createCleanupBatch(ctx context.Context, c CleanupBatch, now int64) (Batch, error) {
+	ctx = s.tenantFor(ctx, ofAccount, c.AccountID)
+	id, err := insertCleanupBatch(ctx, s.db, c, nil, now)
 	if err != nil {
 		return Batch{}, err
 	}
@@ -412,7 +419,7 @@ func (s *Store) CreateCleanupRun(ctx context.Context, cs []CleanupBatch, now int
 	}
 	ctx = s.tenantFor(ctx, ofAccount, cs[0].AccountID) // a run's mailboxes are one tenant's
 	if len(cs) == 1 {
-		b, err := s.CreateCleanupBatch(ctx, cs[0].AccountID, cs[0].Folder, cs[0].Since, cs[0].ScanLimit, cs[0].ScanMatched, cs[0].Total, now)
+		b, err := s.createCleanupBatch(ctx, cs[0], now)
 		return []Batch{b}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

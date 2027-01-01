@@ -69,7 +69,7 @@ func (c Cond) IsEmpty() bool {
 }
 
 // Match reports whether the email satisfies the tree. now is only used by
-// age_days. A leaf that would not pass validation never matches.
+// age_days and age_hours. A leaf that would not pass validation never matches.
 func (c Cond) Match(e *message.Summary, now time.Time) bool {
 	switch {
 	case c.Field != "" || c.Op != "":
@@ -117,7 +117,7 @@ var fields = []struct {
 	{"from", kindStr}, {"to", kindStr}, {"cc", kindStr}, {"delivered_to", kindStr}, {"from_domain", kindStr},
 	{"subject", kindStr}, {"body", kindStr}, {"list_id", kindStr}, {"attachment_ext", kindStr},
 	{"has_attachment", kindBool}, {"is_contact", kindBool}, {"replied_before", kindBool}, {"is_bulk", kindBool}, {"is_noreply", kindBool},
-	{"size_kb", kindNum}, {"age_days", kindNum}, {"dmarc", kindEnum}, {"account", kindID},
+	{"size_kb", kindNum}, {"age_days", kindNum}, {"age_hours", kindNum}, {"dmarc", kindEnum}, {"account", kindID},
 }
 
 // fieldKind returns the kind of a known field.
@@ -211,9 +211,43 @@ func numField(field string, e *message.Summary, now time.Time) float64 {
 		return e.SizeKB
 	case "age_days":
 		return now.Sub(e.ReceivedAt).Hours() / 24
+	case "age_hours":
+		return now.Sub(e.ReceivedAt).Hours()
 	default:
 		return float64(e.AccountID)
 	}
+}
+
+// isAge reports whether a field is how long ago the email arrived.
+func isAge(field string) bool { return field == "age_days" || field == "age_hours" }
+
+// HasAge reports whether the tree looks at how old the email is.
+func (c Cond) HasAge() bool {
+	return isAge(c.Field) || slices.ContainsFunc(c.All, Cond.HasAge) || slices.ContainsFunc(c.Any, Cond.HasAge)
+}
+
+// nextAge is the first moment after now at which an age leaf of the tree gives another answer
+// for an email that arrived at received; zero when none will.
+func (c Cond) nextAge(received, now time.Time) time.Time {
+	var next time.Time
+	sooner := func(t time.Time) {
+		if t.After(now) && (next.IsZero() || t.Before(next)) {
+			next = t
+		}
+	}
+	if want, ok := num(c.Value); ok && isAge(c.Field) {
+		unit := time.Hour
+		if c.Field == "age_days" {
+			unit = 24 * time.Hour
+		}
+		sooner(received.Add(time.Duration(want*float64(unit)) + time.Second)) // just past it: "older than" is strict
+	}
+	for _, ch := range slices.Concat(c.All, c.Any) {
+		if t := ch.nextAge(received, now); !t.IsZero() {
+			sooner(t)
+		}
+	}
+	return next
 }
 
 func (c Cond) matchLeaf(e *message.Summary, now time.Time) bool {
@@ -226,6 +260,9 @@ func (c Cond) matchLeaf(e *message.Summary, now time.Time) bool {
 		want, ok := c.Value.(bool)
 		return ok && (boolField(c.Field, e) == want) == (c.Op == OpEq)
 	case kindNum, kindID:
+		if isAge(c.Field) && e.ReceivedAt.IsZero() {
+			return false // not known when it arrived, so it has no age to compare
+		}
 		got := numField(c.Field, e, now)
 		if c.Op == OpIn {
 			wants, ok := nums(c.Value)

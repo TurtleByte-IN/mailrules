@@ -168,6 +168,12 @@ func (t Tester) runOn(ctx context.Context, rs []rules.Rule, senders []rules.Send
 	return res, nil
 }
 
+// Each is each, for a scheduled Cleanup's scan: it reads the messages refs name (one folder and
+// UIDVALIDITY) and hands work each one's summary, nil for one that is gone.
+func (t Tester) Each(ctx context.Context, refs []mail.MsgRef, work func(ctx context.Context, i int, sum *message.Summary) error) error {
+	return t.each(ctx, refs, work)
+}
+
 // each reads every message and hands its parsed summary to work, several messages at a
 // time, so work is called concurrently. A message that is gone or cannot be parsed is
 // handed over as nil. The first failure ends the run and is returned.

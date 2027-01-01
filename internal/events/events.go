@@ -15,7 +15,8 @@ const (
 	BatchProgress    = "batch.progress"
 	CheckProgress    = "check.progress" // a cleanup check moved forward or ended; Data: worker.CheckState (rows omitted)
 	RulesChanged     = "rules.changed"
-	UsageUpdated     = "usage.updated" // Data: nil
+	SchedulesChanged = "schedules.changed" // a cleanup schedule ran, paused or was changed; Data: nil
+	UsageUpdated     = "usage.updated"     // Data: nil
 	// NotificationsChanged: a notification destination was added or removed, or a module
 	// reported a delivery. Data: nil
 	NotificationsChanged = "notifications.changed"

@@ -20,6 +20,7 @@ export interface Events {
   'batch.progress': Schemas['EventBatchProgress'];
   'check.progress': Schemas['CleanupCheck'];
   'rules.changed': Schemas['EventEmpty'];
+  'schedules.changed': Schemas['EventEmpty'];
   'usage.updated': Schemas['EventEmpty'];
   'notifications.changed': Schemas['EventEmpty'];
   'questions.changed': Schemas['EventEmpty'];
@@ -35,6 +36,7 @@ const names: Record<keyof Events, true> = {
   'batch.progress': true,
   'check.progress': true,
   'rules.changed': true,
+  'schedules.changed': true,
   'usage.updated': true,
   'notifications.changed': true,
   'questions.changed': true,

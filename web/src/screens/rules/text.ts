@@ -10,7 +10,7 @@ export const MAILBOX_REMOVED = 'Its mailbox was removed. Choose a mailbox for it
 
 export interface FieldDef {
   label: string;
-  type: 'text' | 'bool' | 'num';
+  type: 'text' | 'bool' | 'num' | 'age';
   ph?: string;
   words: string;
 }
@@ -25,6 +25,7 @@ export const fields: Record<string, FieldDef> = {
   has_attachment: { label: 'Has an attachment', type: 'bool', words: 'it has an attachment' },
   attachment_ext: { label: 'Attachment type', type: 'text', ph: 'pdf, xlsx', words: 'the attachment type' },
   size_kb: { label: 'Size (KB)', type: 'num', ph: '500', words: 'its size in KB' },
+  age_hours: { label: "Email's age", type: 'age', ph: '24', words: 'the email' },
   is_contact: { label: 'Sender is a contact', type: 'bool', words: 'the sender is a contact' },
   replied_before: { label: "I've replied to sender", type: 'bool', words: "I've replied to the sender" },
   is_bulk: { label: 'Bulk or newsletter', type: 'bool', words: "it's bulk mail" },
@@ -45,7 +46,19 @@ export const condText = (c: Condition) =>
 
 const opWords: Record<string, string> = { in: 'is', contains_any: 'contains', matches: 'matches', gt: 'is more than', lt: 'is less than' };
 
+/** older than 24 hours: an age condition, or '' when `c` is none the builder offers. */
+function ageWords(c: Condition) {
+  const unit = c.field === 'age_hours' ? 'hour' : c.field === 'age_days' ? 'day' : '';
+  const than = c.op === 'gt' ? 'older than ' : c.op === 'lt' ? 'newer than ' : '';
+  return unit && than ? than + c.value + ' ' + unit + (c.value === 1 ? '' : 's') : '';
+}
+
+/** The ages an email must have reached before the rule acts; empty when it can act on mail that just arrived. */
+export const ruleAges = (r: Pick<Rule, 'conditions'>) => (r.conditions.any && leaves(r.conditions).length > 1 ? [] : leaves(r.conditions).filter((c) => c.op === 'gt').map(ageWords).filter(Boolean));
+
 function condWords(c: Condition) {
+  const age = ageWords(c);
+  if (age) return 'the email is ' + age;
   const words = fields[c.field ?? '']?.words ?? c.field;
   if (typeof c.value === 'boolean') return c.value ? words : 'not (' + words + ')';
   const v = values(c);

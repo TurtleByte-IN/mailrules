@@ -1,12 +1,13 @@
 // Fails when the production build's gzipped JS or CSS grows past its budget.
 // Run after `vite build`: node scripts/bundle-budget.mjs
 // Budgets are ~15% above the size measured on 2026-10-12 (JS 108.5 kB, CSS 8.1 kB gzip).
+// JS was raised on 2027-01-01 (130.3 kB measured) for Cleanup that runs by itself: its setup and run screens (MAI-506).
 // Raise them on purpose, in the same change that justifies the growth.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-const budget = { js: 125_000, css: 9_500, total: 134_000 }; // gzip bytes
+const budget = { js: 135_000, css: 9_500, total: 144_000 }; // gzip bytes
 const dir = new URL('../dist/assets/', import.meta.url).pathname;
 
 const size = { js: 0, css: 0 };

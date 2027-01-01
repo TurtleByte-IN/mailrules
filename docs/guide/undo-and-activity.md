@@ -60,6 +60,7 @@ Undo puts an email back in the folder it came from and restores its flags and re
 | One email | **Undo** on its row in Activity. No confirmation. |
 | Everything in the last hour | **Undo the last hour** at the top of Activity, then **Yes, undo the last hour**. |
 | Everything one rule did today | **Undo what it did today** on the rule in Rules, then **Yes, undo today**. |
+| A run of a scheduled Cleanup | **Undo batch** beside the run, under **Recent runs** on its schedule or under **Batches you can undo**. The schedule leaves those emails where they are from then on. |
 | A Cleanup run | **Undo batch** under **Batches you can undo** in Cleanup, then **Yes, undo this batch**. For a run over several mailboxes, **Undo the whole run**, then **Yes, undo this run**, undoes every mailbox of it. |
 
 An undo can fail for one email and still work for the rest; the message says how many could not be undone. An email cannot be undone when:
@@ -77,7 +78,7 @@ An email you move back into the inbox yourself, from a folder a rule put it in o
 
 ## Cleanup: sorting mail you already have
 
-MailRules sorts only mail that arrives after a mailbox is connected. **Cleanup** applies your rules to mail already in the Inbox or Archive folder, on any mix of mailboxes and rules, in two steps:
+MailRules sorts only mail that arrives after a mailbox is connected. **Cleanup** applies your rules to mail already there. **Run once** does it now, on mail in the Inbox or Archive folder, on any mix of mailboxes and rules, in two steps; **Runs by itself** [does it on a schedule](#cleanup-that-runs-by-itself).
 
 1. **Check what would move.** Choose the **Mailboxes** (one, some, or **All mailboxes**; shown when you have more than one), the **Rules** (**Every rule**, or **Only some rules** with the ones to check ticked; shown when you have more than one rule), the **Folder**, and **Which emails**: the newest emails, those from the last few days, or all mail, up to the newest 2000 of the range. With several mailboxes, mail is taken from each Inbox. The check reads each email without marking it read and decides it as live mail would be decided, including asking the decision model, which costs money and is counted in **Usage**. Nothing moves. The check runs in the background, so you can close the tab, but it is lost if MailRules restarts. With several mailboxes each one is checked on its own and gets a line showing its progress; **Show** puts that mailbox's chart and list on screen.
 2. **Sort.** Review the result per rule, untick emails you want left alone with **Choose emails**, and click **Sort N emails**. Sort does what the check found, without asking the model again, oldest first, as one batch for each mailbox. Emails that moved since the check are skipped. If your rules changed since the check, check again first.
@@ -87,6 +88,32 @@ Choosing only some rules limits the check to them. The rules you pick are checke
 Only one Sort can run for a mailbox at a time. If one mailbox of a run is already being sorted, the whole run is refused and nothing starts.
 
 Sort respects dry-run: with dry-run on, it records what it would do and moves nothing. Every run is listed under **Batches you can undo**, kept for 30 days. A run over several mailboxes is shown as one card with a line for each mailbox: **Undo batch** on a line puts that mailbox's emails back where they were, and **Undo the whole run** does it for every mailbox that can still be undone.
+
+## Cleanup that runs by itself
+
+Under **Cleanup**, **Runs by itself** sorts mail every hour or every day with the rules you choose, for example to move login codes to `MailRules Trash` once they are a day old (see [Mail that should go once it is old](./rules.md#mail-that-should-go-once-it-is-old)). Each person sets up their own schedules, for the mailboxes they see.
+
+1. Click **Set up a schedule** and tick the **Rules**, **Mailboxes** and **Folders**. A rule without an age is marked, since it can move mail that just arrived. Only the rules you tick can move mail, in their usual order; of your sender rules, only **Always keep in Inbox** counts here, and it comes first.
+2. Choose **Every hour** (on the hour) or **Every day** at a time, by the clock of the time zone your browser was in.
+3. Set how many emails one run may move: 50 to begin with.
+4. Click **Check emails**. MailRules shows every email that would move now. Nothing moves. Untick an email and this schedule never moves it.
+5. Click the button that says what will happen, such as **Turn on: 14 emails move to MailRules Trash at 3:00 pm**.
+
+Each run takes the emails that have reached the age by then. What it did is listed under **Recent runs**, in Activity and under **Batches you can undo**, for 30 days. An email you put back with undo stays back.
+
+A schedule pauses by itself, and moves nothing, when:
+
+- a run would move more emails than the limit. Look at them, then allow that one run, or change the limit;
+- one of its rules changed, or where trashed mail goes (**Send trashed mail to MailRules Trash**);
+- dry-run was switched off. In dry-run its runs only recorded what they would do;
+- all its mailboxes were removed.
+
+**Resume** shows the emails again before it goes on. **Pause** stops it at any time, **Check now** shows what the next run would take, and **Delete** moves no mail.
+
+- **A mailbox that is offline** is left for the next run; the others are sorted.
+- **If MailRules was not running** at the time, the run follows about a minute after it starts. A run cut off by a restart is finished then, and nothing is moved twice.
+- **AI and cost.** A rule with a plain-English description has the decision model read each email once, when it meets the rule's conditions, and never again, however often the schedule runs. If the model cannot be reached, the email waits for the next run. These calls are counted in **Usage** as Cleanup's.
+- **A large folder** is worked through from the newest email back, 2000 emails of each folder in a run.
 
 ## How long things are kept
 

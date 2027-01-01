@@ -512,6 +512,7 @@ func removeTenant(ctx context.Context, tx *txn, tenantID, now int64) error {
 		{"invitations", `DELETE FROM invitations WHERE tenant_id = ?`},
 		{"audit log", `DELETE FROM audit_log WHERE tenant_id = ?`},
 		{"sender rules", `DELETE FROM sender_rules WHERE tenant_id = ?`},
+		{"cleanup schedules", `DELETE FROM cleanup_schedules WHERE tenant_id = ?`},
 		{"rules", `DELETE FROM rules WHERE tenant_id = ?`},
 		{"batches", `DELETE FROM batches WHERE tenant_id = ?`},
 		{"settings", `DELETE FROM settings WHERE tenant_id = ?`},

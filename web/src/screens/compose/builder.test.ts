@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Condition, Rule, RuleInput } from '../../lib/api/rules';
 import { notifications } from '../../lib/state/notifications.svelte';
 import { condText } from '../rules/text';
-import { emptyBuilder, english, fromRule, refusedPart, toCondition, toRow, toRule, type Builder, type Row } from './builder';
+import { ageProblem, emptyBuilder, english, fromRule, refusedPart, toCondition, toRow, toRule, waits, type Builder, type Row } from './builder';
 
 describe('condition rows', () => {
   it.each<[Row, unknown, string]>([
@@ -10,6 +10,8 @@ describe('condition rows', () => {
     [{ field: 'subject', op: 'contains_any', value: 'invoice' }, ['invoice'], 'subject contains_any invoice'],
     [{ field: 'subject', op: 'matches', value: '^Re: (a|b), c' }, '^Re: (a|b), c', 'subject matches ^Re: (a|b), c'],
     [{ field: 'size_kb', op: 'gt', value: '500' }, 500, 'size_kb gt 500'],
+    [{ field: 'age_hours', op: 'gt', value: '24', unit: 'hours' }, 24, 'age_hours gt 24'],
+    [{ field: 'age_hours', op: 'lt', value: '2', unit: 'days' }, 2, 'age_days lt 2'],
     [{ field: 'has_attachment', op: 'yes', value: '' }, true, 'has_attachment = true'],
     [{ field: 'is_bulk', op: 'no', value: '' }, false, 'is_bulk = false'],
   ])('%j survives the trip to a rule and back', (row, value, text) => {
@@ -44,6 +46,18 @@ const full: Builder = {
   stack: true,
   notify: [3, 5],
 };
+
+it('an age needs a number above 0 and every other condition too', () => {
+  const age: Row = { field: 'age_hours', op: 'gt', value: '24', unit: 'hours' };
+  const sender: Row = { field: 'from_domain', op: 'in', value: 'codes.example' };
+  const form = (over: Partial<Builder>) => ({ ...emptyBuilder(), ...over });
+  expect(ageProblem(form({ rows: [sender, age] }))).toBe('');
+  expect(ageProblem(form({ rows: [sender, { ...age, value: '0' }] }))).toContain('above 0');
+  expect(ageProblem(form({ rows: [sender, age], match: 'any' }))).toContain('all conditions');
+  expect(ageProblem(form({ rows: [age], match: 'any' }))).toBe('');
+  expect(waits(form({ rows: [sender, age] }))).toBe(true);
+  expect(waits(form({ rows: [sender, { ...age, op: 'lt' }] }))).toBe(false);
+});
 
 describe('builder', () => {
   it('writes the rule the form describes', () => {

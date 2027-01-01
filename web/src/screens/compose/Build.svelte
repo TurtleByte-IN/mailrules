@@ -6,12 +6,13 @@
   import TestRunner from '../../lib/components/TestRunner.svelte';
   import { accounts } from '../../lib/state/accounts.svelte';
   import { add, edit, rules } from '../../lib/state/rules.svelte';
+  import { load as loadSchedules, schedules } from '../../lib/state/schedules.svelte';
   import { settings } from '../../lib/state/settings.svelte';
   import { flash } from '../../lib/state/toast.svelte';
   import MoreOptions from '../rules/MoreOptions.svelte';
   import Threshold from '../rules/Threshold.svelte';
   import { condText, fields } from '../rules/text';
-  import { emptyBuilder, english, filled, fromRule, opsFor, refusedPart, toCondition, toRule, type Builder } from './builder';
+  import { ageProblem, emptyBuilder, english, filled, fromRule, opsFor, refusedPart, toCondition, toRule, waits, type Builder } from './builder';
 
   /** The saved rule being edited; none for a new rule. The parent re-creates this component when it changes. */
   let { rule }: { rule?: rulesApi.Rule } = $props();
@@ -36,11 +37,13 @@
   const folders = $derived([...new Set(rules.list.flatMap((r) => r.actions.flatMap((a) => a.folder ?? [])))]);
 
   function setField(i: number, field: string) {
-    b.rows[i] = { field, op: opsFor(fields[field].type)[0][0], value: '' };
+    const age = fields[field].type === 'age';
+    b.rows[i] = { field, op: opsFor(fields[field].type)[0][0], value: age ? '24' : '', ...(age ? { unit: 'hours' as const } : {}) };
   }
 
   async function test(limit: number, onProgress: (p: rulesApi.TestProgress) => void) {
     if (empty) return flash('Add a condition with a value, or say what the email is about');
+    if (ageProblem(b)) return flash(ageProblem(b));
     const account = b.account_id ?? accounts.list[0]?.id;
     if (account === undefined) return void (tested = { form, text: '', ok: false });
     const r = toRule(b);
@@ -64,16 +67,23 @@
   }
 
   let saving = $state(false);
-  async function save() {
+  /** `schedule` goes on to setting up a scheduled Cleanup with the rule. */
+  async function save(schedule = false) {
     if (empty) return flash('Add a condition with a value, or say what the email is about');
     if (b.action === 'move' && !b.folder.trim()) return flash('Choose a folder to move these emails to');
+    if (ageProblem(b)) return flash(ageProblem(b));
     const r = toRule(b);
     const id = b.editingId;
     saving = true;
     try {
       const saved = id ? await edit(id, r) : (await add([{ ...r, said: '', enabled: true }]))[0];
-      flash(r.name + (id ? ' updated' : ' saved and live'));
-      push('/rules?id=' + saved.id);
+      let said = r.name + (id ? ' updated' : waits(b) ? ' saved. Only Cleanup can use this rule' : ' saved and live');
+      if (id) {
+        await loadSchedules(); // a schedule whose rule changed has paused
+        if (schedules.list.some((c) => c.reason === 'rules' && c.rule_ids.includes(id))) said += '. Affected schedules are paused';
+      }
+      flash(said);
+      push(schedule ? '/cleanup?tab=schedules&rule=' + saved.id : '/rules?id=' + saved.id);
     } catch (e) {
       const at = e instanceof ApiError && e.path ? refusedPart(b, e.path) : undefined;
       if (!at) return flash((e as Error).message);
@@ -116,22 +126,34 @@
         {@const def = fields[row.field]}
         <div class="flex flex-wrap items-center gap-2 rounded-md border {problem?.part === 'row' + i ? 'border-trash' : 'border-line-divider'} bg-selected-row p-2.5">
           <span class="w-11 font-mono text-[12.5px] text-muted">{i === 0 ? 'where' : b.match === 'all' ? 'and' : 'or'}</span>
-          <select aria-label="Field" class="field flex-[1_1_180px] px-2.5" {...bad('row' + i, 'field')} value={row.field} onchange={(e) => setField(i, e.currentTarget.value)}>
+          <select aria-label="Field" class="field {def.type === 'age' ? 'min-w-0 flex-[1_1_120px]' : 'flex-[1_1_180px]'} px-2.5" {...bad('row' + i, 'field')} value={row.field} onchange={(e) => setField(i, e.currentTarget.value)}>
             {#each Object.entries(fields) as [id, f] (id)}
               <option value={id}>{f.label}</option>
             {/each}
           </select>
-          <select aria-label="Operator" class="field flex-[1_1_150px] px-2.5" {...bad('row' + i, 'op')} bind:value={row.op}>
-            {#each opsFor(def.type) as [id, name] (id)}
+          <select aria-label="Operator" class="field {def.type === 'age' ? 'min-w-0 flex-[1_1_120px]' : 'flex-[1_1_150px]'} px-2.5" {...bad('row' + i, 'op')} bind:value={row.op}>
+            {#each opsFor(def.type).filter(([id]) => def.type !== 'age' || id === 'gt' || row.op === id) as [id, name] (id)}
               <option value={id}>{name}</option>
             {/each}
           </select>
-          {#if def.type !== 'bool'}
+          {#if def.type === 'age'}
+            <input aria-label="Value" type="number" min="1" step="any" class="field w-16 min-w-0 font-mono text-[13px] max-md:flex-1" {...bad('row' + i, 'value')} value={row.value} oninput={(e) => (row.value = e.currentTarget.value)} placeholder={def.ph} />
+            <select aria-label="Age unit" class="field w-[88px] px-2.5 max-md:flex-1" bind:value={row.unit}>
+              <option value="hours">hours</option>
+              <option value="days">days</option>
+            </select>
+          {:else if def.type !== 'bool'}
             <input aria-label="Value" class="field min-w-0 flex-[2_1_200px] font-mono text-[13px]" {...bad('row' + i, 'value')} bind:value={row.value} placeholder={def.ph} />
           {/if}
           <button type="button" aria-label="Remove condition {i + 1}" class="grid size-10 place-items-center rounded border border-line-card bg-surface p-0 text-muted max-md:size-11" onclick={() => b.rows.splice(i, 1)}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
+          {#if def.type === 'age' && row.op === 'gt'}
+            <div class="w-full text-[13px] text-secondary">
+              New mail is never old enough when it arrives, so this rule waits for Cleanup.<br />
+              <button type="button" class="font-medium underline underline-offset-[3px] max-md:min-h-11 max-md:text-left" disabled={saving || readOnly()} onclick={() => save(true)}>Save and set up a scheduled Cleanup</button>
+            </div>
+          {/if}
           {@render why('row' + i)}
         </div>
       {/each}
@@ -186,7 +208,7 @@
       </div>
     </details>
     <div class="flex flex-wrap gap-2 border-t border-line-divider pt-3.5">
-      <button type="button" class="btn-primary min-h-11 px-[18px]" disabled={saving || readOnly()} onclick={save}>{saving ? 'Saving…' : b.editingId ? 'Update rule' : 'Save rule'}</button>
+      <button type="button" class="btn-primary min-h-11 px-[18px]" disabled={saving || readOnly()} onclick={() => save()}>{saving ? 'Saving…' : b.editingId ? 'Update rule' : 'Save rule'}</button>
       <TestRunner run={test} tall buttonClass="btn min-h-11 px-4 font-semibold" />
       {#if b.editingId}
         <a href="#/rules?id={b.editingId}" class="inline-flex min-h-11 items-center px-3.5 text-secondary">Cancel</a>

@@ -220,10 +220,10 @@ No `mailrules` command undoes a migration, and a version does not start on a dat
 
 1. While the newer version still serves, settle [the removals of members](#going-back-while-a-members-removal-is-unsettled) that are under way. The version you go back to may not be able to.
 2. Stop every copy of the newer version, and look once more for such removals.
-3. Take the schema back, one version at a time, from the one the database is at to the one the earlier version was built for: [from 43](#going-back-from-schema-version-43), [from 42](#going-back-from-schema-version-42), [from 41](#going-back-from-schema-version-41), [from 40](#going-back-from-schema-version-40), [from 39](#going-back-from-schema-version-39), [from 38](#going-back-from-schema-version-38), [from 37](#going-back-from-schema-version-37). One backup before the first of them is enough. Leave out this step when the two versions have the same schema.
+3. Take the schema back, one version at a time, from the one the database is at to the one the earlier version was built for: [from 44](#going-back-from-schema-version-44), [from 43](#going-back-from-schema-version-43), [from 42](#going-back-from-schema-version-42), [from 41](#going-back-from-schema-version-41), [from 40](#going-back-from-schema-version-40), [from 39](#going-back-from-schema-version-39), [from 38](#going-back-from-schema-version-38), [from 37](#going-back-from-schema-version-37). One backup before the first of them is enough. Leave out this step when the two versions have the same schema.
 4. Start the earlier version. If the schema is still too new for it, it stops with a message that names both versions.
 
-TurtleByte's hosted build 0.2.23 was built for schema 41. Back to it from a database at 43 there are two steps on the schema, from 43 and from 42. The hosted build 0.2.20 was built for schema 39: back to it there are four, from 43, from 42, from 41 and from 40.
+TurtleByte's hosted build 0.2.23 was built for schema 41. Back to it from a database at 44 there are three steps on the schema, from 44, from 43 and from 42. The hosted build 0.2.20 was built for schema 39: back to it there are five, from 44, from 43, from 42, from 41 and from 40.
 
 Keep every copy of the newer version stopped from step 2 on. Where every start migrates first, as in the hosted service, one that starts again brings the newer schema back.
 
@@ -260,9 +260,54 @@ A newer version finishes a removal, or an account deletion, that the sign-in ser
 
 5. Take the schema back if needed and start the previous version, then look up each person on the list at the sign-in service. A cleared mark makes them a member in full again here, with their role, though the service may have let go of them. If it still has them in the team, nothing is left to do. If it has not, have an Owner of the team remove them on Members: that works though they are gone at the service. Someone who was alone in their team has nobody to do that; the sign-in service's own deletion notice finishes theirs, if it comes after the mark is cleared.
 
+### Going back from schema version 44
+
+The version before schema 44 does not start on a database at 44 ("it is at version 44, from a newer build than this one (43)"). Stop every copy of the newer version, take a backup as in step 2 of [Going back from schema version 40](#going-back-from-schema-version-40), and run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`, with `-v ON_ERROR_STOP=1`:
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+DO $$
+BEGIN
+  IF (SELECT max(version_id) FROM goose_db_version) <> 44 THEN
+    RAISE EXCEPTION 'the schema is not at version 44: nothing was changed';
+  END IF;
+END
+$$;
+GRANT CREATE ON SCHEMA public TO mailrules_definer;
+SET ROLE mailrules_definer;
+CREATE OR REPLACE FUNCTION mailrules_tenants(kind text) RETURNS SETOF bigint
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+  CASE kind
+    WHEN 'all' THEN RETURN QUERY SELECT id FROM tenants ORDER BY id;
+    WHEN 'notices' THEN RETURN QUERY SELECT DISTINCT tenant_id FROM notices WHERE handed_at IS NULL ORDER BY 1;
+    WHEN 'moves' THEN RETURN QUERY SELECT DISTINCT tenant_id FROM moves WHERE handed_at IS NULL ORDER BY 1;
+    WHEN 'removed' THEN RETURN QUERY SELECT DISTINCT tenant_id FROM removed_mailboxes ORDER BY 1;
+    WHEN 'forgotten' THEN RETURN QUERY SELECT DISTINCT tenant_id FROM forgotten ORDER BY 1;
+    WHEN 'drafts' THEN RETURN QUERY SELECT DISTINCT tenant_id FROM draft_jobs ORDER BY 1;
+    WHEN 'seats' THEN RETURN QUERY SELECT tenant_id FROM seat_checks ORDER BY 1;
+    WHEN 'plan_ends' THEN RETURN QUERY SELECT tenant_id FROM plan_ends WHERE next_at IS NOT NULL ORDER BY 1;
+    ELSE RAISE EXCEPTION 'mailrules_tenants: unknown kind %', kind;
+  END CASE;
+END
+$$;
+RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM mailrules_definer;
+DROP INDEX batches_schedule_run;
+ALTER TABLE batches DROP COLUMN schedule_run_id;
+DROP TABLE cleanup_seen;
+DROP TABLE cleanup_schedule_runs;
+DROP TABLE cleanup_schedules;
+DELETE FROM goose_db_version WHERE version_id = 44;
+COMMIT;
+```
+
+Then start the previous version, or go on with the next section if it was built for an earlier schema. What is lost: every [Cleanup that runs by itself](./undo-and-activity.md#cleanup-that-runs-by-itself), with the list of its runs and of the emails it was told to leave. No mail moves, and what its runs moved can still be undone under **Cleanup**. The previous version does not know an age in hours: a rule with one matches no mail there. But it moves the mail of a sender you sent to such a rule as soon as it arrives, so remove those sender rules under **Senders** first. To upgrade again, run `mailrules migrate` with the newer version as before; people then set their schedules up again. A self-hosted MailRules on SQLite goes back as from version 39.
+
 ### Going back from schema version 43
 
-The version before schema 43 does not start on a database at 43 ("it is at version 43, from a newer build than this one (42)"). Stop every copy of the newer version, take a backup as in step 2 of [Going back from schema version 40](#going-back-from-schema-version-40), and run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`, with `-v ON_ERROR_STOP=1`:
+The version before schema 43 does not start on a database at 43 ("it is at version 43, from a newer build than this one (42)"). A database at 44 goes back to 43 first, as above. Stop every copy of the newer version, take a backup as in step 2 of [Going back from schema version 40](#going-back-from-schema-version-40), and run this with `psql` as the owner of the tables, the login in `MAILRULES_MIGRATE_DATABASE_URL`, with `-v ON_ERROR_STOP=1`:
 
 ```sql
 BEGIN;
