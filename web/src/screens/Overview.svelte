@@ -6,6 +6,9 @@
   import { kind, outcome } from '../lib/state/activity.svelte';
   import { callsLine, health, healthLine, load, overview, split } from '../lib/state/overview.svelte';
   import { rules } from '../lib/state/rules.svelte';
+  import StarRequest from '../lib/components/StarRequest.svelte';
+  import { settings } from '../lib/state/settings.svelte';
+  import { star, starShown } from '../lib/state/star.svelte';
   import LoadError from './activity/LoadError.svelte';
 
   load();
@@ -18,6 +21,8 @@
   const parts = $derived(stats ? split(stats.went) : []);
   const most = $derived(Math.max(1, ...(stats?.top_rules ?? []).map((r) => r.hits)));
   const quiet = $derived(stats?.quiet_rules ?? 0);
+  // Asked only once MailRules is of use here: live, every mailbox connected and nothing wrong on this page.
+  const askForStar = $derived(starShown() && !star.done && !settings.value.dry_run && accounts.loaded && top.ok && !overview.error);
   const mailboxes = $derived(accounts.list.length + (accounts.list.length === 1 ? ' mailbox' : ' mailboxes'));
 
   const tiles = $derived(
@@ -71,6 +76,10 @@
         </a>
       {/each}
     </section>
+
+    {#if askForStar}
+      <StarRequest />
+    {/if}
 
     <section aria-label="Where today's mail went" class="card flex flex-col gap-3 p-[18px]">
       <div class="flex flex-wrap items-baseline justify-between gap-1.5">

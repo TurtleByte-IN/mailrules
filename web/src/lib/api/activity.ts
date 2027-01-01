@@ -21,5 +21,5 @@ export const correct = (id: number, fix: FixRequest) => api<Ok<'correctMessage'>
 export const undoMessage = (id: number) => api<Ok<'undoMessage'>>('POST', `/messages/${id}/undo`);
 /** Undo everything done at or after a unix time. */
 export const undoSince = (since: number) => api<Ok<'undoSince'>>('POST', '/actions/undo' + query({ since }));
-/** Today's numbers for the Activity tiles. */
-export const summary = () => api<Ok<'statsSummary'>>('GET', '/stats/summary' + query({ range: 'day' }));
+/** The numbers of the Activity tiles: today's, unless another range is asked for. */
+export const summary = (range: StatsSummary['range'] = 'day') => api<Ok<'statsSummary'>>('GET', '/stats/summary' + query({ range }));

@@ -91,6 +91,7 @@ type Totals struct {
 	Sorted       int // of those, a rule or sender rule was applied (or recorded, in dry-run) and not undone since
 	WithoutModel int // of those, a sender rule or condition rule acted on, with no model asked; never more than Processed
 	Trashed      int // emails with a trash action that is in effect (or recorded, in dry-run)
+	Acted        int // of the sorted ones, those with an action done in the mailbox: none that dry-run only recorded
 
 	// Where the processed emails ended up; the four add up to Processed.
 	WentSorted  int // a rule was applied and it did not trash the email
@@ -105,13 +106,14 @@ func (s *Store) StatsTotals(ctx context.Context, v Viewer, since int64) (Totals,
 	var t Totals
 	// The four groups come from outcomeSQL, which the feed's ?outcome= filter is built from too.
 	went := outcomeSQL("state", "latest.message_id")
+	acted := `((` + went["sorted"] + `) OR (` + went["trashed"] + `)) AND EXISTS (SELECT 1 FROM actions da WHERE da.message_id = latest.message_id AND da.status = 'done')`
 	err := s.db.QueryRowContext(ctx,
 		latest()+`SELECT COUNT(*), `+countWhere(withoutModelSQL)+`,
 		          (SELECT COUNT(DISTINCT x.message_id) FROM actions x
 		           WHERE `+inVisible("x.account_id")+` AND x.kind = 'trash' AND x.status IN ('done', 'dry_run') AND x.created_at >= @since),
-		          `+countWhere(went["sorted"])+`, `+countWhere(went["trashed"])+`, `+countWhere(went["review"])+`, `+countWhere(went["inbox"])+`
+		          `+countWhere(went["sorted"])+`, `+countWhere(went["trashed"])+`, `+countWhere(went["review"])+`, `+countWhere(went["inbox"])+`, `+countWhere(acted)+`
 		        FROM latest`, sinceArg(since), v.tenantArg(), v.userArg()).
-		Scan(&t.Processed, &t.WithoutModel, &t.Trashed, &t.WentSorted, &t.WentTrash, &t.WentReview, &t.WentNowhere)
+		Scan(&t.Processed, &t.WithoutModel, &t.Trashed, &t.WentSorted, &t.WentTrash, &t.WentReview, &t.WentNowhere, &t.Acted)
 	if err != nil {
 		return Totals{}, fmt.Errorf("stats totals: %w", err)
 	}

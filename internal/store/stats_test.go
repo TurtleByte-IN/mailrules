@@ -30,19 +30,20 @@ func TestStatsTotalsWithoutModel(t *testing.T) {
 		seeds                   []seed
 		wantProcessed, wantFree int
 		wantSorted              int // checked when the seeds carry actions
+		wantActed               int // of those, the ones dry-run did not only record
 	}{
-		{"nothing processed", nil, 0, 0, 0},
-		{"only an email waiting for want of a model", []seed{noModelReview}, 1, 0, 0},
-		{"sender rule", []seed{senderRule}, 1, 1, 0},
-		{"condition rule", []seed{condition}, 1, 1, 0},
-		{"model decision", []seed{aiDecision, fallback}, 2, 0, 0},
-		{"default rule after a model was asked", []seed{defaultAfterModel}, 1, 0, 0},
-		{"no rule matched, left in the inbox", []seed{noRuleMatched}, 1, 0, 0},
-		{"mixed day", []seed{senderRule, condition, aiDecision, noModelReview, noRuleMatched}, 5, 2, 0},
-		{"everything free", []seed{senderRule, condition, condition}, 3, 3, 0},
-		{"sender rule, live", []seed{senderRuleLive}, 1, 1, 1},
-		{"sender rule and condition rule in dry-run, as sorted counts them", []seed{senderRuleDry, conditionDry}, 2, 2, 2},
-		{"model decision in dry-run", []seed{aiDecisionDry, senderRuleDry}, 2, 1, 2},
+		{"nothing processed", nil, 0, 0, 0, 0},
+		{"only an email waiting for want of a model", []seed{noModelReview}, 1, 0, 0, 0},
+		{"sender rule", []seed{senderRule}, 1, 1, 0, 0},
+		{"condition rule", []seed{condition}, 1, 1, 0, 0},
+		{"model decision", []seed{aiDecision, fallback}, 2, 0, 0, 0},
+		{"default rule after a model was asked", []seed{defaultAfterModel}, 1, 0, 0, 0},
+		{"no rule matched, left in the inbox", []seed{noRuleMatched}, 1, 0, 0, 0},
+		{"mixed day", []seed{senderRule, condition, aiDecision, noModelReview, noRuleMatched}, 5, 2, 0, 0},
+		{"everything free", []seed{senderRule, condition, condition}, 3, 3, 0, 0},
+		{"sender rule, live", []seed{senderRuleLive}, 1, 1, 1, 1},
+		{"sender rule and condition rule in dry-run, as sorted counts them", []seed{senderRuleDry, conditionDry}, 2, 2, 2, 0},
+		{"model decision in dry-run", []seed{aiDecisionDry, senderRuleDry}, 2, 1, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := open(t)
@@ -78,6 +79,9 @@ func TestStatsTotalsWithoutModel(t *testing.T) {
 			}
 			if tc.wantSorted > 0 && got.Sorted != tc.wantSorted {
 				t.Errorf("sorted %d, want %d", got.Sorted, tc.wantSorted)
+			}
+			if got.Acted != tc.wantActed {
+				t.Errorf("acted %d, want %d", got.Acted, tc.wantActed)
 			}
 			if got.WithoutModel > got.Processed {
 				t.Errorf("without model %d is more than processed %d", got.WithoutModel, got.Processed)

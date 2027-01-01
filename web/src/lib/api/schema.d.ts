@@ -3043,6 +3043,8 @@ export interface components {
                 trashed: number;
                 /** @description Waiting in Needs review now */
                 review: number;
+                /** @description Of the `sorted` ones, those MailRules really did something to in the mailbox: without the emails dry-run only recorded */
+                acted: number;
             };
             /** @description Where the processed emails ended up, for the Overview bar. The four add up to `counts.processed` */
             went: {

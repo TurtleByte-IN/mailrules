@@ -3,6 +3,7 @@
   import { close as closeEvents, onReconnect, open as openEvents } from './lib/api/events';
   import Nav from './lib/components/Nav.svelte';
   import PlanBanner from './lib/components/PlanBanner.svelte';
+  import StarLink from './lib/components/StarLink.svelte';
   import { accounts, load as loadAccounts } from './lib/state/accounts.svelte';
   import { auth, canManage, start } from './lib/state/auth.svelte';
   import { firstRun, settle } from './lib/state/firstrun.svelte';
@@ -12,6 +13,7 @@
   import { load as loadReview } from './lib/state/review.svelte';
   import { load as loadRules } from './lib/state/rules.svelte';
   import { load as loadSettings, settings, toggleDryRun } from './lib/state/settings.svelte';
+  import { starShown } from './lib/state/star.svelte';
   import { toast } from './lib/state/toast.svelte';
   import { followPathRoute, routes } from './routes';
   import Login from './screens/Login.svelte';
@@ -62,8 +64,8 @@
   <div class="flex min-h-screen flex-wrap max-md:flex-col max-md:flex-nowrap">
     <Nav />
 
-    <main class="min-w-0 flex-[999_1_480px] p-6 max-md:p-4">
-      <div class="mx-auto flex max-w-[1280px] flex-col gap-[22px]">
+    <main class="flex min-w-0 flex-col flex-[999_1_480px] p-6 max-md:p-4">
+      <div class="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-[22px]">
         {#if settings.value.dry_run}
           <div role="status" class="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-warn-line bg-warn-bg px-4 py-3 text-warn">
             <span><strong>Dry-run is on.</strong> MailRules logs what it would do but doesn't touch your mailbox.</span>
@@ -74,6 +76,9 @@
         {/if}
         <PlanBanner />
         <Router {routes} />
+        {#if starShown()}
+          <div class="mt-auto flex justify-end border-t border-line-card pt-4"><StarLink /></div>
+        {/if}
       </div>
     </main>
   </div>
