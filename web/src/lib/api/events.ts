@@ -4,6 +4,10 @@
 // Last-Event-ID, so the daemon replays what was missed; but not what happened before it was
 // restarted, nor more than it keeps. So after a break what the page shows is also read again
 // (onReconnect).
+// Only a page that is on screen holds a stream: over plain HTTP/1.1 a browser opens six connections to a
+// site, all tabs together, and a stream takes one for as long as it is open. With six held, by other tabs or
+// by pages left behind that the browser keeps for its Back button, nothing of the app would load any more.
+// A page that is shown again opens its stream again and reads what it missed, as after any other break.
 import type { components } from './schema';
 
 type Schemas = components['schemas'];
@@ -39,6 +43,8 @@ const names: Record<keyof Events, true> = {
 
 const handlers = new Map<string, Set<(data: never) => void>>();
 let source: EventSource | undefined;
+// Whether the app wants a stream: between open() and close().
+let wanted = false;
 let retry: ReturnType<typeof setTimeout> | undefined;
 // Whether something may have been missed since the stream was first asked for.
 let broken = false;
@@ -68,7 +74,15 @@ export function onReconnect(fn: () => void) {
 }
 
 export function open() {
-  if (source) return;
+  if (wanted) return;
+  wanted = true;
+  // Opened out of sight, the stream starts when the page is shown: later than what the page loads now.
+  broken = document.hidden;
+  connect();
+}
+
+function connect() {
+  if (source || !wanted || document.hidden) return;
   const s = (source = new EventSource('/api/events'));
   for (const name of Object.keys(names) as (keyof Events)[]) {
     s.addEventListener(name, (e) => dispatch(name, JSON.parse((e as MessageEvent).data)));
@@ -86,16 +100,32 @@ export function open() {
     if (source !== s || s.readyState !== 2 /* CLOSED */) return;
     retry = setTimeout(() => {
       source = undefined;
-      open();
+      connect();
     }, wait);
     wait = Math.min(wait * 2, LONGEST_RETRY_MS);
   });
 }
 
-export function close() {
+function disconnect() {
   clearTimeout(retry);
   source?.close();
   source = undefined;
-  broken = false;
   wait = RETRY_MS;
 }
+
+export function close() {
+  wanted = false;
+  disconnect();
+  broken = false;
+}
+
+function pause() {
+  if (!source) return;
+  disconnect();
+  broken = true;
+}
+
+document.addEventListener('visibilitychange', () => (document.hidden ? pause() : connect()));
+// Leaving the page for another address; `pageshow` is coming back to it with the Back button.
+addEventListener('pagehide', pause);
+addEventListener('pageshow', connect);
