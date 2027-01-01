@@ -653,6 +653,36 @@ func (s *server) handlePlanCheckout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"checkout": json.RawMessage(checkout), "script": s.billing().Script})
 }
 
+// closeCheckoutsTimeout is how long closing a tenant's checkouts may hold up the change it follows.
+const closeCheckoutsTimeout = 15 * time.Second
+
+// closeCheckouts has the billing module close the tenant's unpaid checkouts once somebody is an
+// owner no longer: one they left open in their browser could still be paid, and start a plan nobody
+// who may buy one asked for (MAI-416). The change stands whatever comes of it: a failure is logged,
+// also when the browser went away.
+func (s *server) closeCheckouts(ctx context.Context, tenantID int64) {
+	b := s.billing()
+	if b == nil || b.CloseCheckouts == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeCheckoutsTimeout)
+	defer cancel()
+	err := func() error {
+		opened, err := s.store.Checkout(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		p, err := s.store.TenantPlan(ctx, tenantID, s.now().Unix())
+		if err != nil {
+			return err
+		}
+		return b.CloseCheckouts(ctx, ext.OpenCheckouts{TenantID: tenantID, Made: time.Unix(p.Made, 0), Opened: opened})
+	}()
+	if err != nil {
+		slog.ErrorContext(ctx, "somebody is an owner no longer, and a checkout they opened may still be paid", "tenant_id", tenantID, "error", err.Error())
+	}
+}
+
 // managesPlan reports whether whoever asks may manage the plan and billing at this moment, not when
 // the request came, and answers when they may not: they are no Owner any more, or they are leaving
 // the team, which has another Owner (MAI-459).

@@ -25,6 +25,7 @@ type fakeBilling struct {
 	changes   []string         // "tenant record plan interval [seats] [sso]"; sso: the company sign-in add-on is kept
 	seatsOnly []ext.SeatChange // of each change: which are of the seats alone
 	addOns    []ext.CompanySignInChange
+	closed    []ext.OpenCheckouts // whose unpaid checkouts were closed
 	err       error
 }
 
@@ -100,7 +101,11 @@ func billingModule(fb *fakeBilling, plans map[string]ext.PlanTerms) ext.Module {
 			Portal: func(_ context.Context, _ int64, record string) (string, error) {
 				return "https://billing.example/portal/" + record, fb.err
 			},
-			End:     func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error) { return ext.PlanEndAnswer{}, nil },
+			End: func(context.Context, ext.PlanEnd) (ext.PlanEndAnswer, error) { return ext.PlanEndAnswer{}, nil },
+			CloseCheckouts: func(_ context.Context, c ext.OpenCheckouts) error {
+				fb.closed = append(fb.closed, c)
+				return fb.err
+			},
 			Script:  "/api/billing/checkout.js",
 			Sources: ext.CheckoutSources{Scripts: []string{"https://cdn.billing.example"}, Frames: []string{"https://*.billing.example"}},
 			Note:    "Billed by Example, taxes included at checkout.",
