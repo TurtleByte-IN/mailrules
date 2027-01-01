@@ -240,6 +240,9 @@ func (s *server) handleMemberPatch(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	if m.Role == store.RoleOwner && in.Role != store.RoleOwner {
+		s.closeCheckouts(r.Context(), viewer(r).TenantID)
+	}
 	m.Role = in.Role
 	writeJSON(w, http.StatusOK, map[string]any{"member": memberJSON{ID: m.UserID, Email: m.Email, Role: m.Role, JoinedAt: m.JoinedAt, You: m.UserID == user(r).ID}})
 }

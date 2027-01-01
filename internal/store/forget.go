@@ -54,6 +54,9 @@ type Forget struct {
 	// signing secrets of its notification destinations: the person is the tenant's only
 	// member.
 	Keys bool
+	// OwnerLeft is whether they were an owner of a team that goes on without them: a checkout they
+	// opened is to be closed.
+	OwnerLeft bool
 }
 
 // IdentityMailboxes lists the mailboxes ForgetIdentity would take the secrets of, as things
@@ -194,10 +197,10 @@ func (s *Store) forget(ctx context.Context, provider, subject string, now int64,
 	if only != 0 && out.UserID != only {
 		return Forget{}, nil // nothing is committed
 	}
-	var email string
+	var email, role string
 	var again bool // forgotten before: nothing more to record
-	if err := tx.QueryRowContext(ctx, `SELECT email, id IN (SELECT user_id FROM forgotten) FROM users WHERE id = ?`, out.UserID).
-		Scan(&email, &again); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT email, role, id IN (SELECT user_id FROM forgotten) FROM users WHERE id = ?`, out.UserID).
+		Scan(&email, &role, &again); err != nil {
 		return Forget{}, fmt.Errorf("forget identity: find user: %w", err)
 	}
 	// A team losing its last owner gets the next one as they go (promoteHeir).
@@ -215,7 +218,7 @@ func (s *Store) forget(ctx context.Context, provider, subject string, now int64,
 	if alone, out.Accounts, err = removalAccounts(ctx, tx, out.UserID, out.TenantID, true); err != nil {
 		return Forget{}, fmt.Errorf("forget identity: list mailboxes: %w", err)
 	}
-	out.Keys = alone
+	out.Keys, out.OwnerLeft = alone, role == RoleOwner && !alone && !again
 	if err := s.deleteSecrets(ctx, tx, out.TenantID, out.Accounts, out.Keys, forgottenMessage, forgottenOAuthMessage, now); err != nil {
 		return Forget{}, fmt.Errorf("forget identity: %w", err)
 	}

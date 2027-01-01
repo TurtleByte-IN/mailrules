@@ -327,6 +327,61 @@ func TestTeamMembersInvitationsAndAudit(t *testing.T) {
 	}
 }
 
+// Whoever is an owner no longer leaves no checkout that can be paid (MAI-416), however they went, and
+// the change goes through though the billing service fails. Nobody else's going closes any.
+func TestFormerOwnerLeavesNoCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		name, role string // the role of whoever goes
+		goes       func(w teamWorld, path string) int
+		closes     bool
+	}{
+		{"role lowered", "owner", func(w teamWorld, path string) int {
+			return w.owner.do(http.MethodPatch, path, `{"role":"admin"}`).status
+		}, true},
+		{"lowers their own", "owner", func(w teamWorld, path string) int {
+			return w.admin.do(http.MethodPatch, path, `{"role":"member"}`).status
+		}, true},
+		{"removed", "owner", func(w teamWorld, path string) int { return w.owner.do(http.MethodDelete, path, "").status }, true},
+		{"deletes their account", "owner", func(w teamWorld, _ string) int {
+			return w.admin.do(http.MethodPost, "/api/auth/delete-account", `{"email":"admin@team.test"}`).status
+		}, true},
+		{"deleted at the sign-in service", "owner", func(w teamWorld, _ string) int {
+			return w.owner.do(http.MethodPost, teamForget+"?sub=user_a", "").status
+		}, true},
+		{"stays an owner", "owner", func(w teamWorld, path string) int {
+			return w.owner.do(http.MethodPatch, path, `{"role":"owner"}`).status
+		}, false},
+		{"admin lowered", "admin", func(w teamWorld, path string) int {
+			return w.owner.do(http.MethodPatch, path, `{"role":"member"}`).status
+		}, false},
+		{"admin removed", "admin", func(w teamWorld, path string) int { return w.owner.do(http.MethodDelete, path, "").status }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTeamWorld(t)
+			path := "/api/members/" + strconv.FormatInt(w.ids["admin"], 10)
+			w.owner.call(http.MethodPatch, path, `{"role":"`+tc.role+`"}`, http.StatusOK)
+			if err := w.owner.st.KeepCheckout(t.Context(), w.tenant, "opened"); err != nil {
+				t.Fatal(err)
+			}
+			p, err := w.owner.st.TenantPlan(t.Context(), w.tenant, w.owner.ck.t.Unix())
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.fb.err = errors.New("the billing service is down")
+			if code := tc.goes(w, path); code != http.StatusOK && code != http.StatusNoContent {
+				t.Fatalf("= %d", code)
+			}
+			var want []ext.OpenCheckouts
+			if tc.closes {
+				want = []ext.OpenCheckouts{{TenantID: w.tenant, Made: time.Unix(p.Made, 0), Opened: "opened"}}
+			}
+			if !slices.Equal(w.fb.closed, want) {
+				t.Errorf("closed the checkouts of %+v, want %+v", w.fb.closed, want)
+			}
+		})
+	}
+}
+
 // Seats on Plan and billing: a per-seat plan needs seats, its limits are one seat's times
 // them, and a team cannot move to fewer seats than it has people.
 func TestPlanSeats(t *testing.T) {

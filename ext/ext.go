@@ -647,6 +647,12 @@ type Billing struct {
 	//
 	// When the person comes back (PlanEnd.CameBack) End undoes what it did for later.
 	End func(ctx context.Context, e PlanEnd) (PlanEndAnswer, error)
+	// CloseCheckouts makes every checkout of a tenant that is not paid yet impossible to pay, also
+	// one another Owner opened: somebody who opened one may be an Owner no longer, as their role was
+	// lowered or they left a team that goes on, and an Owner who stayed opens a new one. A payment
+	// under way is left alone. The daemon calls it once, as it happens, while the person who made the
+	// change waits: an error is logged and asks for nothing more. Nil does nothing.
+	CloseCheckouts func(ctx context.Context, c OpenCheckouts) error
 	// Subscription names the subscription that a Plan.Record is of: the same for every record of
 	// one subscription, whatever else changes in it, and another for each other subscription of
 	// the tenant's. The daemon never shows or stores it. An answer to ChangePlan can come when the tenant's plan is
@@ -809,6 +815,14 @@ type CheckoutRequest struct {
 	// is ended too: keep what finds it before it can be paid, and open nothing when Keep fails, as it
 	// does once everyone has left.
 	Keep func(ctx context.Context, opened string) error
+}
+
+// OpenCheckouts is the tenant whose unpaid checkouts are to be closed (Billing.CloseCheckouts), told
+// as CheckoutRequest tells it.
+type OpenCheckouts struct {
+	TenantID int64
+	Made     time.Time
+	Opened   string // what the module last kept with CheckoutRequest.Keep, empty when it never did
 }
 
 // PlanChange is a subscribed tenant's move to another plan, interval or number of seats

@@ -293,7 +293,7 @@ func (h host) RemovedMember(ctx context.Context, id ext.Identity) (bool, error) 
 // service deleted, store.DeleteOwnAccount for one who deleted their own account. The
 // person's mailboxes are stopped first, so nothing is logged in to them when their secrets
 // go, and again after, for one started meanwhile (it could no longer log in; this ends a
-// session it has).
+// session it has). An owner who leaves a team that goes on leaves no checkout open.
 func (s *server) forgetIdentity(ctx context.Context, provider, subject string,
 	forget func(ctx context.Context, provider, subject string, now int64) (store.Forget, error)) error {
 	before, err := s.store.IdentityMailboxes(ctx, provider, subject)
@@ -316,6 +316,9 @@ func (s *server) forgetIdentity(ctx context.Context, provider, subject string,
 	if f.UserID != 0 {
 		slog.InfoContext(ctx, "forgot a deleted person", "user_id", f.UserID, "tenant_id", f.TenantID,
 			"mailbox_secrets_deleted", len(f.Accounts), "model_keys_deleted", f.Keys)
+	}
+	if f.OwnerLeft {
+		s.closeCheckouts(ctx, f.TenantID)
 	}
 	return nil
 }
