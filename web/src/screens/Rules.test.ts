@@ -452,6 +452,87 @@ describe('a change that is refused', () => {
     expect([box('Name').value, ...alerts()]).toEqual(['Travel']);
   });
 
+  // Each save waits for its own answer, given in any order.
+  const hold = () => {
+    const answers: ((status: number, body: unknown) => void)[] = [];
+    vi.stubGlobal('fetch', () => new Promise<Response>((r) => answers.push((status, body) => r(new Response(JSON.stringify(body), { status })))));
+    return answers;
+  };
+  const refusal = (path: string, message: string) => ({ error: { code: 'invalid_input', message, path } });
+  const settled = () => new Promise((r) => setTimeout(r));
+
+  it('keeps its message when an older save is answered as saved after it', async () => {
+    const answers = hold();
+    await change('Name', 'x');
+    await change('Name', 'y');
+    answers[1](400, refusal('name', 'Not y.'));
+    await vi.waitFor(() => expect(alerts()).toEqual(['Not y.']));
+    answers[0](200, { rule: food({ name: 'x' }) });
+    await settled();
+    expect([box('Name').value, ...alerts()]).toEqual(['y', 'Not y.']);
+  });
+
+  it.each([
+    ['a newer name', () => change('Name', 'y'), 'y'],
+    ['the saved name put back', () => change('Name', ' '), 'Food'],
+  ])('is not told beside %s when its answer comes after that', async (_, next, shown) => {
+    const answers = hold();
+    await change('Name', 'x');
+    await next();
+    answers[1]?.(200, { rule: food({ name: 'y' }) });
+    await settled();
+    answers[0](400, refusal('name', 'Not x.'));
+    await vi.waitFor(() => expect(toast.text).toBe('Not x.'));
+    expect([box('Name').value, ...alerts()]).toEqual([shown]);
+  });
+
+  it('is not told beside the saved name when its rule was left and opened again before the answer', async () => {
+    const answers = hold();
+    await change('Name', 'x');
+    await fireEvent.click(screen.getByRole('button', { name: /^Travel/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Food/ }));
+    answers[0](400, refusal('name', 'Not x.'));
+    await vi.waitFor(() => expect(toast.text).toBe('Not x.'));
+    expect([box('Name').value, ...alerts()]).toEqual(['Food']);
+  });
+
+  it('keeps text and message together when the rule that is open is clicked again', async () => {
+    const answers = hold();
+    await change('Name', 'x');
+    await change('How should the reply sound?', 'y');
+    answers[0](400, refusal('name', 'Not x.'));
+    await vi.waitFor(() => expect(alerts()).toEqual(['Not x.']));
+    await fireEvent.click(screen.getByRole('button', { name: /^Food/ }));
+    answers[1](400, refusal('draft', 'Not y.'));
+    await vi.waitFor(() => expect(alerts()).toEqual(['Not x.', 'Not y.']));
+    expect([box('Name').value, box('How should the reply sound?').value]).toEqual(['x', 'y']);
+  });
+
+  it('keeps the message of a reply instruction when the box below it is saved, until drafting is turned off', async () => {
+    const previous = 'Also read the previous message in the thread';
+    const drafting = 'Draft a reply (never sent automatically)';
+    refuse('draft', 'Not y.');
+    await change('How should the reply sound?', 'y');
+    await vi.waitFor(() => expect(alerts()).toEqual(['Not y.']));
+    respond(200, { rule: food({ draft: { instruction: 'polite', read_previous: true } }) });
+    await fireEvent.click(box(previous));
+    await vi.waitFor(() => expect(rules.list[0].draft!.read_previous).toBe(true));
+    await settled();
+    const field = box('How should the reply sound?');
+    expect([field.value, ...alerts()]).toEqual(['y', 'Not y.']);
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)!.textContent).toBe('Not y.');
+    expect(box(previous).getAttribute('aria-invalid')).toBeNull();
+
+    respond(200, { rule: food({ draft: null }) });
+    await fireEvent.click(box(drafting));
+    await vi.waitFor(() => expect(rules.list[0].draft).toBeNull());
+    await settled();
+    expect(alerts()).toEqual([]);
+    respond(200, { rule: food({ draft: { instruction: '', read_previous: false } }) });
+    await fireEvent.click(box(drafting));
+    await vi.waitFor(() => expect(box('How should the reply sound?').value).toBe(''));
+  });
+
   it('puts a listed model back after a server error, with the message, and sends it again', async () => {
     rules.list = [food({ model: 'ollama:b' })];
     await tick();
