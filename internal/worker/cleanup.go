@@ -46,6 +46,11 @@ type SortRun struct {
 	// held before that cut. Recorded on the batch, so it can say what it covered (MAI-48).
 	Limit, Matched int
 	Rows           []composer.CheckRow
+	// ScheduleRun is the run of a cleanup schedule the batch belongs to; 0 = a manual run.
+	ScheduleRun int64
+	// Done, when set, is called once the run has ended and is on record as status
+	// (store.BatchDone or store.BatchFailed).
+	Done func(status string)
 }
 
 // Sort starts applying a check's kept rows in the background and returns the run's batch at
@@ -133,7 +138,7 @@ func (m *Manager) SortAll(ctx context.Context, runs []SortRun) ([]store.Batch, e
 			now = p.sort.Pipeline.Now
 		}
 		specs[i] = store.CleanupBatch{AccountID: p.sr.AccountID, Folder: p.sr.Folder, Since: p.sr.Since,
-			ScanLimit: p.sr.Limit, ScanMatched: p.sr.Matched, Total: len(p.sr.Rows)}
+			ScanLimit: p.sr.Limit, ScanMatched: p.sr.Matched, Total: len(p.sr.Rows), ScheduleRun: p.sr.ScheduleRun}
 	}
 	batches, err := parts[0].sort.Store.CreateCleanupRun(ctx, specs, now().Unix())
 	if err != nil {
@@ -155,7 +160,10 @@ func (m *Manager) SortAll(ctx context.Context, runs []SortRun) ([]store.Batch, e
 			// it finished can start the next one at once.
 			free := sync.OnceFunc(func() { release(p.sr.AccountID) })
 			defer free()
-			p.sort.sort(p.r.ctx, p.mb, batches[i].ID, rows, free)
+			status := p.sort.sort(p.r.ctx, p.mb, batches[i].ID, rows, free)
+			if p.sr.Done != nil {
+				p.sr.Done(status)
+			}
 		})
 	}
 	return batches, nil
@@ -167,8 +175,8 @@ func (m *Manager) SortAll(ctx context.Context, runs []SortRun) ([]store.Batch, e
 // or a correction is never kept waiting for the whole run. It asks no model: the decisions
 // were settled by the check. An email that is no longer where the check found it is passed
 // over and counted as skipped. finish is called once the last email is handled and before
-// the run is recorded as finished.
-func (s *Supervisor) sort(ctx context.Context, mb mail.Mailbox, batchID int64, rows []composer.CheckRow, finish func()) {
+// the run is recorded as finished. It returns the status the run ended with.
+func (s *Supervisor) sort(ctx context.Context, mb mail.Mailbox, batchID int64, rows []composer.CheckRow, finish func()) string {
 	acct := s.account() // the supervisor may change its status fields while this runs
 	p := s.Pipeline
 	p.Mailbox, p.Account, p.Batch = mb, acct, batchID
@@ -204,7 +212,7 @@ func (s *Supervisor) sort(ctx context.Context, mb mail.Mailbox, batchID int64, r
 		// A connection that was lost or replaced would fail every remaining email.
 		if ctx.Err() != nil || s.Mailbox() != mb {
 			report(store.BatchFailed)
-			return
+			return store.BatchFailed
 		}
 		chunk := nextChunk(rows)
 		rows = rows[len(chunk):]
@@ -213,7 +221,7 @@ func (s *Supervisor) sort(ctx context.Context, mb mail.Mailbox, batchID int64, r
 			saved[i] = pipeline.Saved{Ref: row.Ref, Out: row.Outcome}
 		}
 		var applied []bool
-		err := guard(ctx, "a cleanup sort panicked", acct.ID, func() error {
+		err := Guard(ctx, "a cleanup sort panicked", acct.ID, func() error {
 			return s.locked(func() (err error) {
 				applied, err = p.SortSaved(ctx, saved)
 				return err
@@ -229,7 +237,7 @@ func (s *Supervisor) sort(ctx context.Context, mb mail.Mailbox, batchID int64, r
 			handled += done
 			slog.WarnContext(ctx, "cleanup sort stopped", "account", acct.ID, "batch", batchID, "error", err.Error())
 			report(store.BatchFailed)
-			return
+			return store.BatchFailed
 		}
 		handled, skipped = handled+len(chunk), skipped+len(chunk)-done
 		if len(rows) > 0 {
@@ -237,6 +245,7 @@ func (s *Supervisor) sort(ctx context.Context, mb mail.Mailbox, batchID int64, r
 		}
 	}
 	report(store.BatchDone)
+	return store.BatchDone
 }
 
 // nextChunk is the first up to actions.MoveChunk rows that share the first one's folder and

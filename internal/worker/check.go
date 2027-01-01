@@ -265,7 +265,7 @@ func (m *Manager) StartCheck(c Cleanup, fingerprint string, run CheckFunc) (*Che
 		defer cancel()
 		// A check that panicked fails like one the server or the model failed.
 		var rows []composer.CheckRow
-		err := guard(ctx, "a cleanup check panicked", account, func() (err error) {
+		err := Guard(ctx, "a cleanup check panicked", account, func() (err error) {
 			rows, err = run(ctx, func(p composer.CheckProgress) {
 				chk.setProgress(p)
 				hub.Publish(tenant, account, events.CheckProgress, chk.progressState())

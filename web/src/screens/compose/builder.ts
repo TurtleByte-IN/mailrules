@@ -7,6 +7,8 @@ export interface Row {
   field: string;
   op: string;
   value: string;
+  /** What an age is counted in. */
+  unit?: 'hours' | 'days';
 }
 
 export interface Builder extends Extras {
@@ -43,6 +45,7 @@ export const emptyBuilder = (): Builder => ({
 
 export function opsFor(type: FieldDef['type']): [id: string, name: string][] {
   if (type === 'bool') return [['yes', 'is yes'], ['no', 'is no']];
+  if (type === 'age') return [['gt', 'is older than'], ['lt', 'is newer than']];
   if (type === 'num') return [['gt', 'is more than'], ['lt', 'is less than']];
   return [['in', 'is any of'], ['contains_any', 'contains any of'], ['matches', 'matches pattern']];
 }
@@ -51,6 +54,7 @@ export function toCondition(r: Row): Condition {
   const type = fields[r.field].type;
   const op = r.op as Condition['op'];
   if (type === 'bool') return { field: r.field, op: 'eq', value: r.op === 'yes' };
+  if (type === 'age') return { field: r.unit === 'days' ? 'age_days' : 'age_hours', op, value: Number(r.value) };
   if (type === 'num') return { field: r.field, op, value: Number(r.value) };
   if (r.op === 'matches') return { field: r.field, op, value: r.value.trim() };
   return { field: r.field, op, value: r.value.split(',').map((v) => v.trim()).filter(Boolean) };
@@ -58,10 +62,22 @@ export function toCondition(r: Row): Condition {
 
 /** A field or operator the builder does not offer falls back to the first one it does. */
 export function toRow(c: Condition): Row {
+  if (c.field === 'age_days' || c.field === 'age_hours') return { field: 'age_hours', op: c.op === 'lt' ? 'lt' : 'gt', value: String(c.value), unit: c.field === 'age_days' ? 'days' : 'hours' };
   const field = c.field && fields[c.field] ? c.field : 'subject';
   if (typeof c.value === 'boolean') return { field, op: c.value ? 'yes' : 'no', value: '' };
   const ops = opsFor(fields[field].type).map((o) => o[0]);
   return { field, op: c.op && ops.includes(c.op) ? c.op : ops[0], value: [c.value].flat().join(', ') };
+}
+
+/** Whether the form asks for an email to have reached an age: a rule that waits for Cleanup. */
+export const waits = (b: Builder) => filled(b).some((r) => fields[r.field].type === 'age' && r.op === 'gt');
+
+/** What is wrong with the form's age condition, in a sentence; empty when nothing is. */
+export function ageProblem(b: Builder) {
+  const ages = filled(b).filter((r) => fields[r.field].type === 'age');
+  if (ages.some((r) => !(Number(r.value) > 0))) return 'Enter the age as a number above 0.';
+  if (ages.length && b.match === 'any' && filled(b).length > 1) return 'Choose all conditions so the email must be old enough before it moves.';
+  return '';
 }
 
 /** Rows that say something: yes/no rows always do, the others need a value. */

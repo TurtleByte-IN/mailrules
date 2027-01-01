@@ -37,6 +37,7 @@ const batch = (over: Partial<Batch> = {}): Batch => ({
   limit: 2000,
   matched: 412,
   run_id: null,
+  schedule_run_id: null,
   ...over,
 });
 const finished = batch({ status: 'done', done: 412, actions: { done: 310, dry_run: 0, failed: 0, undone: 0 } });

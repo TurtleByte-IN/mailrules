@@ -84,8 +84,8 @@ export async function load() {
     cleanup.batches = page.items;
     cleanup.next = page.next_cursor;
     cleanup.status = 'ready';
-    // A sort that was going before the page loaded is followed like one started here.
-    const going = page.items.filter((b) => b.status === 'running' && b.account_id !== null);
+    // A sort that was going before the page loaded is followed like one started here; a schedule's is not.
+    const going = page.items.filter((b) => b.status === 'running' && b.account_id !== null && b.schedule_run_id === null);
     if (going.length && cleanup.phase !== 'sorting') {
       cleanup.mailboxes = going.map((b) => String(b.account_id));
       cleanup.scope.accountId = cleanup.mailboxes[0];
@@ -595,6 +595,14 @@ function progress(b: cleanupApi.Batch) {
 
 subscribe('batch.progress', progress);
 subscribe('check.progress', onCheckProgress);
+// A schedule's run adds batches that can be undone.
+subscribe('schedules.changed', async () => {
+  if (cleanup.status !== 'ready' || cleanup.phase === 'sorting') return;
+  const page = await cleanupApi.list().catch(() => null);
+  if (!page || (cleanup.phase as Phase) === 'sorting') return;
+  cleanup.batches = page.items;
+  cleanup.next = page.next_cursor;
+});
 
 /** The tail that names emails passed over because they moved since the check; empty when none did. */
 const skippedTail = (b: cleanupApi.Batch) => (b.skipped > 0 ? ', ' + b.skipped.toLocaleString() + ' skipped (no longer in the folder)' : '');
@@ -629,6 +637,7 @@ export function runOutcome(bs: cleanupApi.Batch[]) {
  * recorded this (`limit` null) has nothing to go on: with no start time it is "all time", as it always was.
  */
 export function coverage(b: cleanupApi.Batch) {
+  if (b.schedule_run_id !== null) return 'ran by itself';
   const since = b.since === null ? '' : 'since ' + day(b.since);
   const capped = b.limit !== null && b.matched !== null && b.matched > b.limit;
   const newest = capped ? `newest ${b.limit!.toLocaleString()} ${b.limit === 1 ? 'email' : 'emails'}` : '';

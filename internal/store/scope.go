@@ -143,6 +143,7 @@ const (
 	tenantsDrafts    = "drafts"
 	tenantsSeats     = "seats"
 	tenantsPlanEnds  = "plan_ends"
+	tenantsSchedules = "schedules"
 )
 
 // eachTenant calls fn once for every tenant with work of kind, with ctx scoped to it,

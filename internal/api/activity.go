@@ -678,12 +678,14 @@ type batchJSON struct {
 	// RunID joins the batches of one manual run over several mailboxes: the same number on
 	// each, one batch per mailbox (MAI-43). null for every other batch.
 	RunID *int64 `json:"run_id"`
+	// ScheduleRunID is the run of a cleanup schedule that made the batch; null for every other.
+	ScheduleRunID *int64 `json:"schedule_run_id"`
 }
 
 // batchJSON adds the status counts of the batch's actions on the mailboxes v sees.
 func (s *server) batchJSON(ctx context.Context, v store.Viewer, b store.Batch) (batchJSON, error) {
 	out := batchJSON{ID: b.ID, Kind: b.Kind, Status: b.Status, Total: ts(int64(b.Total)), Done: b.Done, CreatedAt: b.CreatedAt,
-		AccountID: ts(b.AccountID), Folder: b.Folder, Since: ts(b.Since), Tokens: b.Tokens, CostUSD: b.CostUSD, Skipped: b.Skipped, RunID: ts(b.RunID)}
+		AccountID: ts(b.AccountID), Folder: b.Folder, Since: ts(b.Since), Tokens: b.Tokens, CostUSD: b.CostUSD, Skipped: b.Skipped, RunID: ts(b.RunID), ScheduleRunID: ts(b.ScheduleRun)}
 	if b.ScanLimit > 0 {
 		limit, matched := int64(b.ScanLimit), int64(b.ScanMatched)
 		out.Limit, out.Matched = &limit, &matched

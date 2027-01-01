@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { router } from 'svelte-spa-router';
   import type { Batch, CleanupCheckRow } from '../lib/api/cleanup';
   import { TRASH_FOLDER } from '../lib/api/settings';
   import ConfirmBox from '../lib/components/ConfirmBox.svelte';
@@ -44,10 +45,16 @@
   } from '../lib/state/cleanup.svelte';
   import { load as loadRules, rules } from '../lib/state/rules.svelte';
   import { settings } from '../lib/state/settings.svelte';
+  import Schedules from './cleanup/Schedules.svelte';
   import { actionsText } from './rules/text';
 
   load();
   if (!rules.loaded) loadRules();
+
+  // "Run once" is the manual Cleanup; "Runs by itself" the schedules, which the rule builder opens for a rule.
+  const query = new URLSearchParams(router.querystring ?? '');
+  let byItself = $state(query.get('tab') === 'schedules');
+  let settingUp = $state(false);
 
   // The mailbox list arrives after the shell mounts; start on the first one, once: picking none is the user's to do.
   let seeded = false;
@@ -205,11 +212,22 @@
 <div class="flex max-w-[980px] flex-col gap-[18px]">
   <header>
     <h1>Cleanup</h1>
-    <p class="mt-1 text-secondary">
-      Apply your rules to mail that's already there, on one mailbox or several, with every rule or only some. Check what would move, untick anything you want to keep, then sort it as one undoable batch per mailbox.
-    </p>
+    {#if !byItself}
+      <p class="mt-1 text-secondary">
+        Apply your rules to mail that's already there, on one mailbox or several, with every rule or only some. Check what would move, untick anything you want to keep, then sort it as one undoable batch per mailbox.
+      </p>
+    {/if}
   </header>
 
+  <div class="flex gap-5 border-b border-line-card">
+    {#each [[false, 'Run once'], [true, 'Runs by itself']] as const as [on, name] (name)}
+      <button type="button" aria-pressed={byItself === on} class="min-h-11 {byItself === on ? 'border-b-2 border-ink font-semibold text-ink' : 'text-secondary'}" onclick={() => (byItself = on)}>{name}</button>
+    {/each}
+  </div>
+
+  {#if byItself}
+    <Schedules ruleId={Number(query.get('rule')) || undefined} onopen={(open) => (settingUp = open)} />
+  {:else}
   <section class="card flex flex-col gap-4 p-5">
     {#if accounts.list.length > 1}
       <MailboxPicker picked={cleanup.mailboxes} disabled={locked} onchange={setMailboxes} />
@@ -437,7 +455,9 @@
       {/if}
     {/if}
   </section>
+  {/if}
 
+  {#if !(byItself && settingUp)}
   <section aria-label="Batches" class="card overflow-hidden">
     <div class="px-[18px] py-3.5">
       <h2 class="text-[15px]">Batches you can undo</h2>
@@ -501,4 +521,5 @@
       {/if}
     {/if}
   </section>
+  {/if}
 </div>

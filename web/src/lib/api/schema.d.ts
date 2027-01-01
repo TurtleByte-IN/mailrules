@@ -1021,6 +1021,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/batches/{id}/emails": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The emails of a cleanup batch
+         * @description Up to 1,000, oldest first, each with the first thing the batch did to it. Another kind of batch answers 404.
+         */
+        get: operations["listBatchEmails"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/batches/{id}/undo": {
         parameters: {
             query?: never;
@@ -1174,6 +1194,108 @@ export interface paths {
          */
         post: operations["runCleanup"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cleanup/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The signed-in person's Cleanups that run by themselves
+         * @description Each with its latest five runs, newest first. A schedule that is on but may not run as it
+         *     is (a chosen rule changed, dry-run was switched off, its mailboxes are gone) is paused and
+         *     reported so. The `schedules.changed` event says when to ask again.
+         */
+        get: operations["listCleanupSchedules"];
+        put?: never;
+        /**
+         * Switch a schedule on as its check says
+         * @description Creates the schedule the check was made for, or, when it was made for one that exists,
+         *     gives it the check's settings and switches it on. There is no other way to switch one on,
+         *     so a person has always seen which emails move. The emails in `exclude` are never taken by
+         *     this schedule. With `allow_once`, the selected emails are taken now although they are more
+         *     than the limit, which still holds for the runs after.
+         *
+         *     From then on each run takes the emails a chosen rule matches, as undoable cleanup batches.
+         *     A run that would take more than `limit` takes nothing and pauses the schedule. An email
+         *     put back with undo is not taken again.
+         */
+        post: operations["switchOnCleanupSchedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cleanup/schedules/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The person's current check of a schedule, or none */
+        get: operations["getCleanupScheduleCheck"];
+        put?: never;
+        /**
+         * Look up which emails a schedule would take now
+         * @description For a new schedule, or with `schedule_id` for one being changed, resumed or looked at. It
+         *     moves nothing, but really asks the model, as a manual check does; an email the schedule
+         *     has an answer for is not asked about again. It answers at once with the check, `running`,
+         *     which is then read with GET. There is one check per person, in the daemon's memory: a new
+         *     one replaces it.
+         *
+         *     Only the chosen rules act. Of the sender rules only "always keep" counts, and protects.
+         */
+        post: operations["checkCleanupSchedule"];
+        /** Discard it */
+        delete: operations["discardCleanupScheduleCheck"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cleanup/schedules/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause a schedule
+         * @description A batch already being sorted goes on. Resume it with a check of it.
+         */
+        post: operations["pauseCleanupSchedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cleanup/schedules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a schedule
+         * @description No mail moves. What its past runs did stays, and can still be undone.
+         */
+        delete: operations["deleteCleanupSchedule"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1885,6 +2007,7 @@ export interface paths {
          *     | `account.status` | `Account` | an account's status changed, or it was edited |
          *     | `batch.progress` | `Batch` | a cleanup Sort moved forward or ended; `done`, `skipped`, `tokens` and `cost_usd` are its running totals |
          *     | `check.progress` | `CleanupCheck` | a cleanup check moved forward or ended; `done`, `total`, `model_calls` and `cost_usd` grow, then `status` is `ready`, `failed` or `stale`. Rows are not carried; GET the check for them |
+         *     | `schedules.changed` | `EventEmpty` | a Cleanup that runs by itself ran, paused or was changed; get `GET /api/cleanup/schedules` again |
          *     | `rules.changed` | `EventEmpty` | a rule was edited, deleted, reordered or imported: refetch the list |
          *     | `usage.updated` | `EventEmpty` | a model call was recorded: refetch stats |
          *     | `notifications.changed` | `EventEmpty` | a notification destination was added or removed, or a delivery recorded: refetch `/api/notifications` |
@@ -2194,7 +2317,7 @@ export interface components {
          *     (`field`, `op`, `value`). `{}` is the empty tree, which always matches. Fields:
          *     from, to, cc, delivered_to, from_domain, subject, body, list_id, attachment_ext,
          *     `header:<Name>` (strings); has_attachment, is_contact, replied_before, is_bulk,
-         *     is_noreply (booleans); size_kb, age_days (numbers); dmarc (pass | fail | none);
+         *     is_noreply (booleans); size_kb, age_days, age_hours (numbers); dmarc (pass | fail | none);
          *     account (an account id here; a rules YAML file names the mailbox by its address instead).
          */
         Condition: {
@@ -2867,6 +2990,11 @@ export interface components {
              * @description A manual run over several mailboxes is one cleanup batch per mailbox; they all carry the same `run_id` (the id of the first). null for every other batch, a cleanup of one mailbox included. Each batch is still undone on its own with `POST /api/batches/{id}/undo`
              */
             run_id: number | null;
+            /**
+             * Format: int64
+             * @description Cleanup: the run of a Cleanup that runs by itself it belongs to (`CleanupScheduleRun.id`). null for every other batch
+             */
+            schedule_run_id: number | null;
             /** @description How many of the batch's own actions have each status. An undo batch has none of its own */
             actions: {
                 done: number;
@@ -3008,6 +3136,143 @@ export interface components {
             review: boolean;
             /** @description One sentence saying how it was settled */
             reason: string;
+        };
+        /** @description What a Cleanup that runs by itself does, and when */
+        CleanupScheduleConfig: {
+            /** @description Only these rules act */
+            rule_ids: number[];
+            account_ids: number[];
+            /** @description Folder names, looked through in every chosen mailbox that has them */
+            folders: string[];
+            /**
+             * @description On the hour, or every day at `at`
+             * @enum {string}
+             */
+            every: "hour" | "day";
+            /** @description HH:MM on a 24-hour clock in `time_zone`; empty for `hour` */
+            at?: string;
+            /**
+             * @description IANA name, as the browser reports it
+             * @example Asia/Kolkata
+             */
+            time_zone: string;
+            /** @description A run that would take more emails takes none and pauses the schedule */
+            limit: number;
+        };
+        CleanupSchedule: components["schemas"]["CleanupScheduleConfig"] & {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            status: "on" | "paused";
+            /**
+             * @description Why it paused by itself: a run was over the limit, a chosen rule (or where trashed mail goes) changed, dry-run was switched off, or its mailboxes are gone. Empty when the person paused it
+             * @enum {string}
+             */
+            reason: "" | "limit" | "rules" | "dry_run" | "mailboxes";
+            /** @description For `limit`: how many emails that run would have taken */
+            held: number;
+            /**
+             * Format: int64
+             * @description When it runs next; null while paused
+             */
+            next_at: number | null;
+            /** Format: int64 */
+            created_at: number;
+            runs: components["schemas"]["CleanupScheduleRun"][];
+        };
+        CleanupScheduleRun: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            started_at: number;
+            /**
+             * @description `stopped`: over the limit, nothing was taken. `failed`, `interrupted`: it ended part-way; the next run takes the rest
+             * @enum {string}
+             */
+            status: "running" | "done" | "stopped" | "failed" | "interrupted";
+            dry_run: boolean;
+            /** @description Emails that were due */
+            matched: number;
+            /** @description Emails the AI model could not be asked about; the next run tries them */
+            undecided: number;
+            /** @description Mailboxes that could not be reached; the next run tries them */
+            offline: number[];
+            /** @description One per mailbox it sorted, each undone on its own */
+            batches: components["schemas"]["Batch"][];
+        };
+        CleanupScheduleCheck: components["schemas"]["CleanupScheduleConfig"] & {
+            id: string;
+            /**
+             * Format: int64
+             * @description null for a new schedule
+             */
+            schedule_id: number | null;
+            /** @enum {string} */
+            status: "running" | "ready" | "failed";
+            /** @description Why it failed; empty otherwise */
+            error: string;
+            done: number;
+            /** @description Emails to look at; those the schedule knows already are not counted */
+            total: number;
+            dry_run: boolean;
+            /**
+             * Format: int64
+             * @description When the schedule would run first if it were switched on now
+             */
+            next_at: number | null;
+            /** @description Emails in the chosen folders */
+            listed: number;
+            /** @description Of those, the older ones it did not come to: each run looks at the newest 2,000 of a folder it does not know yet */
+            left: number;
+            /** @description Mailboxes that could not be read */
+            offline: number[];
+            /** @description Emails a chosen rule matches that stay because their sender is always kept, with one of them */
+            kept: {
+                count: number;
+                from: string;
+                subject: string;
+                /** Format: int64 */
+                account_id: number;
+                folder: string;
+            } | null;
+            /** @description What it would take, newest first; empty until `ready` */
+            rows: components["schemas"]["CleanupScheduleRow"][];
+        };
+        CleanupScheduleRow: {
+            index: number;
+            /** Format: int64 */
+            account_id: number;
+            folder: string;
+            from: string;
+            subject: string;
+            /** Format: int64 */
+            received_at: number | null;
+            /** Format: int64 */
+            rule_id: number;
+            rule_name: string;
+            actions: components["schemas"]["RuleAction"][];
+            reason: string;
+        };
+        BatchEmail: {
+            /** Format: int64 */
+            message_id: number;
+            /** Format: int64 */
+            account_id: number;
+            /** @description Where the batch found it */
+            folder: string;
+            from: string;
+            subject: string;
+            /** Format: int64 */
+            received_at: number | null;
+            rule_name: string;
+            /** @description The action's kind, such as `move` or `trash` */
+            action: string;
+            /** @description The folder of a move, or of a trash to MailRules' own folder; empty otherwise */
+            to: string;
+            /** @enum {string} */
+            status: "done" | "dry_run" | "failed" | "undone";
+            /** Format: int64 */
+            acted_at: number;
         };
         /** @description The gallery holds nine: newsletters, receipts, login codes, cold sales, recruiters, travel, social notifications, bank statements, calendar invites */
         Template: {
@@ -3597,7 +3862,7 @@ export interface components {
         EventAccountStatus: components["schemas"]["Account"];
         /** @description Data of `batch.progress` */
         EventBatchProgress: components["schemas"]["Batch"];
-        /** @description Data of `rules.changed`, `usage.updated`, `notifications.changed`, `questions.changed` and `plan.changed`; refetch */
+        /** @description Data of `rules.changed`, `usage.updated`, `notifications.changed`, `questions.changed`, `schedules.changed` and `plan.changed`; refetch */
         EventEmpty: Record<string, never>;
         Member: {
             /**
@@ -5133,6 +5398,33 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    listBatchEmails: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Emails */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["BatchEmail"][];
+                    };
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     undoBatch: {
         parameters: {
             query?: never;
@@ -5323,6 +5615,197 @@ export interface operations {
             403: components["responses"]["CsrfFailed"];
             409: components["responses"]["Conflict"];
             503: components["responses"]["Upstream"];
+        };
+    };
+    listCleanupSchedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Schedules, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["CleanupSchedule"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+        };
+    };
+    switchOnCleanupSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    check_id: string;
+                    /** @description The `index` of every row that was unticked */
+                    exclude?: number[];
+                    /** @default false */
+                    allow_once?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description The schedule, on */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        schedule: components["schemas"]["CleanupSchedule"];
+                    };
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["CsrfFailed"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    getCleanupScheduleCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The check, or null */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        check: components["schemas"]["CleanupScheduleCheck"] | null;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+        };
+    };
+    checkCleanupSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CleanupScheduleConfig"] & {
+                    /**
+                     * Format: int64
+                     * @description The schedule to check; leave out for a new one
+                     */
+                    schedule_id?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        check: components["schemas"]["CleanupScheduleCheck"];
+                    };
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["CsrfFailed"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    discardCleanupScheduleCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarded (or there was none) */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["CsrfFailed"];
+        };
+    };
+    pauseCleanupSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The schedule, paused */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        schedule: components["schemas"]["CleanupSchedule"];
+                    };
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["CsrfFailed"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteCleanupSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["CsrfFailed"];
+            404: components["responses"]["NotFound"];
         };
     };
     listTemplates: {

@@ -35,6 +35,7 @@ Fields and the operators each accepts:
 - is_noreply (boolean): eq, ne
 - size_kb (number): eq, ne, gt, lt
 - age_days (number): eq, ne, gt, lt
+- age_hours (number): eq, ne, gt, lt
 - dmarc (pass, fail or none): eq, ne, in
 - account (account id): eq, ne, in
 - header:<Name> (string): eq, ne, in, contains, contains_any, not_contains, matches, exists

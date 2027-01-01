@@ -145,7 +145,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 	backoff := or(s.BackoffMin, time.Second)
 	for ctx.Err() == nil {
 		connected := false
-		err := guard(ctx, "a mailbox's work panicked", s.Account.ID, func() error {
+		err := Guard(ctx, "a mailbox's work panicked", s.Account.ID, func() error {
 			mb, err := s.Open(ctx)
 			if err != nil {
 				return err
@@ -300,7 +300,7 @@ func (s *Supervisor) session(ctx context.Context, mb mail.Mailbox) error {
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
 	go func() {
-		watchErr <- guard(watchCtx, "watching a mailbox panicked", s.Account.ID, func() error {
+		watchErr <- Guard(watchCtx, "watching a mailbox panicked", s.Account.ID, func() error {
 			return mb.Watch(watchCtx, s.Account.WatchFolder, lastUID, queue)
 		})
 		close(queue)

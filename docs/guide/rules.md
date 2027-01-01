@@ -76,6 +76,7 @@ The builder offers these fields:
 | Has an attachment | `has_attachment` | is yes, is no |
 | Attachment type | `attachment_ext` | is any of, contains any of, matches pattern |
 | Size (KB) | `size_kb` | is more than, is less than |
+| Email's age | `age_hours` or `age_days` | is older than, in hours or days |
 | Sender is a contact | `is_contact` | is yes, is no |
 | I've replied to sender | `replied_before` | is yes, is no |
 | Bulk or newsletter | `is_bulk` | is yes, is no |
@@ -88,17 +89,40 @@ How they match:
 - **Body text** searches the first 2000 characters of the email's plain text (the `MAILRULES_BODY_CHARS` setting).
 - **Matches pattern** is a regular expression (RE2 syntax, case-insensitive, at most 200 characters).
 - **Attachment type** is the file extension without the dot, such as `pdf` or `ics`.
+- **Email's age** counts from when the email arrived in the mailbox. New mail is never old enough, so a rule with an age waits for **Cleanup**: see [Mail that should go once it is old](#mail-that-should-go-once-it-is-old).
 - **Sender is a contact** and **I've replied to sender** are both true when you have sent mail to the sender's address. MailRules learns this from your Sent folder.
 - **Bulk or newsletter** is true when the email has a `List-Unsubscribe` header or a `Precedence` of `bulk` or `list`.
 - **DMARC result** is `pass`, `fail` or `none`, as your mail server recorded it.
 
 YAML and the HTTP API can do more than the builder:
 
-- More fields: `cc`, `delivered_to`, `is_noreply` (the sender's address is a no-reply one), `age_days` (days since the email arrived), `account` (the mailbox the email is in: in YAML its address, such as `account: work@acme.example`; in the HTTP API its number), and `header:<Name>` for any header, such as `header:X-Mailer`.
+- More fields: `cc`, `delivered_to`, `is_noreply` (the sender's address is a no-reply one), `age_days` and `age_hours` with other operators, such as `lt` for mail newer than that, `account` (the mailbox the email is in: in YAML its address, such as `account: work@acme.example`; in the HTTP API its number), and `header:<Name>` for any header, such as `header:X-Mailer`.
 - More operators. Text fields take `eq`, `ne`, `in`, `contains`, `contains_any`, `not_contains`, `matches` and `exists`. Yes/no fields take `eq` and `ne`. Numbers take `eq`, `ne`, `gt` and `lt`. `dmarc` and `account` take `eq`, `ne` and `in`.
 - Nested `all` and `any` groups. There is no `not`; use `ne`, `not_contains`, `exists: false`, or the rule's `unless`.
 
 Editing such a rule with **Edit conditions** in the builder can lose what the builder cannot show, so keep those rules in YAML.
+
+## Mail that should go once it is old
+
+Login codes, delivery notices and offers are useful for a day and clutter after it. Give a rule for them an age:
+
+1. In **Build with conditions**, add the conditions that describe the emails, such as a sender domain, and one more: **Email's age** **is older than** 24 **hours**. With an age, the rule must ask for **all** conditions, so the email is always old enough before it moves.
+2. Click **Save and set up a scheduled Cleanup**, and choose how often it runs (see [Cleanup that runs by itself](./undo-and-activity.md#cleanup-that-runs-by-itself)).
+
+MailRules decides about new mail when it arrives, when it is never old enough, so without a scheduled Cleanup (or a Cleanup you run yourself) such a rule does nothing. The same holds when a sender rule sends a sender's mail to a rule with an age: the email stays until it is old enough.
+
+In YAML:
+
+```yaml
+rules:
+  - id: Login codes
+    match:
+      all:
+        - {field: from_domain, op: eq, value: accounts.example.com}
+        - {field: subject, op: contains_any, value: [code, verification]}
+        - {field: age_hours, op: gt, value: 24}
+    actions: [trash]
+```
 
 ## Actions
 
