@@ -30,6 +30,9 @@ const PlanEndAlertAfter = time.Hour
 //
 // Somebody whose sign-in was deleted may come back. The row then has the module undo what it
 // stopped, and goes when that is done.
+//
+// One daemon at a time works on a row (ClaimPlanEnd): what the module notes in its state, such as
+// that a cancellation is ours to take back, is lost when another writes what it knew before.
 
 // PlanEnd is a tenant nobody is left in, whose plan is to end at the billing service.
 type PlanEnd struct {
@@ -51,6 +54,9 @@ type PlanEnd struct {
 	FailingSince int64
 	// ReportAt is the unix second from which an error is to say (again) that it hangs.
 	ReportAt int64
+	// Claim is the claim it was read under (ClaimPlanEnd), empty for none: only under the row's own
+	// is an answer recorded.
+	Claim string
 }
 
 // Item is e as a thing that hangs.
@@ -233,12 +239,13 @@ func (s *Store) EndReportedPlan(ctx context.Context, tenantID int64, record stri
 	return e.Made, true, nil
 }
 
-// WaitingPlanEnds lists at most limit plans to end that are due by now, the longest due first.
+// WaitingPlanEnds lists at most limit plans to end that are due by now and that nobody works on,
+// the longest due first.
 func (s *Store) WaitingPlanEnds(ctx context.Context, now int64, limit int) ([]PlanEnd, error) {
 	var waiting []outboxRow[PlanEnd]
 	err := s.eachTenant(ctx, tenantsPlanEnds, func(ctx context.Context, _ int64) error {
 		rows, err := s.db.QueryContext(ctx, `SELECT `+planEndCols+`, next_at FROM plan_ends
-			WHERE next_at <= ? ORDER BY next_at, tenant_id LIMIT ?`, now, limit)
+			WHERE next_at <= ? AND claimed_until <= ? ORDER BY next_at, tenant_id LIMIT ?`, now, now, limit)
 		if err != nil {
 			return err
 		}
@@ -259,23 +266,30 @@ func (s *Store) WaitingPlanEnds(ctx context.Context, now int64, limit int) ([]Pl
 	return firstDue(waiting, limit), nil
 }
 
-// DuePlanEnd is the tenant's plan to end as it is now, when it is due by now; else ErrNotFound: the
-// list it was on may be minutes old.
-func (s *Store) DuePlanEnd(ctx context.Context, tenantID, now int64) (PlanEnd, error) {
-	e, err := scanPlanEnd(s.db.QueryRowContext(WithTenant(ctx, tenantID), `SELECT `+planEndCols+` FROM plan_ends WHERE tenant_id = ? AND next_at <= ?`, tenantID, now))
+// ClaimPlanEnd is the tenant's plan to end as it is now, for the caller alone until it is recorded
+// what came of it (PlanEnded, PlanEndRetry), or until the unix second until: a daemon that died
+// records nothing. It is ErrNotFound when it is not due by now, as the list it was on may be minutes
+// old, or when another has it. One queued again meanwhile stays claimed: somebody who comes back
+// waits for what is being done, and for what the module notes of it.
+func (s *Store) ClaimPlanEnd(ctx context.Context, tenantID, now, until int64) (PlanEnd, error) {
+	claim := rand.Text()
+	e, err := scanPlanEnd(s.db.QueryRowContext(WithTenant(ctx, tenantID), `UPDATE plan_ends SET claim = ?, claimed_until = ?
+		WHERE tenant_id = ? AND next_at <= ? AND claimed_until <= ? RETURNING `+planEndCols, claim, until, tenantID, now, now))
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlanEnd{}, ErrNotFound
 	}
 	if err != nil {
-		return PlanEnd{}, fmt.Errorf("read a plan to end: %w", err)
+		return PlanEnd{}, fmt.Errorf("claim a plan to end: %w", err)
 	}
+	e.Claim = claim
 	return e, nil
 }
 
 // KeepPlanEndState stores the billing module's state while it works on e; ErrNotFound, storing
-// nothing, when e is no longer what is wanted: somebody came back, or it was queued again.
+// nothing, when e is no longer what is wanted, as somebody came back or it was queued again, or when
+// e's claim lapsed and another has it.
 func (s *Store) KeepPlanEndState(ctx context.Context, e PlanEnd, state string) error {
-	res, err := s.db.ExecContext(WithTenant(ctx, e.TenantID), `UPDATE plan_ends SET state = ? WHERE tenant_id = ? AND wish = ?`, state, e.TenantID, e.Wish)
+	res, err := s.db.ExecContext(WithTenant(ctx, e.TenantID), `UPDATE plan_ends SET state = ? WHERE tenant_id = ? AND wish = ? AND claim = ?`, state, e.TenantID, e.Wish, e.Claim)
 	if err != nil {
 		return fmt.Errorf("keep the state of a plan to end: %w", err)
 	}
@@ -345,7 +359,9 @@ func (s *Store) ReportPlanEndAt(ctx context.Context, e PlanEnd, at int64) error 
 	return nil
 }
 
-// planEndAsked stores the state of the module, and runs change on the row while its wish is e's.
+// planEndAsked stores the state of the module and gives up e's claim, and runs change on the row
+// while its wish is e's. It does nothing when the claim lapsed and another has the row: that one
+// began later and knows more.
 func (s *Store) planEndAsked(ctx context.Context, e PlanEnd, state, change string, args ...any) error {
 	ctx = WithTenant(ctx, e.TenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -353,8 +369,14 @@ func (s *Store) planEndAsked(ctx context.Context, e PlanEnd, state, change strin
 		return fmt.Errorf("record the end of a plan: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op after Commit
-	if _, err := tx.ExecContext(ctx, `UPDATE plan_ends SET state = ? WHERE tenant_id = ?`, state, e.TenantID); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE plan_ends SET state = ?, claim = '', claimed_until = 0 WHERE tenant_id = ? AND claim = ?`, state, e.TenantID, e.Claim)
+	if err != nil {
 		return fmt.Errorf("record the end of a plan: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("record the end of a plan: %w", err)
+	} else if n == 0 {
+		return nil
 	}
 	if _, err := tx.ExecContext(ctx, change+` WHERE tenant_id = ? AND wish = ?`, append(args, e.TenantID, e.Wish)...); err != nil {
 		return fmt.Errorf("record the end of a plan: %w", err)
