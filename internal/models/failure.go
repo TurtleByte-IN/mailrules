@@ -74,6 +74,8 @@ func CauseOf(err error) Cause {
 		return CauseUnreachable
 	}
 	switch {
+	case se.Cause != "":
+		return se.Cause
 	case modelGoneCodes[se.ProviderCode], se.Code == http.StatusNotFound, se.Code == http.StatusGone:
 		return CauseModel
 	case se.Code == http.StatusUnauthorized, se.Code == http.StatusForbidden, se.Code == http.StatusPaymentRequired:

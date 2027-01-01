@@ -58,7 +58,7 @@ func (r *Router) For(purpose string) *Router {
 
 // deciderProviders are the providers (Usage.Provider) of the deciders whose name is not
 // their provider's.
-var deciderProviders = map[string]string{"jev": "openrouter", "clef": "cloudflare"}
+var deciderProviders = map[string]string{"jev": "openrouter", "clef": "cloudflare", "ollama-decision": "ollama"}
 
 // metered reports whether d's calls go out on a key the operator holds.
 func (r *Router) metered(d Decider) bool {
@@ -249,7 +249,7 @@ func (r *Router) record(ctx context.Context, purpose string, u Usage) {
 
 // NewDecider builds one decider from config. spec is a MAILRULES_DECIDER name,
 // optionally followed by ":model" (for example "clef:clef-flash" or
-// "ollama:llama3.2"). jev, clef and anthropic have default models; openai and
+// "ollama:llama3.2"). jev, clef, anthropic and ollama-decision have default models; openai and
 // ollama need one named (MAILRULES_DECIDER_MODEL, see config.DeciderSpec).
 func NewDecider(cfg *config.Config, spec string, deps Deps) (Decider, error) {
 	name, model, _ := strings.Cut(spec, ":")
@@ -269,6 +269,8 @@ func NewDecider(cfg *config.Config, spec string, deps Deps) (Decider, error) {
 		return NewJev(DefaultJevURL, cfg.OpenRouterAPIKey, orDefault(DefaultJevModel), deps), nil
 	case "clef":
 		return NewClef(DefaultClefURL, cfg.CloudflareAccountID, cfg.CloudflareAPIToken, orDefault(DefaultClefModel), deps), nil
+	case "ollama-decision":
+		return NewOllamaDecision(cfg.OllamaURL, orDefault(DefaultOllamaDecisionModel), deps), nil
 	case "anthropic":
 		return NewLLMDecider(name, generator(cfg, name, orDefault(DefaultAnthropicModel), deps)), nil
 	case "openai", "ollama":
@@ -277,7 +279,7 @@ func NewDecider(cfg *config.Config, spec string, deps Deps) (Decider, error) {
 		}
 		return NewLLMDecider(name, generator(cfg, name, model, deps)), nil
 	}
-	return nil, fmt.Errorf("unknown decider %q: must be jev, clef, anthropic, openai or ollama", name)
+	return nil, fmt.Errorf("unknown decider %q: must be jev, clef, anthropic, openai, ollama or ollama-decision", name)
 }
 
 // NewGenerator builds the generative model a composer_model spec names (see

@@ -115,6 +115,7 @@ func TestValidate(t *testing.T) {
 		{"empty fallback disables escalation", map[string]string{"MAILRULES_FALLBACK_MODEL": ""}, nil},
 		{"openai needs a model", map[string]string{"MAILRULES_DECIDER": "openai"}, []string{"MAILRULES_DECIDER=openai needs MAILRULES_DECIDER_MODEL"}},
 		{"ollama needs a model", map[string]string{"MAILRULES_DECIDER": "ollama"}, []string{"MAILRULES_DECIDER=ollama needs MAILRULES_DECIDER_MODEL"}},
+		{"ollama-decision has a default model", map[string]string{"MAILRULES_DECIDER": "ollama-decision"}, nil},
 		{"ollama with a model", map[string]string{"MAILRULES_DECIDER": "ollama", "MAILRULES_DECIDER_MODEL": "llama3.2"}, nil},
 		{"composer on openai", map[string]string{"MAILRULES_COMPOSER_MODEL": "openai:gpt-4o-mini"}, nil},
 		{"composer provider without a model", map[string]string{"MAILRULES_COMPOSER_MODEL": "ollama:"}, []string{`MAILRULES_COMPOSER_MODEL="ollama:"`, "composer ollama needs a model: write it as ollama:<model>"}},
@@ -259,6 +260,8 @@ func TestDeciderReady(t *testing.T) {
 		{"clef missing both", map[string]string{"MAILRULES_DECIDER": "clef"}, []string{"CLOUDFLARE_ACCOUNT_ID is empty", "CLOUDFLARE_API_TOKEN is empty"}},
 		{"anthropic ok", map[string]string{"MAILRULES_DECIDER": "anthropic", "ANTHROPIC_API_KEY": "k"}, nil},
 		{"openai missing key", map[string]string{"MAILRULES_DECIDER": "openai"}, []string{"OPENAI_API_KEY is empty"}},
+		{"ollama-decision ok", map[string]string{"MAILRULES_DECIDER": "ollama-decision", "OLLAMA_URL": "http://x"}, nil},
+		{"ollama-decision without its URL", map[string]string{"MAILRULES_DECIDER": "ollama-decision"}, []string{"OLLAMA_URL is empty"}},
 		{"ollama ok", map[string]string{"MAILRULES_DECIDER": "ollama", "OLLAMA_URL": "http://x"}, nil},
 	}
 	for _, tt := range tests {

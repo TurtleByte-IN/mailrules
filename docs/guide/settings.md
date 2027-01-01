@@ -37,7 +37,7 @@ Where to put the variables depends on how you run MailRules; see [Install](./ins
 
 | Variable | Flag | Default | What it does |
 | --- | --- | --- | --- |
-| `MAILRULES_DECIDER` | `--decider` | `jev` | The decision model, which picks the rule an email matches: `jev`, `clef`, `anthropic`, `openai` or `ollama`. |
+| `MAILRULES_DECIDER` | `--decider` | `jev` | The decision model, which picks the rule an email matches: `jev`, `clef`, `anthropic`, `openai`, `ollama` or `ollama-decision` (a decision model such as `tev1:4b` on your own Ollama server, 0.35 or later). |
 | `MAILRULES_DECIDER_MODEL` | `--decider-model` | none | The decision model's model name. Empty uses the provider's default; `openai` and `ollama` have none, so they need one. |
 | `MAILRULES_FALLBACK_MODEL` | `--fallback-model` | `claude-haiku-4-5` | The Claude model asked for a second opinion when the decision model is unsure. It needs `ANTHROPIC_API_KEY`. Empty turns the fallback off. |
 | `MAILRULES_COMPOSER_MODEL` | `--composer-model` | `claude-haiku-4-5` | The model that writes rules from your words: a Claude model, or `openai:<model>` or `ollama:<model>`. |

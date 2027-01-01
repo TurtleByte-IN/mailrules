@@ -17,7 +17,7 @@ It starts safe. It listens on this machine only, and dry-run is on, so it record
 
 ## Running it day to day
 
-- [Decision models and keys](./models.md): Jev, Clef, Claude, OpenAI-compatible endpoints and Ollama; thresholds; keys; what it costs.
+- [Decision models and keys](./models.md): Jev, Clef, Claude, OpenAI-compatible endpoints and Ollama, decision models included; thresholds; keys; what it costs.
 - [Undo and activity](./undo-and-activity.md): see every decision, correct mistakes, undo one email or a whole batch.
 - [Summary email](./summary-email.md): a daily or weekly email of what was sorted, sent through your own mail server.
 - [Backup and the master key](./backup.md): what to back up, how to restore, and what losing the key means.

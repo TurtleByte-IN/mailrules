@@ -23,14 +23,35 @@ All of this is set in **Settings**, or with environment variables. See [Keys: br
 | Claude Haiku 4.5 only | Anthropic | `ANTHROPIC_API_KEY` | `claude-haiku-4-5` |
 | OpenAI-compatible endpoint | OpenAI, or any server with the same API | `OPENAI_API_KEY`, and `OPENAI_BASE_URL` unless it is OpenAI itself | none: name one |
 | Ollama on my server | Your own [Ollama](https://docs.ollama.com/quickstart) server | `OLLAMA_URL`, such as `http://localhost:11434` | none: name one |
+| Ollama decision model | Your own Ollama server, version 0.35 or later | `OLLAMA_URL`, and the model pulled on that server | `tev1:4b` (`tev1:0.8b` and `nimble` also work) |
 
-In Settings, pick it under **Decision model**. To use another model from the same provider, enter it under **Decision model name**; leave it empty for the default. With the environment, set `MAILRULES_DECIDER` to `jev`, `clef`, `anthropic`, `openai` or `ollama`, and `MAILRULES_DECIDER_MODEL` for the model.
+In Settings, pick it under **Decision model**. To use another model from the same provider, enter it under **Decision model name**; leave it empty for the default. With the environment, set `MAILRULES_DECIDER` to `jev`, `clef`, `anthropic`, `openai`, `ollama` or `ollama-decision`, and `MAILRULES_DECIDER_MODEL` for the model.
 
-Jev and Clef are decision models built for this kind of choice: they return a probability for every rule they were offered, and MailRules uses the probability of the chosen rule as its confidence. Claude, OpenAI-compatible models and Ollama models are general models that are asked to answer in a fixed format.
+Jev, Clef and the models behind **Ollama decision model** are decision models built for this kind of choice: they return a probability for every rule they were offered, and MailRules uses the probability of the chosen rule as its confidence. Claude, OpenAI-compatible models and the chat models behind **Ollama on my server** are general models that are asked to answer in a fixed format.
 
 A missing key is shown next to the choice: "The … decision model needs …. Until it is set, rules that need a model are passed over." Until then, condition-only rules and sender rules keep working, and an email that only a plain-English rule could take waits in **Needs review**.
 
 A rule can name its own decision model (see [Managing rules](./rules.md#managing-rules)). The key for that model must be set too.
+
+### A decision model on your own Ollama server
+
+Ollama can run decision models like Jev on your own server, with no API key and no cost per email. They are not chat models: choose **Ollama decision model** for them, and **Ollama on my server** for a chat model such as `llama3.2`.
+
+1. Install or update [Ollama](https://ollama.com/download) to version 0.35 or later (`ollama --version`). Take the newest: some models ask for a later one when you pull them (`tev1:4b` on a Mac asks for 0.40).
+2. Pull a model on that server: `ollama pull tev1:4b`. It is about 4.5 GB. `tev1:0.8b` is 1 to 1.5 GB and faster, but is often unsure, so many more emails wait in **Needs review**; `nimble` is larger than both and more accurate in Ollama's own comparison.
+3. In Settings, under **Decision model**, choose **Ollama decision model** and enter the **Ollama server URL**, such as `http://localhost:11434`. For a model other than `tev1:4b`, enter its name under **Decision model name**. With the environment:
+
+```bash
+MAILRULES_DECIDER=ollama-decision
+OLLAMA_URL=http://localhost:11434
+MAILRULES_DECIDER_MODEL=tev1:4b
+```
+
+When MailRules runs in Docker, `localhost` is the container itself: use the address of the machine Ollama runs on, and make Ollama listen on it (`OLLAMA_HOST`, see [Ollama's FAQ](https://docs.ollama.com/faq)).
+
+To keep every email on your network, leave the Anthropic API key unset or empty **Fallback model**: with both set, emails the decision model is unsure about also go to Claude. Do not use a model whose name ends in `cloud`, which Ollama runs on its own servers. Without the fallback, more emails wait in **Needs review**.
+
+What can go wrong is said in the reason on the email in **Needs review**; see [Problems with an Ollama decision model](./troubleshooting.md#problems-with-an-ollama-decision-model).
 
 ## Thresholds and the fallback model
 
@@ -57,7 +78,7 @@ For each email that needs a model, MailRules sends:
 - the first 2000 characters of its plain text (`MAILRULES_BODY_CHARS`);
 - the name and description of each candidate rule.
 
-It is sent only to the provider of the model being asked. Nothing is sent for emails that conditions or sender rules decide, or for mail sent from your own address while **Leave my own emails alone** is on. Ollama keeps everything on your own server.
+It is sent only to the provider of the model being asked. Nothing is sent for emails that conditions or sender rules decide, or for mail sent from your own address while **Leave my own emails alone** is on. A model on your own Ollama server keeps everything there.
 
 ## The rule composer
 
@@ -125,7 +146,8 @@ The top-level keys are providers (`openrouter`, `cloudflare`, `anthropic`, `open
 ## Limits
 
 - At most 8 model calls are in flight at once (`MAILRULES_MODEL_CONCURRENCY`).
-- Each call times out after 15 seconds. A call refused for rate limiting or a server error is retried twice.
+- Each call times out after 15 seconds, or 2 minutes for **Ollama decision model**, which may have to load the model first. A call refused for rate limiting or a server error is retried twice.
+- An Ollama decision model takes at most 23 rules in one question, and `tev1` reads about 2,000 tokens in all (the email, the rules and the question). When the rules do not fit, MailRules asks about them in groups and then about each group's pick.
 - If a model's answer cannot be read after three tries, the email is left where it is.
 - If the model cannot be reached, the email is tried again every 5 minutes, six times, and then waits in Needs review.
 

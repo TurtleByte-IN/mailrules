@@ -27,6 +27,7 @@ In **Decision model**, pick one of:
 | Claude Haiku 4.5 only | An Anthropic API key |
 | OpenAI-compatible endpoint | An API key, a model name, and the endpoint URL unless it is OpenAI itself |
 | Ollama on my server | The URL of your Ollama server and a model name |
+| Ollama decision model | The URL of your Ollama server (0.35 or later), with `tev1:4b` or another decision model pulled |
 
 Enter what it needs in the key fields below the choice. Whatever is still missing is shown next to the choice, and **Continue** stays disabled until it is set. Keys are encrypted with your master key and never logged.
 

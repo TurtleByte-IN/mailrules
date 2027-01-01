@@ -35,6 +35,8 @@ type StatusError struct {
 	RequestID string // the provider's id for the request, for its support; may be empty
 	// ProviderCode is the provider's own number for the error (Cloudflare's); 0 = none.
 	ProviderCode int
+	// Cause is set by an adapter that knows more than the status says; empty = by status (CauseOf).
+	Cause Cause
 }
 
 func (e *StatusError) Error() string {
@@ -163,7 +165,7 @@ type Decider interface {
 
 // Spreader is a Decider that can also say how sure it was of every option: the
 // probability it gave each candidate, by rule id, with 0 for "none of these". The decision
-// models (Jev, Clef) are; a generative model asked for one answer is not.
+// models (Jev, Clef, Ollama's) are; a generative model asked for one answer is not.
 type Spreader interface {
 	Decider
 	DecideSpread(ctx context.Context, req DecideRequest) (Decision, map[int64]float64, Usage, error)

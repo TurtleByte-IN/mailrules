@@ -131,7 +131,7 @@ The **Rules** screen lists every rule in the order it is checked, with what it d
   - **Applies to**: **All mailboxes**, or one mailbox.
   - **Stacks: also applies after another rule matched** (condition-only rules).
   - **Notify** (hosted version only): the destinations told each time this rule acts on an email. See [Notifications](#notifications-hosted-version) below.
-  - **Model**: **Default**, or a specific decision model for this rule: Jev, Clef, Claude Haiku 4.5, **OpenAI-compatible…** (`openai:<model>`), **Ollama…** (`ollama:<model>`) or **Other (name:model)…**. The last three ask for the model name and save it when you click **Set model**; MailRules shows its own message if the value is not accepted. A model set another way, such as in an imported YAML file, is shown as it is and is not changed unless you set another. The key or URL for that model must be set too. When several candidate rules name a model, the highest one in the list decides which model is asked.
+  - **Model**: **Default**, or a specific decision model for this rule: Jev, Clef, Claude Haiku 4.5, Ollama decision model, **OpenAI-compatible…** (`openai:<model>`), **Ollama…** (`ollama:<model>`) or **Other (name:model)…**. The last three ask for the model name and save it when you click **Set model**; MailRules shows its own message if the value is not accepted. A model set another way, such as in an imported YAML file, is shown as it is and is not changed unless you set another. The key or URL for that model must be set too. When several candidate rules name a model, the highest one in the list decides which model is asked.
   - **Act when sure above**: this rule's threshold, from 50% to 99%. It applies only to rules with a description.
   - **Edit conditions** opens the rule in the builder.
   - **Rewrite with AI**: say what should change ("also skip anything from my bank"), compare **Current rule** and **New draft**, then **Update rule** or **Discard**.
@@ -245,7 +245,7 @@ Each rule has:
 | `unless` | Conditions that exclude an email. |
 | `actions` | Required. A list such as `["move:Food", read]`; a folder name with a colon must be quoted. `{type: move, folder: "Money: 2026"}` works too. |
 | `min_confidence` | The rule's threshold, from 0 to 1. |
-| `model` | The decision model for this rule, such as `jev`, `clef`, `anthropic`, or `ollama:<model>`. |
+| `model` | The decision model for this rule, such as `jev`, `clef`, `anthropic`, `ollama-decision`, or `ollama:<model>`. |
 | `applies_to` | The address (login) of the mailbox the rule is limited to, as shown under **Applies to** in the rule's options. Left out, the rule applies to every mailbox. See below. |
 | `stack` | `true` for a stacking rule. Stacking rules must be condition-only. |
 | `enabled` | `false` to import the rule switched off. |

@@ -36,7 +36,7 @@ const maxRetentionDays = 3650
 const keyPrefix = "key."
 
 // Deciders are the values MAILRULES_DECIDER accepts.
-var Deciders = []string{"jev", "clef", "anthropic", "openai", "ollama"}
+var Deciders = []string{"jev", "clef", "anthropic", "openai", "ollama", "ollama-decision"}
 
 // keyFields maps each provider key's API name to the config field it fills. This is the one
 // list of provider keys: the API's "keys" object, validation and the overlay all read it.
@@ -418,11 +418,12 @@ var providerNeeds = map[string][]struct {
 	path, what string
 	get        func(*config.Config) string
 }{
-	"jev":       {{"keys.openrouter_api_key", "an OpenRouter API key", func(c *config.Config) string { return c.OpenRouterAPIKey }}},
-	"clef":      {{"keys.cloudflare_account_id", "a Cloudflare account ID", func(c *config.Config) string { return c.CloudflareAccountID }}, {"keys.cloudflare_api_token", "a Cloudflare API token", func(c *config.Config) string { return c.CloudflareAPIToken }}},
-	"anthropic": {{"keys.anthropic_api_key", "a Claude (Anthropic) API key", func(c *config.Config) string { return c.AnthropicAPIKey }}},
-	"openai":    {{"keys.openai_api_key", "an OpenAI API key", func(c *config.Config) string { return c.OpenAIAPIKey }}},
-	"ollama":    {{"ollama_url", "the URL of your Ollama server", func(c *config.Config) string { return c.OllamaURL }}},
+	"jev":             {{"keys.openrouter_api_key", "an OpenRouter API key", func(c *config.Config) string { return c.OpenRouterAPIKey }}},
+	"clef":            {{"keys.cloudflare_account_id", "a Cloudflare account ID", func(c *config.Config) string { return c.CloudflareAccountID }}, {"keys.cloudflare_api_token", "a Cloudflare API token", func(c *config.Config) string { return c.CloudflareAPIToken }}},
+	"anthropic":       {{"keys.anthropic_api_key", "a Claude (Anthropic) API key", func(c *config.Config) string { return c.AnthropicAPIKey }}},
+	"openai":          {{"keys.openai_api_key", "an OpenAI API key", func(c *config.Config) string { return c.OpenAIAPIKey }}},
+	"ollama":          {{"ollama_url", "the URL of your Ollama server", func(c *config.Config) string { return c.OllamaURL }}},
+	"ollama-decision": {{"ollama_url", "the URL of your Ollama server", func(c *config.Config) string { return c.OllamaURL }}},
 }
 
 // composerExamples is a model for each provider the composer can use, to show in a refusal.
@@ -435,7 +436,8 @@ func warnings(cfg config.Config) []Warning {
 	for _, n := range providerNeeds[cfg.Decider] {
 		if n.get(&cfg) == "" {
 			out = append(out, Warning{Code: "decider_not_ready", Path: n.path,
-				Message: fmt.Sprintf("The %s decision model needs %s. Until it is set, rules that need a model are passed over.", cfg.Decider, n.what)})
+				// "The ollama decision model", not "the ollama-decision decision model".
+				Message: fmt.Sprintf("The %s decision model needs %s. Until it is set, rules that need a model are passed over.", strings.TrimSuffix(cfg.Decider, "-decision"), n.what)})
 		}
 	}
 	if m := composerMissing(cfg); m != nil && !slices.ContainsFunc(out, func(w Warning) bool { return w.Path == m.Path }) {

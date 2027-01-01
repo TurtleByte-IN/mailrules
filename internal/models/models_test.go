@@ -187,6 +187,15 @@ var adapters = []struct {
 		malformed: []string{ollamaReply(`sure! rule 12`), ollamaReply(`{}`), `[]`},
 		wantUsage: Usage{Provider: "ollama", Model: "test-local", TokensIn: 400, TokensOut: 30},
 	},
+	{
+		name:      "ollama-decision",
+		build:     func(url string, d Deps) Decider { return NewOllamaDecision(url+"/", "tev1:4b", d) },
+		path:      "/v1/systemone",
+		ok:        `{"model":"tev1:4b","answers":{"rule":{"type":"choice","choice":"rule_12","probabilities":{"none":0.02,"rule_12":0.93,"rule_15":0.05},"confidence":0.73}},"usage":{"input_tokens":300,"output_tokens":1}}`,
+		outOfList: `{"model":"tev1:4b","answers":{"rule":{"type":"choice","choice":"rule_99","probabilities":{"rule_99":1},"confidence":1}},"usage":{"input_tokens":1,"output_tokens":1}}`,
+		malformed: []string{`not json`, `{"answers":{}}`, `{"answers":{"rule":{"type":"noul","noul":0.5}}}`},
+		wantUsage: Usage{Provider: "ollama", Model: "tev1:4b", TokensIn: 300, TokensOut: 1},
+	},
 }
 
 func anthropicReply(input string) string {
@@ -713,6 +722,9 @@ func TestNewRouterFromConfig(t *testing.T) {
 		{name: "anthropic with another model escalates", spec: "anthropic:other-model", wantName: "anthropic", wantFallback: true},
 		{name: "openai with a model", spec: "openai:some-model", wantName: "openai", wantFallback: true},
 		{name: "ollama with a model", spec: "ollama:some-model", wantName: "ollama", wantFallback: true},
+		{name: "ollama-decision has a default model", spec: "ollama-decision", wantName: "ollama-decision", wantFallback: true},
+		{name: "ollama-decision keeps the model's own colon", spec: "ollama-decision:tev1:0.8b", wantName: "ollama-decision", wantFallback: true},
+		{name: "ollama-decision needs the server's URL", spec: "ollama-decision", edit: func(c *config.Config) { c.OllamaURL = "" }, wantErr: "OLLAMA_URL is empty"},
 		{name: "openai needs a model", spec: "openai", wantErr: "openai:<model>"},
 		{name: "ollama needs a model", spec: "ollama", wantErr: "ollama:<model>"},
 		{name: "missing key", spec: "jev", edit: func(c *config.Config) { c.OpenRouterAPIKey = "" }, wantErr: "OPENROUTER_API_KEY is empty"},
@@ -956,7 +968,7 @@ func TestSpreadOfTheDecisionModels(t *testing.T) {
 		t.Run(a.name, func(t *testing.T) {
 			url, _ := fakeProvider(t, reply{200, a.ok})
 			sp, ok := a.build(url, testDeps()).(Spreader)
-			if system1 := a.name == "jev" || a.name == "clef"; ok != system1 {
+			if system1 := a.name == "jev" || a.name == "clef" || a.name == "ollama-decision"; ok != system1 {
 				t.Fatalf("is a Spreader: %v, want %v", ok, system1)
 			}
 			if !ok {
