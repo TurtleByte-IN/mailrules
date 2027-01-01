@@ -39,6 +39,14 @@
   let refused = $state<{ rule: number; path: string; message: string }[]>([]);
   const problems = $derived(refused.filter((r) => r.rule === sel?.id).map((r) => ({ part: r.path, message: r.message })));
   const clear = (rule: number, paths: string[]) => (refused = refused.filter((r) => r.rule !== rule || !paths.includes(r.path)));
+  // The newest save of each field of the rule that is open: only that one's refusal is shown beside the field,
+  // as what an older one sent is no longer in it.
+  const newest = new Map<string, symbol>();
+  /** The saved value is in the field again: no message stands beside it, and none comes from a save on its way. */
+  function putBack(path: string) {
+    newest.delete(path);
+    clear(sel.id, [path]);
+  }
   const editorFields = ['name', 'intent', 'account_id', 'stack', 'notify', 'draft', 'model', 'min_confidence'];
   let picker: HTMLInputElement;
   let imported = $state<{ ok: boolean; text: string } | null>(null);
@@ -61,13 +69,17 @@
   let editor = $state<HTMLElement>();
 
   async function select(id: number) {
+    // The open rule clicked again keeps what is typed in it, and the messages that belong to it.
+    if (id !== sel?.id) {
+      refused = [];
+      newest.clear();
+      name.drop();
+      intent.drop();
+    }
     selectedId = id;
     rewriting = 0;
     improving = 0;
     result = null;
-    refused = [];
-    name.drop();
-    intent.drop();
     // On a phone the editor sits under the list; bring it into view instead of changing off-screen.
     await tick();
     if (editor && editor.getBoundingClientRect().top > window.innerHeight) editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -83,19 +95,26 @@
     }
   }
 
-  /** Resolves false when the change was refused. */
-  async function save(patch: rulesApi.RulePatch) {
+  /**
+   * Resolves false when the change was refused. `part` is the control that changed, when the field has
+   * several: a rule's `draft` is also the reply instruction, whose refused text stays while the boxes are saved.
+   */
+  async function save(patch: rulesApi.RulePatch, part?: string) {
     const { id } = sel;
-    clear(id, Object.keys(patch));
+    // Without drafting there is no instruction either.
+    const parts = part ? [part] : patch.draft === null ? ['draft', 'instruction'] : Object.keys(patch);
+    const nth = Symbol();
+    for (const p of parts) newest.set(p, nth);
+    clear(id, parts);
     try {
       await edit(id, patch);
-      clear(id, Object.keys(patch));
       return true;
     } catch (e) {
       const path = e instanceof ApiError && e.status === 400 && e.path;
-      if (path && editorFields.includes(path) && sel?.id === id) {
-        clear(id, [path]);
-        refused.push({ rule: id, path, message: (e as Error).message });
+      if (path && editorFields.includes(path) && sel?.id === id && newest.get(parts[0]) === nth) {
+        const at = part && path in patch ? part : path;
+        clear(id, [at]);
+        refused.push({ rule: id, path: at, message: (e as Error).message });
       } else fail(e);
       return false;
     }
@@ -106,7 +125,7 @@
     if (text) name.save(() => save({ name: text }), 'keep');
     else {
       name.drop();
-      clear(sel.id, ['name']);
+      putBack('name');
     }
   }
 
@@ -346,7 +365,7 @@
         <div class="flex flex-wrap gap-3.5">
           <div class="flex flex-[1_1_160px] flex-col gap-1.5">
             {#key sel.id}
-              <ModelPicker id="rule-model" value={sel.model} invalid={problems.some((p) => p.part === 'model') ? { 'aria-invalid': true } : {}} onchange={(model) => save({ model })} onback={() => clear(sel.id, ['model'])} />
+              <ModelPicker id="rule-model" value={sel.model} invalid={problems.some((p) => p.part === 'model') ? { 'aria-invalid': true } : {}} onchange={(model) => save({ model })} onback={() => putBack('model')} />
             {/key}
             {@render problem('model')}
           </div>
