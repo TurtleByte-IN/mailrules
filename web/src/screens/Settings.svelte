@@ -157,7 +157,8 @@
     {#if s.server.mode === 'selfhost'}
       <section aria-label="Self-hosting" class="card p-5">
         <h2>Self-hosting</h2>
-        <p class="mt-1 text-[13.5px] text-secondary">Version {s.server.version} · data in {s.server.data_dir} · listening on {s.server.listen}</p>
+        <!-- A long folder is one word to the browser: it has to break, or it widens the page. -->
+        <p class="mt-1 text-[13.5px] wrap-anywhere text-secondary">Version {s.server.version} · data in {s.server.data_dir} · listening on {s.server.listen}</p>
       </section>
     {/if}
   {/if}
