@@ -135,6 +135,66 @@ describe('events', () => {
     });
   });
 
+  describe('while the page is out of sight', () => {
+    let hidden = false;
+    let stop = () => {};
+    const again = vi.fn();
+    const show = (on: boolean) => {
+      hidden = !on;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const streams = () => FakeEventSource.made.map((s) => (s.closed ? 'closed' : 'open'));
+    beforeEach(() => {
+      hidden = false;
+      vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+      again.mockClear();
+      stop = onReconnect(again);
+    });
+    afterEach(() => {
+      stop();
+      vi.restoreAllMocks();
+    });
+
+    it('holds no stream, and reads again what it missed when it is shown', () => {
+      open();
+      FakeEventSource.made[0].emit('open', null);
+      show(false);
+      expect(streams()).toEqual(['closed']);
+      show(true);
+      expect(streams()).toEqual(['closed', 'open']);
+      expect(again).not.toHaveBeenCalled();
+      FakeEventSource.made[1].emit('open', null);
+      expect(again).toHaveBeenCalledOnce();
+    });
+
+    it('opened out of sight, it waits for the page to be shown', () => {
+      hidden = true;
+      open();
+      expect(streams()).toEqual([]);
+      show(true);
+      FakeEventSource.made[0].emit('open', null);
+      expect(streams()).toEqual(['open']);
+      expect(again).toHaveBeenCalledOnce();
+    });
+
+    it('lets go of it when the page is left, and opens one when Back shows it again', () => {
+      open();
+      dispatchEvent(new Event('pagehide'));
+      expect(streams()).toEqual(['closed']);
+      dispatchEvent(new Event('pageshow'));
+      show(true);
+      expect(streams()).toEqual(['closed', 'open']);
+    });
+
+    it('opens none when it is shown after the person signed out', () => {
+      open();
+      show(false);
+      close();
+      show(true);
+      expect(streams()).toEqual(['closed']);
+    });
+  });
+
   it('close() ends the stream and lets open() start a new one', () => {
     open();
     close();
